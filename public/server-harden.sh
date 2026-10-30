@@ -3,7 +3,7 @@
 # 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续）
 #
 # 用法（无需上传文件，直接从网上运行；不要用 curl | bash，交互输入会失效）：
-#   bash <(curl -fsSL <脚本地址>)                      交互菜单
+#   bash <(curl -fsSL <脚本地址>)                      交互菜单（首次运行后输入 v 即可再次打开）
 #   bash <(curl -fsSL <脚本地址>) --status             仅输出安全状态
 #   bash <(curl -fsSL <脚本地址>) --rollback           回滚 SSH 配置
 #   bash <(curl -fsSL <脚本地址>) --reinstall          重装为 Debian 13
@@ -22,12 +22,16 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="1.2.0"
+readonly SCRIPT_VERSION="1.3.0"
+readonly SCRIPT_URL=https://sh.vauntlek.cc/server-harden.sh
+readonly SHORTCUT=/usr/local/bin/v
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
 readonly SSHD_DROPIN=$SSHD_DIR/00-server-harden.conf
 readonly STATE_DIR=/root/.server-harden
 readonly BACKUP_DIR=$STATE_DIR/backups
+readonly SCRIPT_CACHE=$STATE_DIR/server-harden.sh
+readonly SHORTCUT_DISABLED=$STATE_DIR/no-shortcut
 readonly AUTH_KEYS=/root/.ssh/authorized_keys
 readonly F2B_JAIL=/etc/fail2ban/jail.d/server-harden.local
 readonly SYSCTL_FILE=/etc/sysctl.d/90-server-harden.conf
@@ -1490,6 +1494,7 @@ ri_write_extra_files() {
       [[ -n $GW6 ]] && printf '    gateway %s\n' "$GW6"
     } >"$s/ipv6"
   fi
+  shortcut_wrapper >"$s/v"
   cat >"$s/late.sh" <<EOF
 #!/bin/sh
 # 在 debian-installer 的 preseed/late_command 中执行（busybox sh）
@@ -1503,6 +1508,8 @@ mkdir -p \$T/etc/ssh/sshd_config.d
 cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 [ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
+# 新系统直接可用快捷命令 v（pkgsel 已装 curl）
+mkdir -p \$T/usr/local/bin && cp \$S/v \$T/usr/local/bin/v && chmod 755 \$T/usr/local/bin/v
 if [ -s \$S/ipv6 ] && [ -f \$T/etc/network/interfaces ]; then
   for d in /sys/class/net/*; do
     if [ "\$(cat \$d/address 2>/dev/null)" = "$MAC" ]; then
@@ -1581,8 +1588,57 @@ EOF
   confirm "现在重启开始重装？" N && { sync; systemctl reboot; }
 )
 
+# ---------- 22. 快捷命令 v ----------
+# /usr/local/bin/v 是一个启动器：每次运行拉取最新版脚本，网络不通时用本地缓存。
+shortcut_wrapper() {
+  cat <<EOF
+#!/usr/bin/env bash
+# 由 server-harden.sh 安装：运行最新版 $SCRIPT_URL，网络不通时用本地缓存
+url=$SCRIPT_URL
+cache=$SCRIPT_CACHE
+tmp=\$(mktemp)
+if curl -fsSL --max-time 10 "\$url" -o "\$tmp" && head -n1 "\$tmp" | grep '^#!' >/dev/null && bash -n "\$tmp"; then
+  mkdir -p "\${cache%/*}" && install -m 700 "\$tmp" "\$cache"
+else
+  echo "[!] 无法获取最新版脚本，使用本地缓存" >&2
+fi
+rm -f "\$tmp"
+[[ -s \$cache ]] || { echo "[✗] 没有本地缓存，请检查网络后重试" >&2; exit 1; }
+exec bash "\$cache" "\$@"
+EOF
+}
+
+# 首次进入菜单时自动安装；内容有变化（如脚本地址更新）时覆盖
+ensure_shortcut() {
+  [[ -f $SHORTCUT_DISABLED ]] && return 0
+  local cur
+  cur=$(cat "$SHORTCUT" 2>/dev/null)
+  [[ $cur == "$(shortcut_wrapper)" ]] && return 0
+  if [[ -e $SHORTCUT ]] && ! grep -F 'server-harden.sh 安装' "$SHORTCUT" >/dev/null 2>&1; then
+    warn "$SHORTCUT 已被其它程序占用，未安装快捷命令"; return 1
+  fi
+  command -v curl >/dev/null || apt_install curl || return 1
+  shortcut_wrapper >"$SHORTCUT" && chmod 755 "$SHORTCUT"
+  [[ -n $cur ]] || ok "已安装快捷命令：以后在终端输入 ${C_W}v${C_0} 即可打开本菜单（自动使用最新版）"
+}
+
+shortcut_menu() {
+  title "快捷命令 v"
+  if [[ -x $SHORTCUT ]] && grep -F 'server-harden.sh 安装' "$SHORTCUT" >/dev/null 2>&1; then
+    ok "已安装：$SHORTCUT → $SCRIPT_URL"
+    confirm "移除快捷命令？" N || return
+    rm -f "$SHORTCUT" "$SCRIPT_CACHE"
+    touch "$SHORTCUT_DISABLED"
+    ok "已移除（之后不会再自动安装，可在此菜单重新安装）"
+  else
+    rm -f "$SHORTCUT_DISABLED"
+    ensure_shortcut
+  fi
+}
+
 # ---------- 菜单 ----------
 menu() {
+  ensure_shortcut && sleep 1
   while :; do
     clear 2>/dev/null || true
     cat <<EOF
@@ -1596,7 +1652,6 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
    4) 关闭密码登录（仅密钥）
    5) 重新开启密码登录
    6) SSH 加固（尝试次数、超时、弱算法等）
-   7) sudo 管理员用户 / 禁止 root 登录
  ${C_B}账户与防护${C_0}
    7) 修改 root 密码
    8) Fail2ban 防爆破（安装 / 重新配置）
@@ -1616,6 +1671,7 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
  ${C_B}系统${C_0}
   20) 重装为 Debian 13（清空系统盘）
   21) 撤销已准备的重装
+  22) 快捷命令 v（重新安装 / 移除）
    0) 退出
 EOF
     local c
@@ -1642,6 +1698,7 @@ EOF
       19) rollback_menu ;;
       20) reinstall_debian13 ;;
       21) ri_cancel ;;
+      22) shortcut_menu ;;
       0|q) exit 0 ;;
       *) continue ;;
     esac

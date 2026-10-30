@@ -5,7 +5,7 @@
 ## 使用
 
 ```bash
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)                 # 交互菜单
+bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)                 # 交互菜单（首次运行后输入 v 即可）
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status        # 安全状态
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重装为 Debian 13
 ```
