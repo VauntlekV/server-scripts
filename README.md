@@ -8,6 +8,7 @@
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)                 # 交互菜单（首次运行后输入 v 即可）
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status        # 安全状态
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重装为 Debian 13
+bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # EasyTier 组网 / 中继
 ```
 
 不要用 `curl ... | bash`：脚本是交互式的，管道会占用 stdin。
@@ -17,6 +18,8 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重
 - SSH：改端口、公钥（粘贴 / GitHub 导入）、关闭密码登录、加固参数，改动带定时自动回滚
 - Fail2ban、UFW（含 Docker 端口绕过 UFW 修复）、自动安全更新、sysctl 加固、BBR
 - SSH 登录 Telegram 通知
+- EasyTier 私有组网 / 中继：从 GitHub Release 安装（sha256 校验）、组网节点或纯中继、对等节点管理、
+  systemd 托管、自动放行端口；始终开启 private_mode，只有网络名 + 密钥相同的节点能接入
 - 用 Debian 官方网络安装器一键重装为 Debian 13（签名校验、仅下次启动生效、可撤销）
 
 ## 结构
