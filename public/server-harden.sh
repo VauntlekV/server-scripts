@@ -1193,7 +1193,7 @@ ri_preflight() {
   avail=$(df -BM --output=avail /boot | tail -n1 | tr -dc 0-9)
   ((avail >= 200)) || ri_die "/boot 剩余 ${avail}M，至少需要 200M 存放安装器"
   mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-  ((mem >= 1000)) || warn "内存 ${mem}M，安装器会进入低内存模式；低于 512M 可能失败"
+  ((mem >= 768)) || warn "内存 ${mem}M，安装器可能进入低内存模式；低于 512M 可能失败"
 
   local need=() p
   command -v curl >/dev/null || need+=(curl)
@@ -1230,9 +1230,10 @@ ri_detect() {
 
   local src
   src=$(findmnt -nvo SOURCE /)
-  DISK=$(lsblk -npso NAME,TYPE "$src" 2>/dev/null | awk '$2=="disk"{d=$1} END{print d}')
+  # -l 列表格式，避免 -s 反向树输出带 "└─" 前缀
+  DISK=$(lsblk -lnpso NAME,TYPE "$src" 2>/dev/null | awk '$2=="disk"{d=$1} END{print d}')
   [[ -n $DISK ]] || DISK=$(lsblk -dnpo NAME,TYPE | awk '$2=="disk" && $1!~/zram/{print $1; exit}')
-  [[ -n $DISK ]] || ri_die "无法识别系统盘"
+  [[ -b $DISK ]] || ri_die "无法识别系统盘（得到：${DISK:-空}）"
 
   CUR_PORT=$( (sshd -T 2>/dev/null || /usr/sbin/sshd -T 2>/dev/null) | awk '$1=="port"{print $2; exit}')
   CUR_PORT=${CUR_PORT:-22}
