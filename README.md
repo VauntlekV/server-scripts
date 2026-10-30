@@ -9,6 +9,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)                 # 交
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status        # 安全状态
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重装为 Debian 13
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # EasyTier 组网 / 中继
+bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --xui           # Nginx + 3x-ui
 ```
 
 不要用 `curl ... | bash`：脚本是交互式的，管道会占用 stdin。
@@ -20,6 +21,9 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # Eas
 - SSH 登录 Telegram 通知
 - EasyTier 私有组网 / 中继：从 GitHub Release 安装（sha256 校验）、组网节点或纯中继、对等节点管理、
   systemd 托管、自动放行端口；始终开启 private_mode，只有网络名 + 密钥相同的节点能接入
+- Nginx + 3x-ui：443 留给 Xray（面板里自建 VLESS + Reality），nginx 只听 127.0.0.1 作为 Reality
+  回落目标，托管随机生成的伪装站；certbot webroot 签证书（不用 3x-ui 自带申请），未知 SNI 拒绝握手、
+  未知 Host 返回 444；订阅挂在伪装站域名的随机路径下；面板只听 127.0.0.1、路径 `/`，经 `ssh -L` 访问
 - 用 Debian 官方网络安装器一键重装为 Debian 13（签名校验、仅下次启动生效、可撤销）
 
 ## 结构
