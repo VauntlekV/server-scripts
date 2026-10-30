@@ -1,0 +1,1675 @@
+#!/usr/bin/env bash
+# server-harden.sh — 服务器 root 安全加固 + Debian 13 一键重装
+# 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续）
+#
+# 用法（无需上传文件，直接从网上运行；不要用 curl | bash，交互输入会失效）：
+#   bash <(curl -fsSL <脚本地址>)                      交互菜单
+#   bash <(curl -fsSL <脚本地址>) --status             仅输出安全状态
+#   bash <(curl -fsSL <脚本地址>) --rollback           回滚 SSH 配置
+#   bash <(curl -fsSL <脚本地址>) --reinstall          重装为 Debian 13
+#   bash <(curl -fsSL <脚本地址>) --reinstall-cancel   撤销已准备的重装
+#
+# 设计要点：
+#   - SSH 修改全部写入 /etc/ssh/sshd_config.d/00-server-harden.conf。sshd 对同一选项
+#     "首次出现生效"，00- 前缀保证优先于云镜像的 50-cloud-init.conf 等。
+#   - 每次 SSH 变更前打包备份；sshd -t 校验失败立即还原。
+#   - 改端口 / 关密码等高风险操作重启 sshd 后挂一个 systemd 定时回滚，
+#     必须在新终端测试登录成功后回来确认，否则到时自动回滚（断线也会回滚）。
+#   - 重装：从 Debian 镜像下载官方 netboot 安装器，用本机 debian-archive-keyring 验证
+#     InRelease 签名 → SHA256SUMS → 内核与 initrd；preseed 打进 initrd，GRUB 启动项用
+#     grub-reboot 只对下一次启动生效（安装器起不来再重启即回原系统）。新系统沿用本脚本
+#     的 SSH 配置文件，重装后可直接继续加固。
+
+set -uo pipefail
+
+readonly SCRIPT_VERSION="1.2.0"
+readonly SSHD_CONFIG=/etc/ssh/sshd_config
+readonly SSHD_DIR=/etc/ssh/sshd_config.d
+readonly SSHD_DROPIN=$SSHD_DIR/00-server-harden.conf
+readonly STATE_DIR=/root/.server-harden
+readonly BACKUP_DIR=$STATE_DIR/backups
+readonly AUTH_KEYS=/root/.ssh/authorized_keys
+readonly F2B_JAIL=/etc/fail2ban/jail.d/server-harden.local
+readonly SYSCTL_FILE=/etc/sysctl.d/90-server-harden.conf
+readonly ROLLBACK_UNIT=server-harden-rollback
+readonly ROLLBACK_SECS=180
+readonly NOTIFY_CONF=$STATE_DIR/notify.conf
+readonly NOTIFY_SCRIPT=/usr/local/sbin/server-harden-login-notify
+readonly PAM_SSHD=/etc/pam.d/sshd
+readonly UFW_DOCKER_BEGIN="# BEGIN server-harden UFW-DOCKER"
+readonly UFW_DOCKER_END="# END server-harden UFW-DOCKER"
+readonly BBR_FILE=/etc/sysctl.d/91-server-harden-bbr.conf
+readonly RI_SUITE=trixie
+readonly RI_WORK=/boot/debian13-reinstall
+readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
+readonly RI_ENTRY=debian13-reinstall
+readonly RI_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
+
+TXN_BACKUP=""
+APT_UPDATED=0
+
+# ---------- 输出 ----------
+if [[ -t 1 ]]; then
+  C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[36m' C_W=$'\e[1m' C_0=$'\e[0m'
+else
+  C_R="" C_G="" C_Y="" C_B="" C_W="" C_0=""
+fi
+info() { echo "${C_B}[*]${C_0} $*"; }
+ok()   { echo "${C_G}[✓]${C_0} $*"; }
+warn() { echo "${C_Y}[!]${C_0} $*"; }
+err()  { echo "${C_R}[✗]${C_0} $*" >&2; }
+title() { echo; echo "${C_W}==== $* ====${C_0}"; }
+pause() { read -rp "按回车继续..." _ || true; }
+
+# confirm "问题" [Y|N]  默认值为第二个参数
+confirm() {
+  local q=$1 def=${2:-N} hint ans
+  [[ $def == Y ]] && hint="[Y/n]" || hint="[y/N]"
+  read -rp "$q $hint: " ans || return 1
+  ans=${ans:-$def}
+  [[ $ans =~ ^[Yy] ]]
+}
+
+# ---------- 环境检查 ----------
+require_root() {
+  [[ $EUID -eq 0 ]] || { err "请以 root 运行"; exit 1; }
+}
+
+check_os() {
+  [[ -r /etc/os-release ]] || { err "无法识别系统"; exit 1; }
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  OS_DESC="${PRETTY_NAME:-$ID}"
+  case "${ID:-}:${VERSION_ID:-}" in
+    debian:12|debian:13|ubuntu:24.04|ubuntu:26.04) ;;
+    *)
+      if [[ "${ID:-} ${ID_LIKE:-}" == *debian* || "${ID:-} ${ID_LIKE:-}" == *ubuntu* ]]; then
+        warn "当前系统 $OS_DESC 未经测试，功能大概率可用"
+        confirm "继续？" N || exit 1
+      else
+        err "仅支持 Debian / Ubuntu 系（当前：$OS_DESC）"; exit 1
+      fi ;;
+  esac
+  command -v sshd >/dev/null || [[ -x /usr/sbin/sshd ]] || {
+    err "未安装 openssh-server"; exit 1; }
+  mkdir -p "$BACKUP_DIR" /run/sshd
+  chmod 700 "$STATE_DIR"
+}
+
+apt_install() {
+  local pkgs=() p
+  for p in "$@"; do dpkg -s "$p" &>/dev/null || pkgs+=("$p"); done
+  ((${#pkgs[@]})) || return 0
+  if ((!APT_UPDATED)); then
+    info "apt-get update ..."
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq || { err "apt-get update 失败"; return 1; }
+    APT_UPDATED=1
+  fi
+  info "安装：${pkgs[*]}"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${pkgs[@]}" >/dev/null ||
+    { err "安装 ${pkgs[*]} 失败"; return 1; }
+}
+
+has_systemd() { [[ -d /run/systemd/system ]]; }
+
+# ---------- sshd 配置读写 ----------
+sshd_bin() { command -v sshd 2>/dev/null || echo /usr/sbin/sshd; }
+
+# 有效配置（小写键）
+sshd_get() { "$(sshd_bin)" -T 2>/dev/null | awk -v k="${1,,}" '$1==k{$1="";sub(/^ /,"");print;exit}'; }
+ssh_ports() { "$(sshd_bin)" -T 2>/dev/null | awk '$1=="port"{print $2}' | sort -un; }
+
+# OpenSSH 9.8+ 认证日志来自 sshd-session，按标识符取比按单元名可靠
+ssh_journal() { journalctl -t sshd -t sshd-session --no-pager -q "$@" 2>/dev/null; }
+
+ensure_include() {
+  mkdir -p "$SSHD_DIR"
+  if ! grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG"; then
+    sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' "$SSHD_CONFIG"
+    info "已在 sshd_config 顶部加入 Include sshd_config.d/*.conf"
+  fi
+  if [[ ! -f $SSHD_DROPIN ]]; then
+    cat >"$SSHD_DROPIN" <<'EOF'
+# 由 server-harden.sh 管理。sshd 同名选项首次出现生效，本文件优先于 50-cloud-init.conf 等。
+EOF
+    chmod 644 "$SSHD_DROPIN"
+  fi
+}
+
+set_opt() {
+  local key=$1 val=$2
+  ensure_include
+  if grep -Eqi "^[[:space:]]*${key}[[:space:]]" "$SSHD_DROPIN"; then
+    sed -i -E "s|^[[:space:]]*${key}[[:space:]].*|${key} ${val}|I" "$SSHD_DROPIN"
+  else
+    echo "$key $val" >>"$SSHD_DROPIN"
+  fi
+}
+
+del_opt() { [[ -f $SSHD_DROPIN ]] && sed -i -E "/^[[:space:]]*$1[[:space:]]/Id" "$SSHD_DROPIN"; }
+
+# Port 是可累加选项，其它文件里的 Port 也会生效，需注释掉
+comment_foreign_ports() {
+  local f
+  for f in "$SSHD_CONFIG" "$SSHD_DIR"/*.conf; do
+    [[ -f $f && $f != "$SSHD_DROPIN" ]] || continue
+    if grep -Eqi '^[[:space:]]*Port[[:space:]]' "$f"; then
+      sed -i -E 's/^([[:space:]]*Port[[:space:]])/# server-harden: \1/I' "$f"
+      info "已注释 $f 中的 Port 行"
+    fi
+  done
+}
+
+# ---------- 备份 / 事务 / 回滚 ----------
+snapshot() {
+  local f
+  f="$BACKUP_DIR/ssh-$(date +%Y%m%d-%H%M%S-%N).tar.gz"
+  tar -czpf "$f" -C / etc/ssh/sshd_config etc/ssh/sshd_config.d 2>/dev/null
+  echo "$f"
+}
+
+restore_files() {
+  [[ -f $1 ]] || { err "备份不存在：$1"; return 1; }
+  rm -rf "$SSHD_DIR" && tar -xzpf "$1" -C /
+}
+
+restart_ssh() {
+  if has_systemd; then
+    systemctl restart ssh && sleep 1 && systemctl is-active --quiet ssh
+  else
+    service ssh restart
+  fi
+}
+
+txn_begin() { [[ -n $TXN_BACKUP ]] || TXN_BACKUP=$(snapshot); }
+
+txn_abort() {
+  [[ -n $TXN_BACKUP ]] && restore_files "$TXN_BACKUP"
+  TXN_BACKUP=""
+}
+
+# Ubuntu 22.10+ 默认 ssh.socket 套接字激活，切回 ssh.service 让 sshd_config 的 Port 直接生效
+handle_ssh_socket() {
+  has_systemd || return 0
+  if systemctl is-enabled --quiet ssh.socket 2>/dev/null || systemctl is-active --quiet ssh.socket 2>/dev/null; then
+    info "检测到 ssh.socket 套接字激活，切换为常规 ssh.service"
+    systemctl disable --now ssh.socket &>/dev/null
+    rm -f /etc/systemd/system/ssh.service.d/00-socket.conf /etc/systemd/system/ssh.socket.d/addresses.conf
+    systemctl daemon-reload
+    systemctl enable ssh.service &>/dev/null
+  fi
+}
+
+# txn_apply <需要登录确认 1/0>
+txn_apply() {
+  local need_confirm=${1:-1} backup=$TXN_BACKUP errf
+  TXN_BACKUP=""
+  errf=$(mktemp)
+  if ! "$(sshd_bin)" -t 2>"$errf"; then
+    err "sshd 配置校验失败："; sed 's/^/    /' "$errf" >&2; rm -f "$errf"
+    restore_files "$backup" && warn "已还原修改前的配置（未重启 sshd）"
+    return 1
+  fi
+  rm -f "$errf"
+  handle_ssh_socket
+  if ! restart_ssh; then
+    err "sshd 重启失败，正在还原..."
+    restore_files "$backup" && restart_ssh && warn "已还原并重启 sshd"
+    return 1
+  fi
+  ok "sshd 已重启"
+  show_ssh_summary
+  ((need_confirm)) || return 0
+  confirm_or_rollback "$backup"
+}
+
+confirm_or_rollback() {
+  local backup=$1 timer=0 ans port
+  port=$(ssh_ports | head -n1)
+  if has_systemd && command -v systemd-run >/dev/null; then
+    systemctl stop "$ROLLBACK_UNIT.timer" "$ROLLBACK_UNIT.service" &>/dev/null
+    systemctl reset-failed "$ROLLBACK_UNIT.timer" "$ROLLBACK_UNIT.service" &>/dev/null
+    if systemd-run --quiet --unit="$ROLLBACK_UNIT" --on-active="$ROLLBACK_SECS" \
+        --timer-property=AccuracySec=1s \
+        /bin/bash -c "rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && systemctl restart ssh"; then
+      timer=1
+    fi
+  fi
+  echo
+  warn "${C_W}不要关闭当前会话！${C_0}请另开一个终端测试登录："
+  echo "      ssh -p $port root@<服务器地址>"
+  if ((timer)); then
+    warn "已设置 ${ROLLBACK_SECS}s 后自动回滚（当前会话断开也会照常回滚）"
+  else
+    warn "无法创建 systemd 定时器，超时未确认将由本脚本立即回滚"
+  fi
+  read -rt $((ROLLBACK_SECS - 5)) -p "新终端登录成功后输入 yes 保留配置: " ans || ans=""
+  if [[ $ans == yes ]]; then
+    ((timer)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
+    ok "已确认，配置保留。备份：$backup"
+    return 0
+  fi
+  echo
+  ((timer)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
+  restore_files "$backup" && restart_ssh
+  warn "未确认，已回滚到修改前的 SSH 配置"
+  return 1
+}
+
+rollback_menu() {
+  title "回滚 SSH 配置"
+  local list=() i n
+  mapfile -t list < <(ls -1t "$BACKUP_DIR"/ssh-*.tar.gz 2>/dev/null)
+  ((${#list[@]})) || { warn "没有备份"; return; }
+  for i in "${!list[@]}"; do
+    printf "  %2d) %s%s\n" $((i + 1)) "$(basename "${list[$i]}")" \
+      "$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '  ← 最早（首次运行前的原始配置）')"
+  done
+  read -rp "选择要还原的备份编号（回车取消）: " n
+  [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
+  TXN_BACKUP=$(snapshot)   # 回滚本身也可再回滚
+  restore_files "${list[$((n - 1))]}" || return
+  txn_apply 1 && fw_allow_ssh_ports
+}
+
+show_ssh_summary() {
+  printf "    %-24s %s\n" \
+    "端口" "$(ssh_ports | paste -sd' ')" \
+    "PermitRootLogin" "$(sshd_get permitrootlogin)" \
+    "PasswordAuthentication" "$(sshd_get passwordauthentication)" \
+    "KbdInteractiveAuth" "$(sshd_get kbdinteractiveauthentication)" \
+    "PubkeyAuthentication" "$(sshd_get pubkeyauthentication)" \
+    "MaxAuthTries" "$(sshd_get maxauthtries)"
+}
+
+# ---------- 防火墙 ----------
+ufw_active() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep '^Status: active' >/dev/null; }
+firewalld_active() { has_systemd && systemctl is-active --quiet firewalld 2>/dev/null; }
+
+fw_allow_port() {
+  local p=$1
+  if ufw_active; then
+    ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null && ok "UFW 已放行 $p/tcp"
+  elif firewalld_active; then
+    firewall-cmd -q --permanent --add-port="$p/tcp" && firewall-cmd -q --reload && ok "firewalld 已放行 $p/tcp"
+  elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
+    warn "检测到自定义 nftables 默认丢弃策略，请自行放行 $p/tcp"
+  fi
+}
+
+fw_allow_ssh_ports() { local p; for p in $(ssh_ports); do fw_allow_port "$p"; done; }
+
+fw_remove_port() {
+  local p=$1
+  if ufw_active; then
+    ufw delete allow "$p/tcp" &>/dev/null
+    ufw delete allow "$p" &>/dev/null
+    [[ $p == 22 ]] && ufw delete allow OpenSSH &>/dev/null
+    ok "已从 UFW 删除端口 $p 的放行规则"
+  elif firewalld_active; then
+    firewall-cmd -q --permanent --remove-port="$p/tcp" &>/dev/null
+    [[ $p == 22 ]] && firewall-cmd -q --permanent --remove-service=ssh &>/dev/null
+    firewall-cmd -q --reload && ok "已从 firewalld 删除端口 $p"
+  fi
+}
+
+f2b_sync_port() {
+  [[ -f $F2B_JAIL ]] || return 0
+  sed -i -E "s|^port[[:space:]]*=.*|port     = $(ssh_ports | paste -sd,)|" "$F2B_JAIL"
+  systemctl reload fail2ban &>/dev/null || systemctl restart fail2ban &>/dev/null
+  ok "Fail2ban 已同步 SSH 端口"
+}
+
+port_used_by_other() {
+  local out
+  out=$(ss -Htlnp "sport = :$1" 2>/dev/null)
+  [[ -n $out && $out != *'"sshd'* && $out != *'"systemd"'* ]]
+}
+
+# ---------- 1. 修改 SSH 端口 ----------
+change_ssh_port() {
+  title "修改 SSH 端口"
+  local cur new old
+  cur=$(ssh_ports | paste -sd' ')
+  info "当前端口：${cur:-未知}"
+  while :; do
+    read -rp "新端口（1024-65535，回车随机生成）: " new
+    if [[ -z $new ]]; then
+      new=$(shuf -i 20000-60999 -n1)
+      port_used_by_other "$new" && continue
+      info "随机端口：$new"
+    fi
+    [[ $new =~ ^[0-9]+$ ]] && ((new >= 1 && new <= 65535)) || { err "无效端口"; continue; }
+    ((new < 1024 && new != 22)) && { confirm "$new 是特权端口，确定使用？" N || continue; }
+    port_used_by_other "$new" && { err "端口 $new 已被其它进程占用"; continue; }
+    break
+  done
+  [[ " $cur " == *" $new "* && $cur != *" "* ]] && { info "端口未变化"; return; }
+
+  txn_begin
+  comment_foreign_ports
+  set_opt Port "$new"
+  fw_allow_port "$new"
+  warn "如果使用云厂商安全组 / 面板防火墙，请先在控制台放行 TCP $new"
+  if txn_apply 1; then
+    f2b_sync_port
+    for old in $cur; do
+      [[ $old != "$new" ]] || continue
+      if (ufw_active || firewalld_active) && confirm "从防火墙删除旧端口 $old 的放行规则？" Y; then
+        fw_remove_port "$old"
+      fi
+    done
+  fi
+}
+
+# ---------- 2/3. 公钥 ----------
+key_count() { [[ -s $AUTH_KEYS ]] && ssh-keygen -lf "$AUTH_KEYS" 2>/dev/null | wc -l || echo 0; }
+
+fix_ssh_perms() {
+  install -d -m 700 -o root -g root /root/.ssh
+  touch "$AUTH_KEYS"
+  chmod 600 "$AUTH_KEYS"; chown root:root "$AUTH_KEYS"
+}
+
+# 读入若干行，校验并追加；返回新增数量（stdout）
+append_keys() {
+  local added=0 line tmp blob
+  tmp=$(mktemp)
+  fix_ssh_perms
+  # 保证文件末尾有换行
+  [[ -s $AUTH_KEYS && $(tail -c1 "$AUTH_KEYS" | od -An -c | tr -d ' ') != '\n' ]] && echo >>"$AUTH_KEYS"
+  while IFS= read -r line; do
+    line=$(sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/\r$//' <<<"$line")
+    [[ -z $line || $line == \#* ]] && continue
+    if [[ $line == *"PRIVATE KEY"* ]]; then
+      err "检测到私钥！请只粘贴 .pub 公钥，已忽略。私钥已暴露，建议重新生成" >&2; continue
+    fi
+    printf '%s\n' "$line" >"$tmp"
+    if ! ssh-keygen -lf "$tmp" &>/dev/null; then
+      err "无效公钥，已忽略：${line:0:40}..." >&2; continue
+    fi
+    blob=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^(ssh-|ecdsa-|sk-)/){print $(i+1); exit}}' <<<"$line")
+    if [[ -n $blob ]] && grep -qF "$blob" "$AUTH_KEYS"; then
+      warn "已存在，跳过：$(ssh-keygen -lf "$tmp" | awk '{print $2, $NF}')" >&2; continue
+    fi
+    printf '%s\n' "$line" >>"$AUTH_KEYS"
+    ok "已添加：$(ssh-keygen -lf "$tmp")" >&2
+    added=$((added + 1))
+  done
+  rm -f "$tmp"
+  echo "$added"
+}
+
+add_pubkeys() {
+  title "添加公钥"
+  echo "  1) 粘贴公钥（可多行）"
+  echo "  2) 从 GitHub 用户导入（https://github.com/<用户名>.keys）"
+  local c n=0 u keys
+  read -rp "选择 [1]: " c
+  case ${c:-1} in
+    1)
+      info "粘贴公钥，每行一个（ssh-ed25519 / ssh-rsa / ecdsa-...），输入空行结束："
+      local buf="" line
+      while IFS= read -r line && [[ -n $line ]]; do buf+="$line"$'\n'; done
+      n=$(append_keys <<<"$buf") ;;
+    2)
+      read -rp "GitHub 用户名: " u
+      [[ $u =~ ^[A-Za-z0-9-]{1,39}$ ]] || { err "用户名不合法"; return 1; }
+      if command -v curl >/dev/null; then keys=$(curl -fsSL --max-time 15 "https://github.com/$u.keys")
+      elif command -v wget >/dev/null; then keys=$(wget -qO- --timeout=15 "https://github.com/$u.keys")
+      else apt_install curl && keys=$(curl -fsSL --max-time 15 "https://github.com/$u.keys"); fi
+      [[ -n ${keys:-} ]] || { err "获取失败或该用户没有公钥"; return 1; }
+      n=$(append_keys <<<"$keys") ;;
+    *) return 1 ;;
+  esac
+  info "本次新增 $n 个，当前共 $(key_count) 个有效公钥"
+  [[ $(sshd_get pubkeyauthentication) == yes ]] || {
+    txn_begin; set_opt PubkeyAuthentication yes; txn_apply 0; }
+  ((n > 0))
+}
+
+manage_keys() {
+  title "管理已有公钥（$AUTH_KEYS）"
+  [[ -s $AUTH_KEYS ]] || { warn "没有公钥"; return; }
+  local lines=() i n tmp fp
+  tmp=$(mktemp)
+  mapfile -t lines < <(grep -nEv '^[[:space:]]*(#|$)' "$AUTH_KEYS")
+  for i in "${!lines[@]}"; do
+    printf '%s\n' "${lines[$i]#*:}" >"$tmp"
+    fp=$(ssh-keygen -lf "$tmp" 2>/dev/null || echo "（无法解析）")
+    printf "  %2d) %s\n" $((i + 1)) "$fp"
+  done
+  rm -f "$tmp"
+  read -rp "输入要删除的编号（空格分隔，回车返回）: " n
+  [[ -n $n ]] || return
+  local del=() k
+  for k in $n; do
+    [[ $k =~ ^[0-9]+$ ]] && ((k >= 1 && k <= ${#lines[@]})) || { err "忽略无效编号 $k"; continue; }
+    del+=("${lines[$((k - 1))]%%:*}d")
+  done
+  ((${#del[@]})) || return
+  local remain=$(( ${#lines[@]} - ${#del[@]} ))
+  if ((remain < 1)) && [[ $(sshd_get passwordauthentication) == no ]]; then
+    err "密码登录已关闭，不能删除全部公钥（会彻底锁死）"; return 1
+  fi
+  confirm "确认删除 ${#del[@]} 个公钥？" N || return
+  cp -p "$AUTH_KEYS" "$STATE_DIR/authorized_keys.$(date +%Y%m%d-%H%M%S)"
+  sed -i "$(IFS=';'; echo "${del[*]}")" "$AUTH_KEYS"
+  ok "已删除，剩余 $(key_count) 个（原文件已备份到 $STATE_DIR）"
+}
+
+# ---------- 4/5. 密码登录 ----------
+stage_disable_password() {
+  set_opt PubkeyAuthentication yes
+  set_opt PasswordAuthentication no
+  set_opt KbdInteractiveAuthentication no
+  set_opt PermitEmptyPasswords no
+  set_opt PermitRootLogin prohibit-password
+}
+
+disable_password_login() {
+  title "关闭密码登录"
+  local akf
+  akf=$(sshd_get authorizedkeysfile)
+  [[ $akf == *".ssh/authorized_keys"* ]] || warn "AuthorizedKeysFile 被改为：$akf，请确认公钥位置"
+  if (($(key_count) == 0)); then
+    err "root 没有任何有效公钥，关闭密码登录会锁死服务器"
+    confirm "现在添加公钥？" Y && add_pubkeys || return 1
+    (($(key_count) > 0)) || return 1
+  fi
+  info "root 当前有 $(key_count) 个公钥"
+  txn_begin
+  stage_disable_password
+  txn_apply 1
+}
+
+enable_password_login() {
+  title "重新开启密码登录"
+  warn "开启后务必确保 root 密码足够强，并建议配合 Fail2ban"
+  confirm "确定开启 root 密码登录？" N || return
+  txn_begin
+  set_opt PasswordAuthentication yes
+  set_opt KbdInteractiveAuthentication no
+  set_opt PermitRootLogin yes
+  txn_apply 1
+}
+
+# ---------- 6. SSH 加固 ----------
+stage_ssh_hardening() {
+  set_opt MaxAuthTries 4
+  set_opt LoginGraceTime 30
+  set_opt MaxStartups 10:30:60
+  set_opt MaxSessions 10
+  set_opt ClientAliveInterval 300
+  set_opt ClientAliveCountMax 2
+  set_opt X11Forwarding no
+  set_opt PermitEmptyPasswords no
+  set_opt PermitUserEnvironment no
+  set_opt LogLevel VERBOSE
+  set_opt DebianBanner no
+  set_opt UseDNS no
+  # 去掉 SHA1 MAC、64 位 UMAC 与 2048 位 DH；"-" 前缀为在默认列表上剔除，兼容各版本 OpenSSH
+  set_opt MACs -umac-64-etm@openssh.com,umac-64@openssh.com,hmac-sha1-etm@openssh.com,hmac-sha1
+  set_opt KexAlgorithms -diffie-hellman-group14-sha256,diffie-hellman-group14-sha1
+  if ! "$(sshd_bin)" -t &>/dev/null; then
+    del_opt MACs; del_opt KexAlgorithms
+    warn "当前 OpenSSH 不支持算法剔除语法，已跳过算法调整"
+  fi
+  # 删除 3072 位以下的 DH 模数
+  if [[ -f /etc/ssh/moduli ]]; then
+    [[ -f $STATE_DIR/moduli.orig ]] || cp -p /etc/ssh/moduli "$STATE_DIR/moduli.orig"
+    local tmp; tmp=$(mktemp)
+    awk '$5 >= 3071' /etc/ssh/moduli >"$tmp"
+    if [[ -s $tmp ]]; then cat "$tmp" >/etc/ssh/moduli; fi
+    rm -f "$tmp"
+  fi
+}
+
+ssh_hardening() {
+  title "SSH 加固"
+  cat <<'EOF'
+  将设置：MaxAuthTries 4、LoginGraceTime 30s、MaxStartups 10:30:60、
+          空闲 10 分钟断开（ClientAlive 300×2）、禁用 X11 转发、禁止空密码、
+          LogLevel VERBOSE（记录登录所用公钥指纹）、隐藏 Debian 版本号、UseDNS no、
+          剔除 SHA1 MAC / 小 DH 组、删除 <3072 位 DH 模数
+  提示：本地 ssh-agent 里超过 4 把钥匙可能报 Too many authentication failures，
+        可在客户端用 IdentitiesOnly=yes + IdentityFile 指定
+EOF
+  confirm "应用？" Y || return
+  txn_begin
+  stage_ssh_hardening
+  txn_apply 1
+}
+
+# ---------- 7. root 密码 ----------
+change_root_password() {
+  title "修改 root 密码"
+  echo "  1) 手动输入"
+  echo "  2) 随机生成 24 位强密码"
+  local c p1 p2
+  read -rp "选择 [2]: " c
+  case ${c:-2} in
+    1)
+      while :; do
+        read -rsp "新密码: " p1; echo
+        read -rsp "再次输入: " p2; echo
+        [[ $p1 == "$p2" ]] || { err "两次不一致"; continue; }
+        ((${#p1} >= 12)) || { warn "建议至少 12 位"; confirm "仍然使用该密码？" N || continue; }
+        break
+      done ;;
+    2)
+      p1=$(LC_ALL=C tr -dc 'A-Za-z0-9@#%+=_' </dev/urandom 2>/dev/null | head -c 24) ;;
+    *) return ;;
+  esac
+  if printf 'root:%s\n' "$p1" | chpasswd; then
+    ok "root 密码已修改"
+    [[ ${c:-2} == 2 ]] && echo "    新密码：${C_W}$p1${C_0}    ← 请立即存入密码管理器，不会再次显示"
+    [[ $(sshd_get passwordauthentication) == no ]] && info "SSH 密码登录已关闭，该密码用于 VNC/控制台救援登录"
+  else
+    err "修改失败"
+  fi
+  unset p1 p2
+}
+
+# ---------- 8. Fail2ban ----------
+setup_fail2ban() {
+  title "Fail2ban 防爆破"
+  apt_install fail2ban python3-systemd nftables || return 1
+  local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry
+  ports=$(ssh_ports | paste -sd,)
+  cip=${SSH_CLIENT:-}; cip=${cip%% *}
+  if [[ -n $cip ]] && confirm "把当前登录 IP 加入白名单（永不封禁）？家宽动态 IP 不建议" N; then
+    ignore+=" $cip"
+  fi
+  read -rp "最大失败次数 [5]: " maxretry
+  [[ $maxretry =~ ^[1-9][0-9]*$ ]] || maxretry=5
+  read -rp "首次封禁时长（如 30m、1h、1d）[1h]: " bantime
+  [[ $bantime =~ ^[1-9][0-9]*[smhdw]?$ ]] || bantime=1h
+  info "失败 $maxretry 次封禁 $bantime"
+  cat >"$F2B_JAIL" <<EOF
+# 由 server-harden.sh 生成
+[DEFAULT]
+ignoreip = $ignore
+banaction = nftables-multiport
+banaction_allports = nftables-allports
+# 屡犯者封禁时间翻倍，最长 1 周
+bantime.increment = true
+bantime.maxtime = 1w
+
+[sshd]
+enabled  = true
+backend  = systemd
+# Debian/Ubuntu 的单元名是 ssh.service，上游默认匹配 sshd.service 会漏抓
+journalmatch = _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service
+port     = $ports
+maxretry = $maxretry
+findtime = 10m
+bantime  = $bantime
+EOF
+  systemctl enable fail2ban &>/dev/null
+  if systemctl restart fail2ban && sleep 2 && fail2ban-client status sshd &>/dev/null; then
+    ok "Fail2ban 已运行，监控端口 $ports"
+    fail2ban-client status sshd | sed 's/^/    /'
+  else
+    err "Fail2ban 启动失败，查看：journalctl -u fail2ban -n 30"
+  fi
+}
+
+valid_ip() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ || $1 =~ ^[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(/[0-9]{1,3})?$ ]]; }
+
+# 当前 SSH 客户端 IP
+client_ip() { local c=${SSH_CLIENT:-}; echo "${c%% *}"; }
+
+# ---------- 9. Fail2ban 管理 ----------
+f2b_manage() {
+  title "Fail2ban 管理"
+  if ! { has_systemd && systemctl is-active --quiet fail2ban; }; then
+    warn "Fail2ban 未运行，请先用菜单安装"; return 1
+  fi
+  fail2ban-client status sshd 2>/dev/null | sed 's/^/    /'
+  echo "  1) 解封 IP"
+  echo "  2) 手动封禁 IP"
+  echo "  3) 最近封禁记录"
+  echo "  4) 近 24 小时 SSH 失败来源 Top 10"
+  local c ip
+  read -rp "选择（回车返回）: " c
+  case $c in
+    1)
+      read -rp "要解封的 IP: " ip
+      valid_ip "$ip" || { err "IP 格式不对"; return 1; }
+      fail2ban-client set sshd unbanip "$ip" >/dev/null && ok "已解封 $ip" ;;
+    2)
+      read -rp "要封禁的 IP: " ip
+      valid_ip "$ip" || { err "IP 格式不对"; return 1; }
+      [[ $ip == "$(client_ip)" ]] && { err "这是你当前的登录 IP"; return 1; }
+      fail2ban-client set sshd banip "$ip" >/dev/null && ok "已封禁 $ip" ;;
+    3)
+      if [[ -s /var/log/fail2ban.log ]]; then
+        grep -hE '\] (Ban|Unban) ' /var/log/fail2ban.log* 2>/dev/null | sort | tail -n 20
+      else
+        journalctl -u fail2ban --no-pager -q 2>/dev/null | grep -E '\] (Ban|Unban) ' | tail -n 20
+      fi | sed 's/^/    /' ;;
+    4) ssh_fail_sources | head -n 10 | sed 's/^/    /' ;;
+  esac
+}
+
+# 近 24 小时 SSH 失败来源，输出 "次数 IP"（每次尝试通常只计一行，近似值）
+ssh_fail_sources() {
+  ssh_journal --since "24 hours ago" |
+    awk '/Invalid user / || /Connection closed by authenticating user / ||
+         (/Failed password for / && !/for invalid user/) {
+           for(i=2;i<=NF;i++) if($i=="port"){print $(i-1);break}}' |
+    sort | uniq -c | sort -rn
+}
+
+# ---------- 10. UFW ----------
+# 端口规格：80  443/udp  10000:10100/tcp（范围必须带协议）
+valid_port_spec() {
+  [[ $1 =~ ^[0-9]+(:[0-9]+)?(/(tcp|udp))?$ ]] || { err "格式不对，忽略：$1"; return 1; }
+  [[ $1 == *:* && $1 != */* ]] && { err "端口范围必须指定 /tcp 或 /udp，忽略：$1"; return 1; }
+  return 0
+}
+
+setup_ufw() {
+  title "UFW 防火墙"
+  if firewalld_active; then err "检测到 firewalld 正在运行，请勿同时使用 UFW"; return 1; fi
+  apt_install ufw || return 1
+  local p extra ok_ports=()
+  info "默认策略：拒绝所有入站，允许所有出站；自动放行 SSH 端口：$(ssh_ports | paste -sd' ')"
+  read -rp "额外放行端口（空格分隔，如 80 443 443/udp 10000:10100/tcp，回车跳过）: " extra
+  for p in $extra; do valid_port_spec "$p" && ok_ports+=("$p"); done
+  confirm "启用 UFW？" Y || return
+  ufw default deny incoming >/dev/null
+  ufw default allow outgoing >/dev/null
+  for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null; done
+  for p in "${ok_ports[@]}"; do ufw allow "$p" >/dev/null && ok "放行 $p"; done
+  ufw --force enable >/dev/null && ok "UFW 已启用"
+  ufw status verbose | sed 's/^/    /'
+  if command -v docker >/dev/null && ! docker_ufw_enabled; then
+    warn "检测到 Docker：Docker 发布的端口默认绕过 UFW，对公网全开"
+    confirm "现在修复？" Y && setup_docker_ufw
+  fi
+}
+
+# ---------- 11. UFW 规则管理 ----------
+ufw_manage() {
+  title "UFW 规则管理"
+  ufw_active || { warn "UFW 未启用，请先用菜单配置"; return 1; }
+  ufw status numbered | sed 's/^/    /'
+  echo "  1) 放行端口"
+  echo "  2) 删除规则（按编号）"
+  echo "  3) 端口仅允许指定 IP 访问"
+  echo "  4) 封禁 IP（所有端口）"
+  local c p ip n rule sp
+  read -rp "选择（回车返回）: " c
+  case $c in
+    1)
+      local ports
+      read -rp "端口（空格分隔，如 80 443/udp 10000:10100/tcp）: " ports
+      for p in $ports; do valid_port_spec "$p" && ufw allow "$p" >/dev/null && ok "放行 $p"; done ;;
+    2)
+      read -rp "规则编号: " n
+      [[ $n =~ ^[0-9]+$ ]] || return 1
+      rule=$(ufw status numbered | grep -E "^\[ *$n\]") || { err "没有编号 $n"; return 1; }
+      for sp in $(ssh_ports); do
+        if [[ $rule =~ \]\ +$sp(/tcp)?\  && $rule == *ALLOW* ]]; then
+          warn "这是 SSH 端口 $sp 的放行规则，删除后可能无法连接！"
+          confirm "仍然删除？" N || return
+        fi
+      done
+      echo "    $rule"
+      confirm "删除该规则？" Y && ufw --force delete "$n" >/dev/null && ok "已删除" ;;
+    3)
+      read -rp "端口（如 8080 或 8080/tcp）: " p
+      valid_port_spec "$p" || return 1
+      read -rp "允许的来源 IP / 网段: " ip
+      valid_ip "$ip" || { err "IP 格式不对"; return 1; }
+      sp=${p%%/*}
+      if [[ $p == */* ]]; then
+        ufw allow from "$ip" to any port "$sp" proto "${p#*/}" >/dev/null
+      else
+        ufw allow from "$ip" to any port "$sp" >/dev/null
+      fi && ok "已允许 $ip 访问 $p"
+      warn "若之前有对所有人放行 $p 的规则，请用「删除规则」去掉，否则限制不生效" ;;
+    4)
+      read -rp "要封禁的 IP / 网段: " ip
+      valid_ip "$ip" || { err "IP 格式不对"; return 1; }
+      [[ $ip == "$(client_ip)" ]] && { err "这是你当前的登录 IP"; return 1; }
+      ufw prepend deny from "$ip" >/dev/null && ok "已封禁 $ip（规则置顶）" ;;
+  esac
+}
+
+# ---------- 12. Docker 端口绕过 UFW ----------
+# Docker 发布的端口经 nat 表 DNAT 后走 FORWARD 链，UFW 的 INPUT 规则管不到。
+# 方案同 ufw-docker：在 DOCKER-USER 链先过 ufw-user-forward（ufw route 规则），
+# 再拒绝对私有网段（即容器）新建的入站连接；源为私有网段的流量放行。
+docker_ufw_enabled() { grep -qF "$UFW_DOCKER_BEGIN" /etc/ufw/after.rules 2>/dev/null; }
+
+docker_ufw_block() {
+  local v=$1 fwd=ufw-user-forward deny=ufw-docker-logging-deny nets n
+  if [[ $v == 6 ]]; then
+    fwd=ufw6-user-forward deny=ufw6-docker-logging-deny nets="fd00::/8"
+  else
+    nets="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+  fi
+  echo "$UFW_DOCKER_BEGIN"
+  echo "*filter"
+  echo ":$fwd - [0:0]"
+  echo ":$deny - [0:0]"
+  echo ":DOCKER-USER - [0:0]"
+  echo "-A DOCKER-USER -j $fwd"
+  for n in $nets; do echo "-A DOCKER-USER -j RETURN -s $n"; done
+  echo "-A DOCKER-USER -p udp -m udp --sport 53 --dport 1024:65535 -j RETURN"
+  for n in $nets; do
+    echo "-A DOCKER-USER -j $deny -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -d $n"
+    echo "-A DOCKER-USER -j $deny -p udp -m udp --dport 0:32767 -d $n"
+  done
+  echo "-A DOCKER-USER -j RETURN"
+  echo "-A $deny -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix \"[UFW DOCKER BLOCK] \""
+  echo "-A $deny -j DROP"
+  echo "COMMIT"
+  echo "$UFW_DOCKER_END"
+}
+
+# 对公网发布的容器端口，输出 "容器名 容器端口/协议 宿主机端口"
+docker_published() {
+  command -v docker >/dev/null || return 0
+  docker ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null | while IFS='|' read -r name ports; do
+    tr ',' '\n' <<<"$ports" | sed 's/^ *//' | grep -- '->' | grep -vE '^(127\.|\[::1\])' |
+      sed -E 's/^.*:([0-9-]+)->([0-9-]+)\/(tcp|udp)$/\2\/\3 \1/' | awk -v n="$name" 'NF==2{print n, $1, $2}'
+  done | sort -u
+}
+
+# docker_route_allow <容器端口/协议> [备注]
+docker_route_allow() {
+  local port=${1%/*} proto=${1#*/}
+  ufw route allow proto "$proto" from any to any port "${port/-/:}" comment "docker${2:+ $2}" >/dev/null &&
+    ok "已对公网开放容器端口 $1"
+}
+
+setup_docker_ufw() {
+  title "Docker 端口绕过 UFW 修复"
+  cat <<'EOF'
+  问题：docker run -p 8080:80 发布的端口不经过 UFW 的入站规则，默认对公网全开。
+  修复后：容器端口默认不对公网开放；需要公开的用 ufw route allow 放行，
+          注意规则写的是「容器内端口」（-p 8080:80 里的 80），不是宿主机端口。
+  不受影响：容器访问外网、容器之间互访、来自内网网段的访问、只绑 127.0.0.1 的端口。
+  注意：本机若做 WireGuard 等转发，从公网转发到内网网段的入站连接也会被拦。
+EOF
+  local c
+  if docker_ufw_enabled; then
+    ok "当前状态：已修复"
+    echo "  1) 开放容器端口"
+    echo "  2) 查看 / 删除已开放的端口（UFW 规则管理）"
+    echo "  3) 撤销修复"
+    read -rp "选择（回车返回）: " c
+    case $c in
+      1) docker_allow_menu ;;
+      2) ufw_manage ;;
+      3)
+        confirm "撤销后所有发布的容器端口将重新对公网开放，继续？" N || return
+        sed -i "/^$UFW_DOCKER_BEGIN\$/,/^$UFW_DOCKER_END\$/d" /etc/ufw/after.rules /etc/ufw/after6.rules
+        iptables -F DOCKER-USER &>/dev/null; ip6tables -F DOCKER-USER &>/dev/null
+        ufw_active && ufw reload >/dev/null
+        ok "已撤销" ;;
+    esac
+    return
+  fi
+  command -v docker >/dev/null || warn "当前未安装 Docker，修复会预先生效，安装 Docker 后自动起作用"
+  if [[ $(docker info -f '{{.FirewallBackend.Driver}}' 2>/dev/null) == nftables ]]; then
+    err "Docker 使用 nftables 防火墙后端，没有 DOCKER-USER 链，本方案不适用"; return 1
+  fi
+  confirm "应用修复？" Y || return
+  apt_install ufw || return 1
+  local f ts
+  ts=$(date +%Y%m%d-%H%M%S)
+  for f in after.rules after6.rules; do
+    cp -p "/etc/ufw/$f" "$STATE_DIR/$f.$ts"
+  done
+  { echo; docker_ufw_block 4; } >>/etc/ufw/after.rules
+  { echo; docker_ufw_block 6; } >>/etc/ufw/after6.rules
+  if ufw_active; then
+    if ! ufw reload >/dev/null; then
+      err "UFW 重载失败，正在还原..."
+      for f in after.rules after6.rules; do cp -p "$STATE_DIR/$f.$ts" "/etc/ufw/$f"; done
+      ufw reload >/dev/null; return 1
+    fi
+    if command -v docker >/dev/null && ! iptables -S FORWARD 2>/dev/null | grep -- '-j DOCKER-USER' >/dev/null; then
+      warn "FORWARD 链里没有跳转到 DOCKER-USER，请重启 Docker 后再检查：systemctl restart docker"
+    fi
+    ok "已修复（原文件备份在 $STATE_DIR）"
+  else
+    ok "已写入规则，UFW 启用后生效"
+  fi
+  docker_allow_menu
+}
+
+docker_allow_menu() {
+  local list=() i n k name cport hport
+  mapfile -t list < <(docker_published)
+  if ((${#list[@]})); then
+    info "当前对外发布的容器端口："
+    for i in "${!list[@]}"; do
+      read -r name cport hport <<<"${list[$i]}"
+      printf "  %2d) %-20s 宿主机 %-8s → 容器 %s\n" $((i + 1)) "$name" "$hport" "$cport"
+    done
+    read -rp "选择要对公网开放的编号（空格分隔，回车跳过）: " n
+    for k in $n; do
+      [[ $k =~ ^[0-9]+$ ]] && ((k >= 1 && k <= ${#list[@]})) || continue
+      read -r name cport hport <<<"${list[$((k - 1))]}"
+      docker_route_allow "$cport" "$name"
+    done
+  fi
+  read -rp "手动开放容器端口（如 80/tcp 443/udp，空格分隔，回车跳过）: " n
+  for k in $n; do
+    [[ $k =~ ^[0-9]+(-[0-9]+)?/(tcp|udp)$ ]] || { err "格式应为 端口/协议，忽略：$k"; continue; }
+    docker_route_allow "$k"
+  done
+}
+
+# ---------- 13. 自动安全更新 ----------
+setup_auto_updates() {
+  title "自动安全更新"
+  apt_install unattended-upgrades || return 1
+  cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+EOF
+  {
+    echo '// 由 server-harden.sh 生成'
+    echo 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";'
+    echo 'Unattended-Upgrade::Remove-Unused-Dependencies "true";'
+    if confirm "内核等更新需要重启时，是否在凌晨 04:00 自动重启？" N; then
+      echo 'Unattended-Upgrade::Automatic-Reboot "true";'
+      echo 'Unattended-Upgrade::Automatic-Reboot-Time "04:00";'
+    else
+      echo 'Unattended-Upgrade::Automatic-Reboot "false";'
+    fi
+  } >/etc/apt/apt.conf.d/52server-harden
+  systemctl enable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer &>/dev/null
+  ok "已开启每日自动安装安全更新（日志：/var/log/unattended-upgrades/）"
+}
+
+# ---------- 14. sysctl ----------
+setup_sysctl() {
+  title "内核网络参数加固"
+  cat <<'EOF'
+  SYN Cookies、反向路径过滤(宽松模式)、禁止 ICMP 重定向与源路由、忽略广播 ping、
+  记录异常包、限制内核指针/dmesg 访问。不修改 ip_forward，不影响代理 / WireGuard / Docker。
+EOF
+  confirm "应用？" Y || return
+  cat >"$SYSCTL_FILE" <<'EOF'
+# 由 server-harden.sh 生成
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_rfc1337 = 1
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.all.secure_redirects = 0
+net.ipv4.conf.default.secure_redirects = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv4.conf.default.accept_source_route = 0
+net.ipv6.conf.all.accept_source_route = 0
+net.ipv6.conf.default.accept_source_route = 0
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+net.ipv4.icmp_ignore_bogus_error_responses = 1
+net.ipv4.conf.all.log_martians = 1
+net.ipv4.conf.default.log_martians = 1
+kernel.kptr_restrict = 2
+kernel.dmesg_restrict = 1
+fs.protected_hardlinks = 1
+fs.protected_symlinks = 1
+fs.suid_dumpable = 0
+EOF
+  local out
+  out=$(sysctl -p "$SYSCTL_FILE" 2>&1 >/dev/null)
+  if [[ -n $out ]]; then
+    warn "部分参数未生效（OpenVZ/LXC 等容器虚拟化常见，可忽略）："
+    sed 's/^/    /' <<<"$out"
+  fi
+  ok "已写入 $SYSCTL_FILE"
+}
+
+# ---------- 15. SSH 登录 Telegram 通知 ----------
+notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]] && grep -qF "$NOTIFY_SCRIPT" "$PAM_SSHD" 2>/dev/null; }
+
+# tg_send <文本>：token 经 stdin 传给 curl，不出现在进程列表
+tg_send() (
+  # shellcheck disable=SC1090
+  . "$NOTIFY_CONF"
+  curl -fsS --max-time 10 -K - -o /dev/null \
+    --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$1" \
+    <<<"url = \"https://api.telegram.org/bot$TG_TOKEN/sendMessage\""
+)
+
+write_notify_script() {
+  cat >"$NOTIFY_SCRIPT" <<EOF
+#!/bin/bash
+# 由 server-harden.sh 生成：pam_exec 在 SSH 会话建立时调用，异步发送 Telegram 通知，失败不影响登录
+[[ \${PAM_TYPE:-} == open_session ]] || exit 0
+. $NOTIFY_CONF 2>/dev/null || exit 0
+text="🔐 SSH 登录 \$(hostname)
+用户：\${PAM_USER:-?}
+来源：\${PAM_RHOST:-?}
+时间：\$(date '+%F %T %Z')"
+setsid curl -fsS --max-time 10 -K - -o /dev/null \\
+  --data-urlencode "chat_id=\$TG_CHAT" --data-urlencode "text=\$text" \\
+  <<<"url = \\"https://api.telegram.org/bot\$TG_TOKEN/sendMessage\\"" >/dev/null 2>&1 &
+exit 0
+EOF
+  chmod 700 "$NOTIFY_SCRIPT"
+}
+
+setup_login_notify() {
+  title "SSH 登录 Telegram 通知"
+  notify_enabled && ok "当前状态：已启用" || info "当前状态：未启用"
+  cat <<'EOF'
+  每次 SSH 登录成功（含 sftp / scp）都会推送：主机名、用户、来源 IP、时间。
+  需要：@BotFather 创建机器人拿到 token；先给机器人发一条消息，
+        再访问 https://api.telegram.org/bot<token>/getUpdates 找到 chat.id
+EOF
+  echo "  1) 启用 / 修改配置"
+  echo "  2) 发送测试消息"
+  echo "  3) 停用"
+  local c token chat
+  read -rp "选择（回车返回）: " c
+  case $c in
+    1)
+      [[ $(sshd_get usepam) == yes ]] || { err "sshd 未启用 UsePAM，无法挂载登录通知"; return 1; }
+      apt_install curl || return 1
+      read -rsp "Bot Token（输入不回显）: " token; echo
+      [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || { err "Token 格式不对"; return 1; }
+      read -rp "Chat ID: " chat
+      [[ $chat =~ ^-?[0-9]+$ || $chat =~ ^@[A-Za-z0-9_]{5,}$ ]] || { err "Chat ID 格式不对"; return 1; }
+      (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\n' "$token" "$chat" >"$NOTIFY_CONF")
+      unset token
+      if ! tg_send "✅ $(hostname) 登录通知已启用"; then
+        err "测试消息发送失败，请检查 token / chat id / 网络；配置未启用"
+        rm -f "$NOTIFY_CONF"; return 1
+      fi
+      write_notify_script
+      grep -qF "$NOTIFY_SCRIPT" "$PAM_SSHD" ||
+        echo "session optional pam_exec.so quiet $NOTIFY_SCRIPT" >>"$PAM_SSHD"
+      ok "已启用，已发送测试消息。新登录即时生效，无需重启 sshd" ;;
+    2)
+      [[ -s $NOTIFY_CONF ]] || { err "尚未配置"; return 1; }
+      tg_send "🧪 $(hostname) 测试消息 $(date '+%F %T %Z')" && ok "已发送" || err "发送失败" ;;
+    3)
+      sed -i "\|$NOTIFY_SCRIPT|d" "$PAM_SSHD"
+      rm -f "$NOTIFY_SCRIPT" "$NOTIFY_CONF"
+      ok "已停用" ;;
+  esac
+}
+
+# ---------- 16. BBR ----------
+cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
+
+enable_bbr_sysctl() {
+  printf '# 由 server-harden.sh 生成\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$BBR_FILE"
+  # 注释掉 sysctl.conf 里的旧设置，避免覆盖
+  sed -i -E '/^[[:space:]]*net\.(ipv4\.tcp_congestion_control|core\.default_qdisc)/s/^/# server-harden: /' \
+    /etc/sysctl.conf 2>/dev/null
+  modprobe tcp_bbr &>/dev/null
+  sysctl -p "$BBR_FILE" &>/dev/null
+}
+
+bbr_menu() {
+  title "BBR 拥塞控制"
+  info "内核 $(uname -r)，拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+  echo "  1) 开启 BBR（fq + bbr，立即生效）"
+  echo "  2) 恢复默认（cubic）"
+  local c
+  read -rp "选择（回车返回）: " c
+  case $c in
+    1)
+      systemd-detect-virt -cq 2>/dev/null && warn "容器虚拟化可能无法修改拥塞控制"
+      enable_bbr_sysctl
+      [[ $(cc_now) == bbr ]] && ok "已开启 BBR" || err "开启失败，当前为 $(cc_now)" ;;
+    2)
+      rm -f "$BBR_FILE"
+      sysctl -qw net.ipv4.tcp_congestion_control=cubic net.core.default_qdisc=fq_codel &>/dev/null
+      ok "已恢复为 $(cc_now)" ;;
+  esac
+}
+
+# ---------- 17. 安全状态 ----------
+security_status() {
+  title "安全状态（$OS_DESC，内核 $(uname -r)）"
+  echo "${C_W}SSH${C_0}"
+  show_ssh_summary
+  if has_systemd && systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
+    printf "    %-24s %s\n" "启动方式" "ssh.socket（套接字激活）"
+  fi
+  printf "    %-24s %s\n" "root 公钥数" "$(key_count)"
+  [[ -s $AUTH_KEYS ]] && ssh-keygen -lf "$AUTH_KEYS" 2>/dev/null | sed 's/^/      - /'
+
+  echo "${C_W}账户${C_0}"
+  local uid0 empty sudoers
+  sudoers=$(getent group sudo | cut -d: -f4)
+  [[ -n $sudoers ]] && warn "  sudo 组成员：$sudoers（本机仅用 root，确认是否预期）" || ok "  sudo 组无成员"
+  uid0=$(awk -F: '$3==0 && $1!="root"{print $1}' /etc/passwd | paste -sd' ')
+  empty=$(awk -F: '$2==""{print $1}' /etc/shadow | paste -sd' ')
+  [[ -n $uid0 ]] && warn "  除 root 外的 UID 0 账户：$uid0" || ok "  无其它 UID 0 账户"
+  [[ -n $empty ]] && warn "  空密码账户：$empty" || ok "  无空密码账户"
+  [[ $(passwd -S root 2>/dev/null | awk '{print $2}') == P ]] && ok "  root 已设置密码" || warn "  root 未设置密码或已锁定"
+
+  echo "${C_W}防护${C_0}"
+  if has_systemd && systemctl is-active --quiet fail2ban 2>/dev/null; then
+    ok "  Fail2ban 运行中，sshd 当前封禁 $(fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/{gsub(/[ \t]/,"",$2);print $2}') 个 IP"
+  else warn "  Fail2ban 未运行"; fi
+  if ufw_active; then ok "  UFW 已启用"
+  elif firewalld_active; then ok "  firewalld 已启用"
+  else warn "  未检测到 UFW / firewalld"; fi
+  if [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]] && grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades; then
+    ok "  自动安全更新已开启"
+  else warn "  自动安全更新未开启"; fi
+  [[ -f $SYSCTL_FILE ]] && ok "  sysctl 加固已应用" || warn "  sysctl 未加固"
+  if command -v docker >/dev/null; then
+    docker_ufw_enabled && ok "  Docker 端口已受 UFW 管控" || warn "  Docker 发布的端口绕过 UFW（对公网全开）"
+  fi
+  notify_enabled && ok "  SSH 登录 Telegram 通知已启用" || info "  SSH 登录通知未启用"
+  [[ -f /var/run/reboot-required ]] && warn "  有更新需要重启生效"
+  info "  拥塞控制：$(cc_now)，内核 $(uname -r)"
+
+  if has_systemd; then
+    local fails
+    fails=$(ssh_fail_sources | awk '{s+=$1; n++} END{printf "%d 次，来自 %d 个 IP", s, n}')
+    info "  近 24 小时 SSH 失败尝试：$fails"
+    echo "${C_W}最近 5 次成功登录（7 天内）${C_0}"
+    ssh_journal --since "7 days ago" -o short-iso | grep 'Accepted ' | tail -n 5 |
+      awk '{for(i=1;i<=NF;i++){if($i=="Accepted")m=$(i+1); if($i=="for")u=$(i+1); if($i=="from")ip=$(i+1)}
+            printf "    %s  %-10s %-10s %s\n", substr($1,1,19), u, m, ip}'
+  fi
+  echo "${C_W}监听端口${C_0}"
+  ss -Htulnp 2>/dev/null | awk '{split($5,a,":"); printf "    %-4s %-28s %s\n", $1, $5, $7}' | sort -u
+}
+
+# ---------- 18. 一键加固 ----------
+wizard() {
+  title "一键加固向导"
+  cat <<'EOF'
+  步骤：添加公钥 → 改 SSH 端口 → 关闭密码登录 → SSH 加固 → (登录确认)
+        → Fail2ban → UFW → 自动更新 → sysctl → 修改 root 密码 → 登录通知
+  每一步都可跳过；SSH 相关修改合并为一次重启 + 一次登录确认。
+EOF
+  confirm "开始？" Y || return
+
+  if (($(key_count) == 0)); then
+    warn "root 还没有公钥"
+    add_pubkeys
+  elif confirm "root 已有 $(key_count) 个公钥，是否再添加？" N; then
+    add_pubkeys
+  fi
+  local have_key=0
+  (($(key_count) > 0)) && have_key=1
+
+  local cur new="" do_pwd=0 do_hard=0 p
+  cur=$(ssh_ports | paste -sd' ')
+  if confirm "修改 SSH 端口（当前 $cur）？" Y; then
+    read -rp "新端口（回车随机）: " new
+    if [[ -z $new ]]; then
+      new=$(shuf -i 20000-60999 -n1)
+      while port_used_by_other "$new"; do new=$(shuf -i 20000-60999 -n1); done
+    fi
+    if ! [[ $new =~ ^[0-9]+$ ]] || ((new < 1 || new > 65535)) || port_used_by_other "$new"; then
+      err "端口无效或被占用，跳过改端口"; new=""
+    fi
+  fi
+  if ((have_key)); then
+    confirm "关闭密码登录（仅允许密钥）？" Y && do_pwd=1
+  else
+    warn "没有公钥，跳过关闭密码登录"
+  fi
+  confirm "应用 SSH 加固参数？" Y && do_hard=1
+
+  if [[ -n $new || $do_pwd == 1 || $do_hard == 1 ]]; then
+    txn_begin
+    if [[ -n $new ]]; then
+      comment_foreign_ports; set_opt Port "$new"; fw_allow_port "$new"
+      warn "如有云厂商安全组，请现在放行 TCP $new"
+    fi
+    ((do_pwd)) && stage_disable_password
+    ((do_hard)) && stage_ssh_hardening
+    if ! txn_apply 1; then
+      err "SSH 修改未保留，向导终止（其余步骤未执行）"; return 1
+    fi
+  fi
+
+  confirm "安装 Fail2ban？" Y && setup_fail2ban
+  confirm "配置 UFW 防火墙？" Y && setup_ufw
+  if [[ -n $new ]] && ufw_active; then
+    for p in $cur; do
+      [[ $p != "$new" ]] && confirm "从 UFW 删除旧 SSH 端口 $p？" Y && fw_remove_port "$p"
+    done
+  fi
+  confirm "开启自动安全更新？" Y && setup_auto_updates
+  confirm "内核网络参数加固？" Y && setup_sysctl
+  confirm "修改 root 密码？" Y && change_root_password
+  confirm "配置 SSH 登录 Telegram 通知？" N && setup_login_notify
+  security_status
+}
+
+# ---------- 20/21. 重装为 Debian 13 ----------
+# 用 Debian 官方网络安装器 + preseed 全自动重装（原理见文件头）。全部在子 shell 中运行，
+# 变量不污染主脚本，ri_die 只退出重装流程。
+
+ri_die() { err "$*"; exit 1; }
+
+# ri_ask 变量名 "提示" 默认值
+ri_ask() {
+  local __v
+  read -rp "$2${3:+ [$3]}: " __v || true
+  printf -v "$1" '%s' "${__v:-${3:-}}"
+}
+
+ARCH="" OS_ID=""
+
+ri_preflight() {
+  [[ $EUID -eq 0 ]] || ri_die "请以 root 运行"
+  # shellcheck disable=SC1091
+  OS_ID=$(. /etc/os-release 2>/dev/null && echo "${ID:-}")
+  [[ $OS_ID == debian || $OS_ID == ubuntu ]] || ri_die "当前系统需为 Debian / Ubuntu（用于生成 GRUB 启动项）"
+  ARCH=$(dpkg --print-architecture)
+  [[ $ARCH == amd64 || $ARCH == arm64 ]] || ri_die "不支持的架构：$ARCH"
+  if systemd-detect-virt -cq 2>/dev/null || [[ -d /proc/vz && ! -d /proc/bc ]]; then
+    ri_die "容器虚拟化（OpenVZ / LXC）无法重装系统"
+  fi
+  command -v update-grub >/dev/null && command -v grub-reboot >/dev/null && [[ -f /boot/grub/grub.cfg ]] ||
+    ri_die "未检测到 GRUB（update-grub / grub-reboot / /boot/grub/grub.cfg），无法使用本方式"
+  if [[ $OS_ID != debian ]] && command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -i enabled >/dev/null; then
+    ri_die "已开启 Secure Boot：Ubuntu 的 shim 不信任 Debian 内核签名，请先在面板关闭 Secure Boot"
+  fi
+  local mem avail
+  avail=$(df -BM --output=avail /boot | tail -n1 | tr -dc 0-9)
+  ((avail >= 200)) || ri_die "/boot 剩余 ${avail}M，至少需要 200M 存放安装器"
+  mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+  ((mem >= 1000)) || warn "内存 ${mem}M，安装器会进入低内存模式；低于 512M 可能失败"
+
+  local need=() p
+  command -v curl >/dev/null || need+=(curl)
+  command -v cpio >/dev/null || need+=(cpio)
+  command -v gpgv >/dev/null || need+=(gpgv)
+  command -v openssl >/dev/null || need+=(openssl)
+  command -v ssh-keygen >/dev/null || need+=(openssh-client)
+  [[ -f $RI_KEYRING ]] || need+=(debian-archive-keyring)
+  if ((${#need[@]})); then
+    info "安装依赖：${need[*]}"
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${need[@]}" >/dev/null ||
+      ri_die "安装依赖失败"
+  fi
+  for p in curl cpio gpgv openssl; do command -v $p >/dev/null || ri_die "缺少 $p"; done
+  [[ -f $RI_KEYRING ]] || ri_die "缺少 $RI_KEYRING，无法验证安装器签名"
+}
+
+IFACE="" MAC="" ADDR4="" GW4="" DYN4=0 ADDR6="" GW6="" NIC_COUNT=0
+DISK="" CUR_PORT=22 CUR_TZ=UTC
+
+ri_detect() {
+  IFACE=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+  [[ -n $IFACE ]] || ri_die "没有 IPv4 默认路由（纯 IPv6 机器暂不支持）"
+  MAC=$(<"/sys/class/net/$IFACE/address")
+  GW4=$(ip -4 route show default dev "$IFACE" | awk '{print $3; exit}')
+  ADDR4=$(ip -4 -o addr show dev "$IFACE" scope global | awk '{print $4; exit}')
+  ip -4 -o addr show dev "$IFACE" scope global | grep dynamic >/dev/null && DYN4=1
+  # 只迁移静态 IPv6；SLAAC / DHCPv6 地址新系统会自动获取
+  ADDR6=$(ip -6 -o addr show dev "$IFACE" scope global | grep -vE 'dynamic|temporary|mngtmpaddr' | awk '{print $4; exit}')
+  GW6=$(ip -6 route show default dev "$IFACE" 2>/dev/null | awk '{print $3; exit}')
+  local n
+  for n in /sys/class/net/*; do [[ -e $n/device ]] && NIC_COUNT=$((NIC_COUNT + 1)); done
+
+  local src
+  src=$(findmnt -nvo SOURCE /)
+  DISK=$(lsblk -npso NAME,TYPE "$src" 2>/dev/null | awk '$2=="disk"{d=$1} END{print d}')
+  [[ -n $DISK ]] || DISK=$(lsblk -dnpo NAME,TYPE | awk '$2=="disk" && $1!~/zram/{print $1; exit}')
+  [[ -n $DISK ]] || ri_die "无法识别系统盘"
+
+  CUR_PORT=$( (sshd -T 2>/dev/null || /usr/sbin/sshd -T 2>/dev/null) | awk '$1=="port"{print $2; exit}')
+  CUR_PORT=${CUR_PORT:-22}
+  CUR_TZ=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null)
+  CUR_TZ=${CUR_TZ:-UTC}
+}
+
+ri_prefix2mask() {
+  local p=$1 m="" i o
+  for i in 1 2 3 4; do
+    if ((p >= 8)); then o=255 p=$((p - 8)); else o=$(( (256 - (1 << (8 - p))) & 255 )) p=0; fi
+    m+=${m:+.}$o
+  done
+  echo "$m"
+}
+
+ri_ip2int() { local IFS=. a b c d; read -r a b c d <<<"$1"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }
+
+# ri_gw_in_subnet IP/前缀 网关
+ri_gw_in_subnet() {
+  local ip=${1%/*} p=${1#*/} mask
+  mask=$(( p == 0 ? 0 : (0xFFFFFFFF << (32 - p)) & 0xFFFFFFFF ))
+  (( ($(ri_ip2int "$ip") & mask) == ($(ri_ip2int "$2") & mask) ))
+}
+
+HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes TZ_NEW="" MIRROR="" BBR=1
+
+ri_key_count_text() { [[ -n $1 ]] && ssh-keygen -lf /dev/stdin <<<"$1" 2>/dev/null | wc -l || echo 0; }
+
+ri_collect() {
+  title "当前环境"
+  printf "    %-12s %s\n" "系统盘" "$DISK（$(lsblk -dno SIZE "$DISK" | tr -d ' ')）" \
+    "网卡" "$IFACE（$MAC）" \
+    "IPv4" "$ADDR4 网关 $GW4（$( ((DYN4)) && echo DHCP || echo 静态)）" \
+    "IPv6" "${ADDR6:-无静态地址}${ADDR6:+${GW6:+ 网关 $GW6}}" \
+    "SSH 端口" "$CUR_PORT"
+  local others
+  others=$(lsblk -dnpo NAME,TYPE | awk -v d="$DISK" '$2=="disk" && $1!=d && $1!~/zram/{print $1}' | paste -sd' ')
+  [[ -n $others ]] && warn "还有其它磁盘：$others（不会被动它们，只重装 $DISK）"
+
+  title "新系统配置"
+  ri_ask HOST "主机名" "$(hostname -s)"
+  [[ $HOST =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || ri_die "主机名不合法"
+
+  local def=1
+  ((DYN4)) || def=2
+  echo "  网络：1) DHCP   2) 静态（沿用当前 $ADDR4 / $GW4）"
+  ri_ask NET_MODE "选择" "$def"
+  if [[ $NET_MODE == 2 ]]; then
+    NET_MODE=static
+    ri_gw_in_subnet "$ADDR4" "$GW4" ||
+      warn "网关 $GW4 不在 $ADDR4 子网内（点对点 /32 配置），安装器静态配置可能失败；商家支持 DHCP 的话建议选 1"
+    ri_ask DNS "DNS（空格分隔）" "1.1.1.1 8.8.8.8"
+  else
+    NET_MODE=dhcp
+  fi
+
+  echo "  root 密码：1) 随机生成 20 位（默认）  2) 手动输入"
+  local c p2
+  ri_ask c "选择" 1
+  if [[ $c == 2 ]]; then
+    read -rsp "root 密码: " ROOT_PW; echo
+    read -rsp "再次输入: " p2; echo
+    [[ $ROOT_PW == "$p2" && ${#ROOT_PW} -ge 8 ]] || ri_die "两次不一致或少于 8 位"
+  else
+    ROOT_PW=$(LC_ALL=C tr -dc 'A-Za-z0-9@#%+=_' </dev/urandom | head -c 20)
+  fi
+  ROOT_HASH=$(openssl passwd -6 -stdin <<<"$ROOT_PW") || ri_die "生成密码哈希失败"
+
+  if [[ -s /root/.ssh/authorized_keys ]] && (($(ri_key_count_text "$(cat /root/.ssh/authorized_keys)") > 0)); then
+    ssh-keygen -lf /root/.ssh/authorized_keys | sed 's/^/      - /'
+    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$(grep -vE '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys)
+  fi
+  if [[ -z $KEYS ]] || confirm "再添加公钥？" N; then
+    local line gh
+    echo "  1) 粘贴公钥   2) 从 GitHub 导入   回车跳过"
+    ri_ask c "选择" ""
+    if [[ $c == 1 ]]; then
+      info "每行一个，空行结束："
+      while IFS= read -r line && [[ -n $line ]]; do KEYS+=${KEYS:+$'\n'}$line; done
+    elif [[ $c == 2 ]]; then
+      ri_ask gh "GitHub 用户名" ""
+      [[ $gh =~ ^[A-Za-z0-9-]{1,39}$ ]] && KEYS+=${KEYS:+$'\n'}$(curl -fsSL --max-time 15 "https://github.com/$gh.keys")
+    fi
+  fi
+  KEYS=$(grep -v 'PRIVATE KEY' <<<"$KEYS" | sed '/^[[:space:]]*$/d')
+  local nkeys
+  nkeys=$(ri_key_count_text "$KEYS")
+  [[ -n $KEYS ]] && ((nkeys == 0)) && ri_die "公钥无效"
+
+  ri_ask SSH_PORT "新系统 SSH 端口" "$CUR_PORT"
+  [[ $SSH_PORT =~ ^[0-9]+$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || ri_die "端口无效"
+  if ((nkeys > 0)); then
+    confirm "关闭 SSH 密码登录（仅密钥）？" Y && PW_AUTH=no
+  else
+    warn "没有公钥，新系统保留 root 密码登录"
+  fi
+
+  ri_ask TZ_NEW "时区" "$CUR_TZ"
+  [[ -f /usr/share/zoneinfo/$TZ_NEW ]] || ri_die "时区不存在：$TZ_NEW"
+  ri_ask MIRROR "Debian 镜像" "deb.debian.org"
+  [[ $MIRROR =~ ^[A-Za-z0-9.-]+$ ]] || ri_die "镜像主机名不合法"
+  confirm "开启 BBR（fq + bbr）？" Y || BBR=0
+
+  title "确认"
+  printf "    %-14s %s\n" "安装" "Debian 13 ($RI_SUITE) $ARCH，最小系统 + SSH" \
+    "清空磁盘" "${C_R}$DISK${C_0}（整盘重新分区：EFI(如需) + / + swap）" \
+    "主机名" "$HOST" \
+    "网络" "$([[ $NET_MODE == static ]] && echo "静态 $ADDR4 网关 $GW4 DNS $DNS" || echo DHCP)${ADDR6:+；IPv6 $ADDR6}" \
+    "SSH" "端口 $SSH_PORT，公钥 $nkeys 个，密码登录 $PW_AUTH" \
+    "时区 / 镜像" "$TZ_NEW / $MIRROR" \
+    "BBR" "$( ((BBR)) && echo 开启 || echo 不变)"
+  echo
+  echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先存入密码管理器（VNC 救援也用它）"
+  [[ $SSH_PORT != "$CUR_PORT" ]] && warn "SSH 端口变化：请先在云厂商安全组放行 TCP $SSH_PORT"
+  echo
+  local yes
+  read -rp "确认清空 $DISK 并重装，请输入大写 YES: " yes
+  [[ $yes == YES ]] || ri_die "已取消"
+}
+
+ri_fetch() { curl -fsSL --retry 3 --max-time 300 -o "$2" "$1" || ri_die "下载失败：$1"; }
+
+ri_download_installer() {
+  local base="https://$MIRROR/debian/dists/$RI_SUITE" img="main/installer-$ARCH/current/images"
+  local nb="./netboot/debian-installer/$ARCH" d=$RI_WORK/dl sums_sha f want got
+  rm -rf "$RI_WORK" && install -d -m 700 "$RI_WORK" "$d"
+  info "下载并验证 $RI_SUITE 安装器（$MIRROR）..."
+  ri_fetch "$base/InRelease" "$d/InRelease"
+  gpgv --status-fd 3 --keyring "$RI_KEYRING" --output "$d/Release" "$d/InRelease" 3>"$d/gpg.status" 2>/dev/null
+  grep '^\[GNUPG:\] VALIDSIG' "$d/gpg.status" >/dev/null && ! grep '^\[GNUPG:\] BADSIG' "$d/gpg.status" >/dev/null ||
+    ri_die "InRelease 签名验证失败（镜像被篡改，或本机 debian-archive-keyring 太旧）"
+  sums_sha=$(awk -v p="$img/SHA256SUMS" '/^SHA256:/{f=1;next} /^[^ ]/{f=0} f && $3==p{print $1}' "$d/Release")
+  [[ -n $sums_sha ]] || ri_die "Release 中找不到 $img/SHA256SUMS"
+  ri_fetch "$base/$img/SHA256SUMS" "$d/SHA256SUMS"
+  [[ $(sha256sum "$d/SHA256SUMS" | awk '{print $1}') == "$sums_sha" ]] || ri_die "SHA256SUMS 校验失败"
+  for f in linux initrd.gz; do
+    ri_fetch "$base/$img/${nb#./}/$f" "$d/$f"
+    want=$(awk -v p="$nb/$f" '$2==p{print $1}' "$d/SHA256SUMS")
+    got=$(sha256sum "$d/$f" | awk '{print $1}')
+    [[ -n $want && $want == "$got" ]] || ri_die "$f 校验失败"
+  done
+  ok "签名与哈希校验通过"
+}
+
+ri_write_preseed() {
+  local x=$1 mask iface_q
+  # 单网卡用 auto，多网卡按当前名称指定（安装器与已装系统的网卡命名规则一致）
+  ((NIC_COUNT > 1)) && iface_q=$IFACE || iface_q=auto
+  {
+    cat <<EOF
+# 由 reinstall-debian13.sh 生成
+d-i debian-installer/locale string en_US.UTF-8
+d-i debian-installer/language string en
+d-i debian-installer/country string US
+d-i keyboard-configuration/xkb-keymap select us
+d-i hw-detect/load_firmware boolean true
+
+d-i netcfg/choose_interface select $iface_q
+d-i netcfg/get_hostname string $HOST
+d-i netcfg/get_domain string
+d-i netcfg/hostname string $HOST
+d-i netcfg/dhcp_timeout string 60
+EOF
+    if [[ $NET_MODE == static ]]; then
+      mask=$(ri_prefix2mask "${ADDR4#*/}")
+      cat <<EOF
+d-i netcfg/disable_autoconfig boolean true
+d-i netcfg/get_ipaddress string ${ADDR4%/*}
+d-i netcfg/get_netmask string $mask
+d-i netcfg/get_gateway string $GW4
+d-i netcfg/get_nameservers string $DNS
+d-i netcfg/confirm_static boolean true
+EOF
+    fi
+    cat <<EOF
+
+d-i mirror/country string manual
+d-i mirror/protocol string http
+d-i mirror/http/hostname string $MIRROR
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+d-i mirror/suite string $RI_SUITE
+
+d-i passwd/root-login boolean true
+d-i passwd/make-user boolean false
+d-i passwd/root-password-crypted password $ROOT_HASH
+
+d-i clock-setup/utc boolean true
+d-i time/zone string $TZ_NEW
+d-i clock-setup/ntp boolean true
+
+# 系统盘名称在安装器中不存在时退回第一块磁盘
+d-i partman/early_command string d=$DISK; [ -b "\$d" ] || d=\$(list-devices disk | head -n1); debconf-set partman-auto/disk "\$d"; debconf-set grub-installer/bootdev "\$d"
+d-i partman-auto/disk string $DISK
+d-i partman-auto/method string regular
+d-i partman-auto/choose_recipe select atomic
+d-i partman-auto/purge_lvm_from_device boolean true
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+d-i partman-efi/non_efi_system boolean true
+d-i partman/mount_style select uuid
+
+d-i base-installer/kernel/image string linux-image-$ARCH
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/contrib boolean false
+d-i apt-setup/services-select multiselect security, updates
+EOF
+    if [[ $MIRROR != deb.debian.org ]]; then
+      echo "d-i apt-setup/security_host string $MIRROR"
+      echo "d-i apt-setup/security_path string /debian-security"
+    fi
+    cat <<EOF
+tasksel tasksel/first multiselect ssh-server, standard
+d-i pkgsel/include string curl wget ca-certificates
+d-i pkgsel/upgrade select full-upgrade
+d-i pkgsel/update-policy select none
+popularity-contest popularity-contest/participate boolean false
+
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean false
+d-i grub-installer/bootdev string $DISK
+# 部分 VPS 的 UEFI 变量不持久，额外写一份到默认路径 EFI/BOOT
+d-i grub-installer/force-efi-extra-removable boolean true
+
+d-i preseed/late_command string sh /server-reinstall/late.sh
+d-i finish-install/reboot_in_progress note
+EOF
+  } >"$x/preseed.cfg"
+}
+
+ri_write_extra_files() {
+  local s=$1/server-reinstall
+  mkdir -p "$s"
+  [[ -n $KEYS ]] && printf '%s\n' "$KEYS" >"$s/authorized_keys"
+  {
+    echo "# 由 reinstall-debian13.sh 生成，与 server-harden.sh 共用此文件"
+    echo "Port $SSH_PORT"
+    if [[ $PW_AUTH == no ]]; then
+      echo "PermitRootLogin prohibit-password"
+      echo "PasswordAuthentication no"
+    else
+      echo "PermitRootLogin yes"
+      echo "PasswordAuthentication yes"
+    fi
+    echo "KbdInteractiveAuthentication no"
+  } >"$s/sshd.conf"
+  ((BBR)) && printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
+  if [[ -n $ADDR6 ]]; then
+    {
+      printf '\niface @IFACE@ inet6 static\n    address %s\n' "$ADDR6"
+      [[ -n $GW6 ]] && printf '    gateway %s\n' "$GW6"
+    } >"$s/ipv6"
+  fi
+  cat >"$s/late.sh" <<EOF
+#!/bin/sh
+# 在 debian-installer 的 preseed/late_command 中执行（busybox sh）
+S=/server-reinstall
+T=/target
+mkdir -p \$T/root/.ssh && chmod 700 \$T/root/.ssh
+if [ -s \$S/authorized_keys ]; then
+  cp \$S/authorized_keys \$T/root/.ssh/authorized_keys && chmod 600 \$T/root/.ssh/authorized_keys
+fi
+mkdir -p \$T/etc/ssh/sshd_config.d
+cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
+chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
+[ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
+if [ -s \$S/ipv6 ] && [ -f \$T/etc/network/interfaces ]; then
+  for d in /sys/class/net/*; do
+    if [ "\$(cat \$d/address 2>/dev/null)" = "$MAC" ]; then
+      sed "s/@IFACE@/\${d##*/}/" \$S/ipv6 >>\$T/etc/network/interfaces
+    fi
+  done
+fi
+exit 0
+EOF
+}
+
+ri_build_initrd() {
+  local x=$RI_WORK/extra
+  install -d -m 700 "$x"
+  ri_write_preseed "$x"
+  ri_write_extra_files "$x"
+  (cd "$x" && find . | cpio -o -H newc -R 0:0 --quiet | gzip -9) >"$RI_WORK/extra.cpio.gz" || ri_die "打包 preseed 失败"
+  # 内核支持多个 cpio 归档首尾相接，后者的文件叠加到 initrd 根目录
+  cat "$RI_WORK/dl/initrd.gz" "$RI_WORK/extra.cpio.gz" >"$RI_WORK/initrd.gz"
+  cp "$RI_WORK/dl/linux" "$RI_WORK/linux"
+  rm -rf "$x" "$RI_WORK/extra.cpio.gz" "$RI_WORK/dl"
+  chmod 600 "$RI_WORK/linux" "$RI_WORK/initrd.gz"
+}
+
+ri_add_grub_entry() {
+  local rel uuid fs pm abs m mods=""
+  rel=$(grub-mkrelpath "$RI_WORK") || ri_die "grub-mkrelpath 失败"
+  uuid=$(grub-probe --target=fs_uuid "$RI_WORK") || ri_die "grub-probe 失败"
+  fs=$(grub-probe --target=fs "$RI_WORK")
+  pm=$(grub-probe --target=partmap "$RI_WORK" 2>/dev/null | head -n1)
+  abs=$(grub-probe --target=abstraction "$RI_WORK" 2>/dev/null)
+  for m in gzio ${pm:+part_$pm} $abs $fs; do mods+="  insmod $m"$'\n'; done
+  cat >"$RI_GRUB" <<EOF
+#!/bin/sh
+exec tail -n +3 \$0
+menuentry 'Debian 13 Installer (reinstall-debian13.sh)' --id $RI_ENTRY {
+${mods}  search --no-floppy --fs-uuid --set=root $uuid
+  echo 'Loading Debian 13 installer ...'
+  linux $rel/linux auto=true priority=critical
+  initrd $rel/initrd.gz
+}
+EOF
+  chmod 755 "$RI_GRUB"
+  update-grub &>/dev/null || { rm -f "$RI_GRUB"; ri_die "update-grub 失败"; }
+  grep -F -- "--id $RI_ENTRY" /boot/grub/grub.cfg >/dev/null || { rm -f "$RI_GRUB"; update-grub &>/dev/null; ri_die "GRUB 启动项未生成"; }
+  grub-reboot "$RI_ENTRY" || ri_die "grub-reboot 失败"
+  grub-editenv list 2>/dev/null | grep "next_entry=$RI_ENTRY" >/dev/null || ri_die "设置下次启动项失败"
+  ok "已添加 GRUB 启动项，仅下一次启动进入安装器"
+}
+
+ri_cancel() {
+  title "撤销重装"
+  [[ -e $RI_GRUB || -d $RI_WORK ]] || { info "没有待执行的重装"; return; }
+  rm -f "$RI_GRUB"
+  rm -rf "$RI_WORK"
+  grub-editenv - unset next_entry 2>/dev/null
+  update-grub &>/dev/null
+  ok "已撤销重装准备，下次启动仍是当前系统"
+}
+
+reinstall_debian13() (
+  title "重装为 Debian 13（清空系统盘）"
+  ri_preflight
+  ri_detect
+  ri_collect
+  ri_download_installer
+  ri_build_initrd
+  ri_add_grub_entry
+  cat <<EOF
+
+  重启后将自动安装，通常 10～20 分钟（取决于镜像速度），完成后会自动再重启进入新系统。
+  过程可在云厂商 VNC 控制台查看；安装器卡在某个问题时也只能在 VNC 里处理。
+  新系统登录：ssh -p $SSH_PORT root@<服务器地址>，之后再运行本脚本继续加固。
+  若改主意：菜单「撤销重装」或加参数 --reinstall-cancel
+EOF
+  confirm "现在重启开始重装？" N && { sync; systemctl reboot; }
+)
+
+# ---------- 菜单 ----------
+menu() {
+  while :; do
+    clear 2>/dev/null || true
+    cat <<EOF
+${C_W}服务器安全加固 v$SCRIPT_VERSION${C_0}  $OS_DESC$([[ -e $RI_GRUB ]] && printf '  %s' "${C_R}[已准备重装，下次重启将清空系统盘]${C_0}")
+SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauthentication)  root 登录：$(sshd_get permitrootlogin)  root 公钥：$(key_count)
+
+ ${C_B}SSH${C_0}
+   1) 修改 SSH 端口
+   2) 添加 root 公钥（粘贴 / GitHub 导入）
+   3) 查看 / 删除 root 公钥
+   4) 关闭密码登录（仅密钥）
+   5) 重新开启密码登录
+   6) SSH 加固（尝试次数、超时、弱算法等）
+   7) sudo 管理员用户 / 禁止 root 登录
+ ${C_B}账户与防护${C_0}
+   7) 修改 root 密码
+   8) Fail2ban 防爆破（安装 / 重新配置）
+   9) Fail2ban 管理（封禁列表、解封、失败来源）
+  10) UFW 防火墙（初始化）
+  11) UFW 规则管理（端口、IP 白/黑名单）
+  12) Docker 端口绕过 UFW 修复 / 开放容器端口
+  13) 自动安全更新
+  14) 内核网络参数加固
+  15) SSH 登录 Telegram 通知
+ ${C_B}网络${C_0}
+  16) BBR 拥塞控制
+ ${C_B}其它${C_0}
+  17) 安全状态检查
+  18) 一键加固向导
+  19) 回滚 SSH 配置
+ ${C_B}系统${C_0}
+  20) 重装为 Debian 13（清空系统盘）
+  21) 撤销已准备的重装
+   0) 退出
+EOF
+    local c
+    read -rp "请选择: " c || exit 0
+    case $c in
+      1) change_ssh_port ;;
+      2) add_pubkeys ;;
+      3) manage_keys ;;
+      4) disable_password_login ;;
+      5) enable_password_login ;;
+      6) ssh_hardening ;;
+      7) change_root_password ;;
+      8) setup_fail2ban ;;
+      9) f2b_manage ;;
+      10) setup_ufw ;;
+      11) ufw_manage ;;
+      12) setup_docker_ufw ;;
+      13) setup_auto_updates ;;
+      14) setup_sysctl ;;
+      15) setup_login_notify ;;
+      16) bbr_menu ;;
+      17) security_status ;;
+      18) wizard ;;
+      19) rollback_menu ;;
+      20) reinstall_debian13 ;;
+      21) ri_cancel ;;
+      0|q) exit 0 ;;
+      *) continue ;;
+    esac
+    pause
+  done
+}
+
+main() {
+  require_root
+  check_os
+  case ${1:-} in
+    --status) security_status ;;
+    --rollback) rollback_menu ;;
+    --reinstall) reinstall_debian13 ;;
+    --reinstall-cancel) ri_cancel ;;
+    -h|--help)
+      cat <<'EOF'
+用法：bash server-harden.sh [选项]
+  （无参数）           交互菜单
+  --status             仅输出安全状态
+  --rollback           回滚 SSH 配置
+  --reinstall          重装为 Debian 13（清空系统盘）
+  --reinstall-cancel   撤销已准备的重装
+EOF
+      ;;
+    "") menu ;;
+    *) err "未知参数：$1"; exit 1 ;;
+  esac
+}
+
+main "$@"

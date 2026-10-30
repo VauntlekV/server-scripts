@@ -1,0 +1,11 @@
+{
+  // Cloudflare Worker（纯静态资源）：public/ 下的文件原样发布到 sh.vauntlek.cc
+  "name": "sh",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./public"
+  },
+  "routes": [
+    { "pattern": "sh.vauntlek.cc", "custom_domain": true }
+  ]
+}
