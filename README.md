@@ -20,7 +20,10 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落
 
 - SSH：改端口、公钥（粘贴 / GitHub 导入）、关闭密码登录、加固参数，改动带定时自动回滚
 - Fail2ban、UFW（含 Docker 端口绕过 UFW 修复）、自动安全更新、sysctl 加固、BBR
-- SSH 登录 Telegram 通知
+- Telegram 通知（零常驻进程）：SSH 登录（所用公钥备注、新来源 IP 高亮、常用 IP 静音、密码登录告警，
+  pam_exec 立即转后台不拖慢登录）；异常告警（定时器每 5 分钟：服务停止、磁盘、内存、证书到期、
+  按账单日统计的月流量，状态变化才推送并报告恢复）；开机通知（判断上次是否正常关机）；
+  主机备注名，推送时间可按多个时区显示
 - IPv4 优先（/etc/gai.conf，保留 IPv6）；IPv6 状态查看（公网地址、出口连通性）与持久化禁用 / 启用
   （sysctl，保留 lo 的 ::1；通过 IPv6 登录时拒绝禁用）
 - EasyTier 私有组网 / 中继：从 GitHub Release 安装（sha256 校验）、组网节点或纯中继、对等节点管理、

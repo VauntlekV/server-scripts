@@ -26,7 +26,7 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="1.7.1"
+readonly SCRIPT_VERSION="1.8.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/server-harden.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
@@ -42,7 +42,11 @@ readonly SYSCTL_FILE=/etc/sysctl.d/90-server-harden.conf
 readonly ROLLBACK_UNIT=server-harden-rollback
 readonly ROLLBACK_SECS=180
 readonly NOTIFY_CONF=$STATE_DIR/notify.conf
-readonly NOTIFY_SCRIPT=/usr/local/sbin/server-harden-login-notify
+readonly NOTIFY_SCRIPT=/usr/local/sbin/server-harden-notify
+readonly NOTIFY_SCRIPT_OLD=/usr/local/sbin/server-harden-login-notify
+readonly NOTIFY_STATE=$STATE_DIR/notify
+readonly NOTIFY_MON_UNIT=server-harden-monitor
+readonly NOTIFY_BOOT_UNIT=server-harden-boot
 readonly PAM_SSHD=/etc/pam.d/sshd
 readonly UFW_DOCKER_BEGIN="# BEGIN server-harden UFW-DOCKER"
 readonly UFW_DOCKER_END="# END server-harden UFW-DOCKER"
@@ -979,75 +983,599 @@ EOF
   ok "已写入 $SYSCTL_FILE"
 }
 
-# ---------- 15. SSH 登录 Telegram 通知 ----------
-notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]] && grep -qF "$NOTIFY_SCRIPT" "$PAM_SSHD" 2>/dev/null; }
+# ---------- 15. Telegram 通知 ----------
+# 所有推送由 $NOTIFY_SCRIPT 完成，配置在 $NOTIFY_CONF：
+#   SSH 登录：pam_exec 调用后立即转入后台，不拖慢登录；显示所用公钥备注、新来源 IP、密码登录告警
+#   异常告警：systemd 定时器每 5 分钟跑一次（毫秒级，最低优先级，不写日志），状态变化才推送
+#   开机通知：oneshot 单元，关机时记标记，开机时据此判断上次是否正常关机
+# 时间按 TG_TZ 显示，可设多个时区（不同用户看各自的时间）。
+notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]]; }
 
-# tg_send <文本>：token 经 stdin 传给 curl，不出现在进程列表
-tg_send() (
+notify_load() {
+  TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=1 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
+  TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum
   # shellcheck disable=SC1090
-  . "$NOTIFY_CONF"
+  [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
+}
+
+notify_save() {
+  (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\n' \
+    "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
+    "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" >"$NOTIFY_CONF")
+  chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
+}
+
+# tg_send <文本>：配置 Bot 时验证 token / chat id 用（token 经 stdin 传给 curl）
+tg_send() {
   curl -fsS --max-time 10 -K - -o /dev/null \
     --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$1" \
     <<<"url = \"https://api.telegram.org/bot$TG_TOKEN/sendMessage\""
-)
-
-write_notify_script() {
-  cat >"$NOTIFY_SCRIPT" <<EOF
-#!/bin/bash
-# 由 server-harden.sh 生成：pam_exec 在 SSH 会话建立时调用，异步发送 Telegram 通知，失败不影响登录
-[[ \${PAM_TYPE:-} == open_session ]] || exit 0
-. $NOTIFY_CONF 2>/dev/null || exit 0
-text="🔐 SSH 登录 \$(hostname)
-用户：\${PAM_USER:-?}
-来源：\${PAM_RHOST:-?}
-时间：\$(date '+%F %T %Z')"
-setsid curl -fsS --max-time 10 -K - -o /dev/null \\
-  --data-urlencode "chat_id=\$TG_CHAT" --data-urlencode "text=\$text" \\
-  <<<"url = \\"https://api.telegram.org/bot\$TG_TOKEN/sendMessage\\"" >/dev/null 2>&1 &
-exit 0
-EOF
-  chmod 700 "$NOTIFY_SCRIPT"
 }
 
-setup_login_notify() {
-  title "SSH 登录 Telegram 通知"
-  notify_enabled && ok "当前状态：已启用" || info "当前状态：未启用"
+notify_helper() {
+  echo '#!/bin/bash'
+  echo '# 由 server-harden.sh 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
+  printf 'CONF=%q\nSTATE=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE"
+  cat <<'NOTIFY_EOF'
+set -u
+umask 077
+
+# 消息头用的主机名：有备注名用备注名
+host() { echo "${TG_ALIAS:-$(hostname)}"; }
+
+# fmt_time [时间戳]：按 TG_TZ（可多个）各显示一行
+fmt_time() {
+  local ts=${1:-$(date +%s)} z out=""
+  for z in ${TG_TZ:-UTC}; do
+    out+="${out:+$'\n'　　　}$(TZ=$z date -d "@$ts" '+%F %T') ${z##*/} (UTC$(TZ=$z date -d "@$ts" +%:z))"
+  done
+  echo "$out"
+}
+
+fmt_dur() {
+  local s=$1
+  if ((s >= 86400)); then echo "$((s / 86400)) 天 $((s % 86400 / 3600)) 小时"
+  elif ((s >= 3600)); then echo "$((s / 3600)) 小时 $((s % 3600 / 60)) 分"
+  else echo "$((s / 60)) 分钟"; fi
+}
+
+fmt_gb() { awk -v b="$1" 'BEGIN{printf "%.2f GB", b / 1e9}'; }
+
+# send <文本> [silent]：token 经 stdin 传给 curl，不出现在进程列表
+send() {
+  curl -fsS --max-time 10 --retry 2 -K - -o /dev/null \
+    --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$1" \
+    ${2:+--data disable_notification=true} \
+    <<<"url = \"https://api.telegram.org/bot$TG_TOKEN/sendMessage\"" 2>/dev/null
+}
+
+# ---------- 状态（key=value） ----------
+declare -A S
+st_load() {
+  local k v
+  [[ -r $STATE/monitor.state ]] || return 0
+  while IFS='=' read -r k v; do [[ -n $k ]] && S[$k]=$v; done <"$STATE/monitor.state"
+}
+st_save() {
+  local k
+  for k in "${!S[@]}"; do printf '%s=%s\n' "$k" "${S[$k]}"; done >"$STATE/monitor.state.new" &&
+    mv -f "$STATE/monitor.state.new" "$STATE/monitor.state"
+}
+
+# ---------- SSH 登录 ----------
+# sshd 在打开 PAM 会话时总会导出 SSH_AUTH_INFO_0（认证方式 + 所用公钥），拿不到时退回日志
+login_bg() {
+  local ip=${PAM_RHOST:-?} user=${PAM_USER:-?} info=${SSH_AUTH_INFO_0:-} now methods line fp="" name="" home
+  local mtext kind hdr known=0 silent=""
+  now=$(date +%s)
+  if [[ -n $info ]]; then
+    methods=$(awk '{print $1}' <<<"$info" | paste -sd, -)
+    line=$(grep -m1 '^publickey ' <<<"$info")
+    [[ -n $line ]] && fp=$(ssh-keygen -lf - <<<"${line#publickey }" 2>/dev/null | awk '{print $2}')
+  else
+    sleep 1
+    line=$(journalctl -t sshd -t sshd-session --since "-2min" -o cat -q 2>/dev/null |
+      grep '^Accepted ' | grep -F " from $ip " | tail -n 1)
+    methods=$(awk '{print $2}' <<<"$line")
+    fp=$(grep -o 'SHA256:[^ ]*' <<<"$line")
+  fi
+  if [[ -n $fp ]]; then
+    home=$(getent passwd "$user" | cut -d: -f6)
+    name=$(ssh-keygen -lf "$home/.ssh/authorized_keys" 2>/dev/null |
+      awk -v f="$fp" '$2 == f {$1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print; exit}')
+  fi
+  case $methods in
+    publickey) mtext="公钥「${name:-无备注}」${fp:+ ${fp:0:19}…}" ;;
+    *password*) mtext="密码 🚨（本机应只用密钥，确认是否本人）" ;;
+    keyboard-interactive*) mtext="键盘交互（密码 / OTP）" ;;
+    "") mtext="未知" ;;
+    *) mtext=$methods ;;
+  esac
+  [[ ${PAM_TTY:-} == */* ]] && kind="交互终端" || kind="无终端（sftp / scp / 远程命令）"
+
+  # 常用 IP：最近 50 个登录来源
+  awk -v ip="$ip" '$1 == ip {f = 1} END {exit !f}' "$STATE/known-ips" 2>/dev/null && known=1
+  { awk -v ip="$ip" '$1 != ip' "$STATE/known-ips" 2>/dev/null; echo "$ip $now"; } |
+    sort -k2,2n | tail -n 50 >"$STATE/known-ips.new" && mv -f "$STATE/known-ips.new" "$STATE/known-ips"
+
+  hdr="🔐 SSH 登录 · $(host)"
+  if [[ $methods == *password* ]]; then hdr="🚨 SSH 密码登录 · $(host)"
+  elif ((known)) && [[ ${TG_QUIET_KNOWN:-1} == 1 ]]; then silent=1; fi
+  send "$hdr
+用户：$user
+来源：$ip$( ((known)) && echo "（常用）" || echo "  ⚠️ 新来源")
+方式：$mtext
+会话：$kind
+时间：$(fmt_time "$now")" $silent
+}
+
+# ---------- 异常告警（定时器每 5 分钟） ----------
+# 只在状态变化时推送，恢复时也推送；发送失败不记状态，下次重试
+chk_services() {
+  local -a units=()
+  local u id act file logs
+  for u in landing x-ui easytier nginx fail2ban docker ${TG_UNITS:-}; do units+=("${u%.service}.service"); done
+  while IFS='|' read -r id act file; do
+    [[ $file == enabled ]] || continue
+    u=${id%.service}
+    if [[ $act == active ]]; then
+      S[svcn_$u]=0
+      if [[ -n ${S[svcd_$u]:-} ]]; then
+        send "✅ 服务恢复 · $(host)
+$u 已恢复运行（中断约 $(fmt_dur $((NOW - S[svcd_$u])))）
+时间：$(fmt_time "$NOW")" && unset "S[svcd_$u]"
+      fi
+    else
+      S[svcn_$u]=$((${S[svcn_$u]:-0} + 1))
+      if ((S[svcn_$u] >= 2)) && [[ -z ${S[svcd_$u]:-} ]]; then
+        logs=$(journalctl -u "$u" -n 5 -o cat -q --no-pager 2>/dev/null | cut -c1-200)
+        send "🔴 服务异常 · $(host)
+$u 状态：$act（连续 2 次检测）
+最近日志：
+${logs:-（无）}
+时间：$(fmt_time "$NOW")" && S[svcd_$u]=$((NOW - 300))
+      fi
+    fi
+  done < <(systemctl show -p Id -p ActiveState -p UnitFileState "${units[@]}" 2>/dev/null |
+    awk -F= '/^Id=/ {id = $2} /^ActiveState=/ {a = $2} /^UnitFileState=/ {f = $2}
+             /^$/ {print id "|" a "|" f; id = a = f = ""} END {if (id != "") print id "|" a "|" f}')
+}
+
+chk_disk() {
+  local pct avail mnt key
+  while read -r pct avail mnt; do
+    key="disk_${mnt//[^A-Za-z0-9]/_}"
+    if ((pct >= 90)) && [[ -z ${S[$key]:-} ]]; then
+      send "🟠 磁盘空间不足 · $(host)
+$mnt 已用 $pct%，剩余 $(fmt_gb $((avail * 1024)))
+时间：$(fmt_time "$NOW")" && S[$key]=1
+    elif ((pct < 85)) && [[ -n ${S[$key]:-} ]]; then
+      send "✅ 磁盘空间恢复 · $(host)
+$mnt 已用 $pct%
+时间：$(fmt_time "$NOW")" && unset "S[$key]"
+    fi
+  done < <(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null |
+    awk 'NR > 1 {sub(/%/, "", $5); print $5, $4, $6}')
+}
+
+chk_mem() {
+  local total avail pct top
+  read -r total avail < <(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print t, a}' /proc/meminfo)
+  ((total > 0)) || return 0
+  pct=$((avail * 100 / total))
+  if ((pct < 5)); then
+    S[memn]=$((${S[memn]:-0} + 1))
+    if ((S[memn] >= 2)) && [[ -z ${S[memd]:-} ]]; then
+      top=$(ps -eo rss=,comm= --sort=-rss 2>/dev/null | head -n 3 | awk '{printf "  %s %d MB\n", $2, $1 / 1024}')
+      send "🟠 内存不足 · $(host)
+可用 $((avail / 1024)) MB / 共 $((total / 1024)) MB（$pct%，持续 10 分钟）
+占用最高：
+$top
+时间：$(fmt_time "$NOW")" && S[memd]=1
+    fi
+  else
+    S[memn]=0
+    if ((pct >= 10)) && [[ -n ${S[memd]:-} ]]; then
+      send "✅ 内存恢复 · $(host)
+可用 $((avail / 1024)) MB（$pct%）
+时间：$(fmt_time "$NOW")" && unset "S[memd]"
+    fi
+  fi
+}
+
+# 流量：自己累计 /proc/net/dev（重启后计数器归零也能接上），按账单日分期
+tr_period() {
+  local bd=${TG_BILL_DAY:-1}
+  if (($(date +%-d) >= bd)); then date +%Y-%m; else date -d "$(date +%Y-%m-15) -1 month" +%Y-%m; fi
+}
+tr_reset_date() {
+  local bd=${TG_BILL_DAY:-1}
+  if (($(date +%-d) >= bd)); then date -d "$(date +%Y-%m-01) +1 month +$((bd - 1)) days" +%F
+  else date -d "$(date +%Y-%m-01) +$((bd - 1)) days" +%F; fi
+}
+tr_raw() {  # 按计费方式算本期原始用量
+  local rx=${S[tr_rx]:-0} tx=${S[tr_tx]:-0}
+  case ${TG_QUOTA_MODE:-sum} in
+    out) echo "$tx" ;;
+    max) echo $((rx > tx ? rx : tx)) ;;
+    *) echo $((rx + tx)) ;;
+  esac
+}
+tr_used() { echo $((${S[tr_base]:-0} + $(tr_raw))); }
+
+tr_update() {
+  local dev rx tx period
+  dev=$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+  [[ -n $dev ]] || return 1
+  read -r rx tx < <(awk -v d="$dev" '{sub(/^ +/, ""); split($0, a, ":"); if (a[1] == d) {split(a[2], f, " "); print f[1], f[9]}}' /proc/net/dev)
+  [[ -n ${rx:-} ]] || return 1
+  period=$(tr_period)
+  if [[ ${S[tr_period]:-} != "$period" ]]; then
+    if [[ -n ${S[tr_period]:-} ]]; then
+      send "📊 流量账期结算 · $(host)
+上期（${S[tr_period]}）用量 $(fmt_gb "$(tr_used)") / ${TG_QUOTA_GB} GB
+时间：$(fmt_time "$NOW")" silent
+    fi
+    S[tr_period]=$period S[tr_rx]=0 S[tr_tx]=0 S[tr_base]=0 S[tr_lvl]=0
+  fi
+  if [[ ${S[tr_dev]:-} == "$dev" ]]; then
+    S[tr_rx]=$((S[tr_rx] + (rx >= S[tr_lrx] ? rx - S[tr_lrx] : rx)))
+    S[tr_tx]=$((S[tr_tx] + (tx >= S[tr_ltx] ? tx - S[tr_ltx] : tx)))
+  fi
+  S[tr_dev]=$dev S[tr_lrx]=$rx S[tr_ltx]=$tx
+  if [[ -s $STATE/traffic-calibrate ]]; then
+    S[tr_base]=$(($(<"$STATE/traffic-calibrate") - $(tr_raw)))
+    rm -f "$STATE/traffic-calibrate"
+  fi
+}
+
+chk_traffic() {
+  ((${TG_QUOTA_GB:-0} > 0)) || return 0
+  tr_update || return 0
+  local used quota pct lvl=0
+  used=$(tr_used) quota=$((TG_QUOTA_GB * 1000000000))
+  pct=$((used * 100 / quota))
+  if ((pct >= 100)); then lvl=100; elif ((pct >= 95)); then lvl=95; elif ((pct >= 80)); then lvl=80; fi
+  if ((lvl > ${S[tr_lvl]:-0})); then
+    send "$( ((lvl >= 100)) && echo 🔴 || echo 🟠) 流量已用 $pct% · $(host)
+本期 $(fmt_gb "$used") / ${TG_QUOTA_GB} GB，$(tr_reset_date) 重置
+时间：$(fmt_time "$NOW")" && S[tr_lvl]=$lvl
+  fi
+}
+
+# 证书：每天查一次，剩余不足 14 天提醒（certbot 本应自动续期，提醒即续期失败）
+chk_certs() {
+  ((NOW - ${S[cert_ts]:-0} >= 86400)) || return 0
+  S[cert_ts]=$NOW
+  local f name end endts left key
+  for f in /etc/letsencrypt/live/*/fullchain.pem; do
+    [[ -r $f ]] || continue
+    name=${f%/fullchain.pem}; name=${name##*/}
+    end=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)
+    endts=$(date -d "$end" +%s 2>/dev/null) || continue
+    left=$(((endts - NOW) / 86400))
+    key="cert_${name//[^A-Za-z0-9]/_}"
+    if ((left < 14)) && [[ ${S[$key]:-} != "$endts" ]]; then
+      send "🟠 证书即将过期 · $(host)
+$name 剩 $left 天
+到期：$(fmt_time "$endts")
+certbot 自动续期可能失败，检查：certbot renew --dry-run" && S[$key]=$endts
+    fi
+  done
+}
+
+check() {
+  [[ ${TG_ALERT:-0} == 1 ]] || return 0
+  NOW=$(date +%s)
+  st_load
+  chk_services
+  chk_disk
+  chk_mem
+  chk_traffic
+  chk_certs
+  st_save
+}
+
+status() {
+  st_load
+  NOW=$(date +%s)
+  echo "监控的服务（已启用的）："
+  local u id act file
+  local -a units=()
+  for u in landing x-ui easytier nginx fail2ban docker ${TG_UNITS:-}; do units+=("${u%.service}.service"); done
+  systemctl show -p Id -p ActiveState -p UnitFileState "${units[@]}" 2>/dev/null |
+    awk -F= '/^Id=/ {id = $2} /^ActiveState=/ {a = $2} /^UnitFileState=/ {f = $2}
+             /^$/ {if (f == "enabled") printf "  %-20s %s\n", id, a; id = a = f = ""}
+             END {if (f == "enabled") printf "  %-20s %s\n", id, a}'
+  if ((${TG_QUOTA_GB:-0} > 0)); then
+    if [[ -n ${S[tr_period]:-} ]]; then
+      echo "本期流量（${S[tr_period]} 起，$(tr_reset_date) 重置，网卡 ${S[tr_dev]:-?}）："
+      echo "  计费用量 $(fmt_gb "$(tr_used)") / ${TG_QUOTA_GB} GB（入站 $(fmt_gb "${S[tr_rx]:-0}")，出站 $(fmt_gb "${S[tr_tx]:-0}")）"
+    else
+      echo "流量：尚未开始统计（定时器首次运行后开始）"
+    fi
+  fi
+}
+
+# ---------- 开机 / 关机 ----------
+boot() {
+  local up last bootts msg
+  [[ -f $STATE/boot-skip ]] && { rm -f "$STATE/boot-skip"; return 0; }
+  up=$(cut -d. -f1 /proc/uptime)
+  ((up < 600)) || return 0
+  bootts=$(($(date +%s) - up))
+  if [[ -s $STATE/shutdown ]]; then
+    last="正常关机 / 重启（$(fmt_time "$(<"$STATE/shutdown")" | head -n 1)）"
+  else
+    last="⚠️ 未记录到正常关机：可能断电、宿主机故障、内核崩溃或被商家强制重启"
+  fi
+  rm -f "$STATE/shutdown"
+  msg="🟢 服务器已启动 · $(host)
+上次关机：$last
+内核：$(uname -r)
+时间：$(fmt_time "$bootts")"
+  # 后台重试发送（网络可能还没完全就绪），不拖慢开机
+  (for _ in {1..12}; do send "$msg" && exit 0; sleep 10; done) </dev/null &>/dev/null &
+}
+
+main() {
+  case ${1:-} in
+    login)
+      # pam_exec 同步等待：立即转入后台，登录不受影响
+      [[ ${PAM_TYPE:-} == open_session ]] || exit 0
+      setsid "$0" login-bg </dev/null &>/dev/null &
+      exit 0 ;;
+  esac
+  [[ -r $CONF ]] || exit 0
+  # shellcheck disable=SC1090
+  . "$CONF"
+  mkdir -p "$STATE"
+  case ${1:-} in
+    login-bg) [[ ${TG_LOGIN:-1} == 1 ]] && login_bg ;;
+    check) check ;;
+    status) status ;;
+    boot) [[ ${TG_BOOT:-0} == 1 ]] && boot ;;
+    shutdown) date +%s >"$STATE/shutdown" ;;
+    test) send "🧪 测试消息 · $(host)
+时间：$(fmt_time)" ;;
+    *) echo "用法：$0 {check|status|test}"; exit 1 ;;
+  esac
+}
+
+[[ ${BASH_SOURCE[0]} == "$0" ]] && main "$@"
+NOTIFY_EOF
+}
+
+notify_units() {  # 写定时器与开机单元
+  cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.service" <<EOF
+# 由 server-harden.sh 生成
+[Unit]
+Description=server-harden Telegram 异常告警检查
+
+[Service]
+Type=oneshot
+ExecStart=$NOTIFY_SCRIPT check
+Nice=19
+IOSchedulingClass=idle
+LogLevelMax=warning
+EOF
+  cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.timer" <<EOF
+# 由 server-harden.sh 生成
+[Unit]
+Description=server-harden Telegram 异常告警（每 5 分钟）
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+  cat >"/etc/systemd/system/$NOTIFY_BOOT_UNIT.service" <<EOF
+# 由 server-harden.sh 生成
+[Unit]
+Description=server-harden Telegram 开机通知
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$NOTIFY_SCRIPT boot
+ExecStop=$NOTIFY_SCRIPT shutdown
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# 按配置写入脚本、PAM、systemd 单元
+notify_apply() {
+  mkdir -p "$NOTIFY_STATE" && chmod 700 "$NOTIFY_STATE"
+  notify_helper >"$NOTIFY_SCRIPT.new" && chmod 700 "$NOTIFY_SCRIPT.new" && mv -f "$NOTIFY_SCRIPT.new" "$NOTIFY_SCRIPT"
+  rm -f "$NOTIFY_SCRIPT_OLD"
+  sed -i -e "\|$NOTIFY_SCRIPT_OLD|d" -e "\|$NOTIFY_SCRIPT |d" "$PAM_SSHD"
+  [[ $TG_LOGIN == 1 ]] && echo "session optional pam_exec.so quiet $NOTIFY_SCRIPT login" >>"$PAM_SSHD"
+  has_systemd || return 0
+  notify_units
+  systemctl daemon-reload
+  if [[ $TG_ALERT == 1 ]]; then
+    systemctl enable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
+  else
+    systemctl disable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
+  fi
+  if [[ $TG_BOOT == 1 ]]; then
+    if ! systemctl is-active --quiet "$NOTIFY_BOOT_UNIT"; then
+      touch "$NOTIFY_STATE/boot-skip"   # 现在启动单元不是开机，不发送
+      systemctl enable --now "$NOTIFY_BOOT_UNIT" &>/dev/null
+    fi
+  else
+    systemctl disable --now "$NOTIFY_BOOT_UNIT" &>/dev/null
+    rm -f "$NOTIFY_STATE/shutdown" "$NOTIFY_STATE/boot-skip"
+  fi
+}
+
+notify_remove() {
+  sed -i -e "\|$NOTIFY_SCRIPT_OLD|d" -e "\|$NOTIFY_SCRIPT |d" "$PAM_SSHD"
+  if has_systemd; then
+    systemctl disable --now "$NOTIFY_MON_UNIT.timer" "$NOTIFY_BOOT_UNIT" &>/dev/null
+    rm -f "/etc/systemd/system/$NOTIFY_MON_UNIT".{service,timer} "/etc/systemd/system/$NOTIFY_BOOT_UNIT.service"
+    systemctl daemon-reload
+  fi
+  rm -rf "$NOTIFY_SCRIPT" "$NOTIFY_SCRIPT_OLD" "$NOTIFY_CONF" "$NOTIFY_STATE"
+}
+
+# 时间预览：按 TG_TZ 每个时区一行
+notify_time_preview() {
+  local z now
+  now=$(date +%s)
+  for z in ${TG_TZ:-UTC}; do
+    echo "      $(TZ=$z date -d "@$now" '+%F %T') ${z##*/} (UTC$(TZ=$z date -d "@$now" +%:z))"
+  done
+}
+
+notify_ask_tz() {
+  local cur=${TG_TZ:-$(timedatectl show -p Timezone --value 2>/dev/null)} v z out=()
   cat <<'EOF'
-  每次 SSH 登录成功（含 sftp / scp）都会推送：主机名、用户、来源 IP、时间。
+  推送里的时间按以下时区显示，可填多个（空格分隔），每个时区一行：
+    1) America/Los_Angeles   2) Asia/Shanghai   3) UTC   也可直接填时区名，如 Europe/London
+EOF
+  read -rp "显示时区 [${cur:-UTC}]: " v
+  if [[ -z $v ]]; then TG_TZ=${cur:-UTC}; return 0; fi
+  [[ -d /usr/share/zoneinfo ]] || apt_install tzdata || return 1
+  for z in $v; do
+    case $z in 1) z=America/Los_Angeles ;; 2) z=Asia/Shanghai ;; 3) z=UTC ;; esac
+    [[ $z =~ ^[A-Za-z0-9_+/-]+$ && -f /usr/share/zoneinfo/$z ]] || { err "未知时区：$z"; return 1; }
+    out+=("$z")
+  done
+  TG_TZ="${out[*]}"
+}
+
+notify_ask_bot() {
+  local token chat
+  apt_install curl || return 1
+  cat <<'EOF'
   需要：@BotFather 创建机器人拿到 token；先给机器人发一条消息，
         再访问 https://api.telegram.org/bot<token>/getUpdates 找到 chat.id
 EOF
-  echo "  1) 启用 / 修改配置"
-  echo "  2) 发送测试消息"
-  echo "  3) 停用"
-  local c token chat
+  read -rsp "Bot Token（输入不回显${TG_TOKEN:+，回车保留当前}）: " token; echo
+  token=${token:-$TG_TOKEN}
+  [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || { err "Token 格式不对"; return 1; }
+  read -rp "Chat ID [${TG_CHAT:-}]: " chat
+  chat=${chat:-$TG_CHAT}
+  [[ $chat =~ ^-?[0-9]+$ || $chat =~ ^@[A-Za-z0-9_]{5,}$ ]] || { err "Chat ID 格式不对"; return 1; }
+  TG_TOKEN=$token TG_CHAT=$chat
+  tg_send "✅ $(hostname) 已连接 Telegram 通知" || { err "测试消息发送失败，请检查 token / chat id / 网络"; return 1; }
+  ok "已发送测试消息"
+}
+
+notify_ask_alert() {
+  local v units=() u
+  cat <<'EOF'
+  每 5 分钟检查一次（毫秒级开销），状态变化才推送，恢复时也会推送：
+    服务停止：landing（落地机）、x-ui、easytier、nginx、fail2ban、docker 中已启用的，及你额外指定的
+    磁盘使用 ≥ 90%、可用内存 < 5% 持续 10 分钟、证书剩余 < 14 天、月流量达到 80% / 95% / 100%
+EOF
+  if ! confirm "开启异常告警？" Y; then TG_ALERT=0; return 0; fi
+  TG_ALERT=1
+  read -rp "额外监控的 systemd 服务（空格分隔，- 清空）[${TG_UNITS:-无}]: " v
+  if [[ $v == - ]]; then TG_UNITS=""
+  elif [[ -n $v ]]; then
+    for u in $v; do [[ $u =~ ^[A-Za-z0-9@._-]+$ ]] && units+=("$u") || err "服务名不对，忽略：$u"; done
+    TG_UNITS="${units[*]}"
+  fi
+  read -rp "月流量上限 GB（按 1 GB = 10^9 字节，0 = 不监控）[$TG_QUOTA_GB]: " v
+  v=${v:-$TG_QUOTA_GB}
+  [[ $v =~ ^[0-9]+$ ]] || { err "请输入整数"; return 1; }
+  TG_QUOTA_GB=$v
+  ((TG_QUOTA_GB > 0)) || return 0
+  read -rp "每月流量重置日（1-28）[$TG_BILL_DAY]: " v
+  v=${v:-$TG_BILL_DAY}
+  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 28)) || { err "请输入 1-28"; return 1; }
+  TG_BILL_DAY=$v
+  echo "  计费方式：1) 入站 + 出站合计  2) 仅出站  3) 入站、出站取较大者（以商家说明为准）"
+  read -rp "计费方式 [$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)]: " v
+  case ${v:-$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)} in
+    1) TG_QUOTA_MODE=sum ;; 2) TG_QUOTA_MODE=out ;; 3) TG_QUOTA_MODE=max ;; *) err "无效选择"; return 1 ;;
+  esac
+  read -rp "校准：商家面板显示的本期已用 GB（可带小数，回车跳过）: " v
+  if [[ -n $v ]]; then
+    [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || { err "格式不对，已跳过校准"; return 0; }
+    mkdir -p "$NOTIFY_STATE"
+    awk -v g="$v" 'BEGIN{printf "%.0f\n", g * 1e9}' >"$NOTIFY_STATE/traffic-calibrate"
+    info "下次检查（5 分钟内）时生效"
+  fi
+}
+
+notify_show() {
+  notify_load
+  if ! notify_enabled; then info "当前状态：未启用"; return; fi
+  info "主机备注：${TG_ALIAS:-$(hostname)}，Chat ID：$TG_CHAT"
+  info "显示时区：$TG_TZ"
+  info "SSH 登录通知：$([[ $TG_LOGIN == 1 ]] && echo "开（常用 IP $([[ $TG_QUIET_KNOWN == 1 ]] && echo 静音推送 || echo 正常推送)）" || echo 关)"
+  info "异常告警：$([[ $TG_ALERT == 1 ]] && echo "开$( ((TG_QUOTA_GB > 0)) && echo "，月流量 ${TG_QUOTA_GB} GB（每月 $TG_BILL_DAY 日重置）")" || echo 关)"
+  info "开机通知：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
+}
+
+notify_menu() {
+  title "Telegram 通知"
+  notify_load
+  # 旧版只有登录通知：进菜单时顺带升级到新脚本
+  if [[ -x $NOTIFY_SCRIPT_OLD && -s $NOTIFY_CONF ]]; then
+    notify_apply && ok "已升级登录通知脚本"
+  fi
+  notify_show
+  local c v
+  if ! notify_enabled; then
+    confirm "现在配置 Telegram 通知？" Y || return
+    notify_ask_bot || return 1
+    read -rp "主机备注名（推送里显示，如「洛杉矶落地-NTT」）[$(hostname)]: " v
+    TG_ALIAS=${v:-$(hostname)}
+    notify_ask_tz || return 1
+    TG_LOGIN=1
+    notify_ask_alert || return 1
+    confirm "开启开机通知（并报告上次是否正常关机）？" Y && TG_BOOT=1
+    notify_save
+    notify_apply
+    ok "已启用"
+    notify_show
+    return
+  fi
+  echo "  1) 修改 Bot（Token / Chat ID）"
+  echo "  2) 主机备注名 / 显示时区"
+  echo "  3) SSH 登录通知（开关、常用 IP 是否静音）"
+  echo "  4) 异常告警（服务、磁盘、内存、证书、月流量）"
+  echo "  5) 开机通知（开关）"
+  echo "  6) 发送测试消息"
+  echo "  7) 查看监控状态（服务、本期流量）"
+  echo "  8) 全部停用并删除"
   read -rp "选择（回车返回）: " c
   case $c in
-    1)
-      [[ $(sshd_get usepam) == yes ]] || { err "sshd 未启用 UsePAM，无法挂载登录通知"; return 1; }
-      apt_install curl || return 1
-      read -rsp "Bot Token（输入不回显）: " token; echo
-      [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || { err "Token 格式不对"; return 1; }
-      read -rp "Chat ID: " chat
-      [[ $chat =~ ^-?[0-9]+$ || $chat =~ ^@[A-Za-z0-9_]{5,}$ ]] || { err "Chat ID 格式不对"; return 1; }
-      (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\n' "$token" "$chat" >"$NOTIFY_CONF")
-      unset token
-      if ! tg_send "✅ $(hostname) 登录通知已启用"; then
-        err "测试消息发送失败，请检查 token / chat id / 网络；配置未启用"
-        rm -f "$NOTIFY_CONF"; return 1
-      fi
-      write_notify_script
-      grep -qF "$NOTIFY_SCRIPT" "$PAM_SSHD" ||
-        echo "session optional pam_exec.so quiet $NOTIFY_SCRIPT" >>"$PAM_SSHD"
-      ok "已启用，已发送测试消息。新登录即时生效，无需重启 sshd" ;;
+    1) notify_ask_bot || return 1 ;;
     2)
-      [[ -s $NOTIFY_CONF ]] || { err "尚未配置"; return 1; }
-      tg_send "🧪 $(hostname) 测试消息 $(date '+%F %T %Z')" && ok "已发送" || err "发送失败" ;;
+      read -rp "主机备注名 [${TG_ALIAS:-$(hostname)}]: " v
+      TG_ALIAS=${v:-${TG_ALIAS:-$(hostname)}}
+      notify_ask_tz || return 1
+      info "时间预览："; notify_time_preview ;;
     3)
-      sed -i "\|$NOTIFY_SCRIPT|d" "$PAM_SSHD"
-      rm -f "$NOTIFY_SCRIPT" "$NOTIFY_CONF"
-      ok "已停用" ;;
+      if confirm "开启 SSH 登录通知？" Y; then
+        TG_LOGIN=1
+        if confirm "常用 IP（最近 50 个登录来源）登录时静音推送？新 IP 与密码登录始终响铃" Y; then
+          TG_QUIET_KNOWN=1; else TG_QUIET_KNOWN=0; fi
+        [[ $(sshd_get usepam) == yes ]] || warn "sshd 未启用 UsePAM，登录通知不会触发"
+      else
+        TG_LOGIN=0
+      fi ;;
+    4) notify_ask_alert || return 1 ;;
+    5) confirm "开启开机通知？" Y && TG_BOOT=1 || TG_BOOT=0 ;;
+    6) "$NOTIFY_SCRIPT" test && ok "已发送" || err "发送失败"; return ;;
+    7) "$NOTIFY_SCRIPT" status; return ;;
+    8) confirm "停用全部 Telegram 通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
+    *) return ;;
   esac
+  notify_save
+  notify_apply && ok "已保存"
 }
 
 # ---------- 16. BBR ----------
@@ -2565,7 +3093,10 @@ security_status() {
   if command -v docker >/dev/null; then
     docker_ufw_enabled && ok "  Docker 端口已受 UFW 管控" || warn "  Docker 发布的端口绕过 UFW（对公网全开）"
   fi
-  notify_enabled && ok "  SSH 登录 Telegram 通知已启用" || info "  SSH 登录通知未启用"
+  if notify_enabled; then
+    notify_load
+    ok "  Telegram 通知已启用（登录 $([[ $TG_LOGIN == 1 ]] && echo 开 || echo 关)，告警 $([[ $TG_ALERT == 1 ]] && echo 开 || echo 关)，开机 $([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)）"
+  else info "  Telegram 通知未启用"; fi
   [[ -f /var/run/reboot-required ]] && warn "  有更新需要重启生效"
   info "  拥塞控制：$(cc_now)，内核 $(uname -r)"
   if ! v6_stack || v6_disabled; then info "  IPv6 已禁用"
@@ -2653,7 +3184,7 @@ EOF
   confirm "开启自动安全更新？" Y && setup_auto_updates
   confirm "内核网络参数加固？" Y && setup_sysctl
   confirm "修改 root 密码？" Y && change_root_password
-  confirm "配置 SSH 登录 Telegram 通知？" N && setup_login_notify
+  confirm "配置 Telegram 通知（SSH 登录 / 异常告警 / 开机）？" N && notify_menu
   security_status
 }
 
@@ -3160,7 +3691,7 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
   12) Docker 端口绕过 UFW 修复 / 开放容器端口
   13) 自动安全更新
   14) 内核网络参数加固
-  15) SSH 登录 Telegram 通知
+  15) Telegram 通知（SSH 登录 / 异常告警 / 开机）
  ${C_B}网络${C_0}
   16) BBR 拥塞控制
   17) IPv4 优先 / IPv6 管理
@@ -3194,7 +3725,7 @@ EOF
       12) setup_docker_ufw ;;
       13) setup_auto_updates ;;
       14) setup_sysctl ;;
-      15) setup_login_notify ;;
+      15) notify_menu ;;
       16) bbr_menu ;;
       17) ipv6_menu ;;
       18) easytier_menu ;;
