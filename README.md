@@ -8,6 +8,7 @@
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)                 # 交互菜单（首次运行后输入 v 即可）
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status        # 安全状态
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重装为 Debian 13
+bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --ipv6          # IPv4 优先 / IPv6 管理
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # EasyTier 组网 / 中继
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --xui           # Nginx + 3x-ui
 ```
@@ -19,6 +20,8 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --xui           # Ngi
 - SSH：改端口、公钥（粘贴 / GitHub 导入）、关闭密码登录、加固参数，改动带定时自动回滚
 - Fail2ban、UFW（含 Docker 端口绕过 UFW 修复）、自动安全更新、sysctl 加固、BBR
 - SSH 登录 Telegram 通知
+- IPv4 优先（/etc/gai.conf，保留 IPv6）；IPv6 状态查看（公网地址、出口连通性）与持久化禁用 / 启用
+  （sysctl，保留 lo 的 ::1；通过 IPv6 登录时拒绝禁用）
 - EasyTier 私有组网 / 中继：从 GitHub Release 安装（sha256 校验）、组网节点或纯中继、对等节点管理、
   systemd 托管、自动放行端口；始终开启 private_mode，只有网络名 + 密钥相同的节点能接入
 - Nginx + 3x-ui：443 留给 Xray（面板里自建 VLESS + Reality），nginx 只听 127.0.0.1 作为 Reality

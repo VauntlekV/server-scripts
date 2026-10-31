@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# server-harden.sh — 服务器 root 安全加固 + Debian 13 一键重装 + EasyTier 组网 + Nginx/3x-ui
+# server-harden.sh — 服务器 root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui
 # 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续）
 #
 # 用法（无需上传文件，直接从网上运行；不要用 curl | bash，交互输入会失效）：
@@ -8,6 +8,7 @@
 #   bash <(curl -fsSL <脚本地址>) --rollback           回滚 SSH 配置
 #   bash <(curl -fsSL <脚本地址>) --reinstall          重装为 Debian 13
 #   bash <(curl -fsSL <脚本地址>) --reinstall-cancel   撤销已准备的重装
+#   bash <(curl -fsSL <脚本地址>) --ipv6               IPv4 优先 / IPv6 管理
 #   bash <(curl -fsSL <脚本地址>) --easytier           EasyTier 私有组网 / 中继
 #   bash <(curl -fsSL <脚本地址>) --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
 #
@@ -24,7 +25,7 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="1.5.0"
+readonly SCRIPT_VERSION="1.6.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/server-harden.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
@@ -45,6 +46,9 @@ readonly PAM_SSHD=/etc/pam.d/sshd
 readonly UFW_DOCKER_BEGIN="# BEGIN server-harden UFW-DOCKER"
 readonly UFW_DOCKER_END="# END server-harden UFW-DOCKER"
 readonly BBR_FILE=/etc/sysctl.d/91-server-harden-bbr.conf
+readonly IPV6_FILE=/etc/sysctl.d/92-server-harden-ipv6.conf
+readonly GAI_BEGIN="# BEGIN server-harden IPv4-first"
+readonly GAI_END="# END server-harden IPv4-first"
 readonly ET_REPO=EasyTier/EasyTier
 readonly ET_CORE=/usr/local/bin/easytier-core
 readonly ET_CLI=/usr/local/bin/easytier-cli
@@ -1067,7 +1071,135 @@ bbr_menu() {
   esac
 }
 
-# ---------- 17. EasyTier 私有组网 / 中继 ----------
+# ---------- 17. IPv4 优先 / IPv6 管理 ----------
+# IPv4 优先：在 /etc/gai.conf 写入 glibc 默认优先级表并把 ::ffff:0:0/96 提到 100
+#   （出现任意 precedence 行时 glibc 不再使用内置表，所以整张表都要写全）。
+#   只影响走 getaddrinfo 的程序（curl、apt、大多数服务），不影响已有连接。
+# IPv6 开关：sysctl 的 disable_ipv6，写入 $IPV6_FILE 持久化；lo 保持开启，避免监听 ::1 的服务出错。
+v6_stack() { [[ -e /proc/sys/net/ipv6 ]]; }
+v6_disabled() { [[ $(sysctl -n net.ipv6.conf.all.disable_ipv6 2>/dev/null) == 1 ]]; }
+v6_global_addrs() { ip -6 -o addr show scope global 2>/dev/null | awk '{print $2": "$4}'; }
+gai_v4_first() { grep -qF "$GAI_BEGIN" /etc/gai.conf 2>/dev/null; }
+
+# 实际解析顺序：getaddrinfo 排序后的第一个地址族
+gai_first_family() {
+  local a
+  a=$(getent ahosts www.cloudflare.com 2>/dev/null | awk 'NR==1{print $1}')
+  [[ -z $a ]] && echo "解析失败" || { [[ $a == *:* ]] && echo IPv6 || echo IPv4; }
+}
+
+# net_probe <4|6>：出口连通性，输出出口 IP
+net_probe() {
+  curl -"$1" -fsS --max-time 6 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | awk -F= '$1=="ip"{print $2}'
+}
+
+gai_set_v4_first() {
+  touch /etc/gai.conf
+  sed -i "/^$GAI_BEGIN\$/,/^$GAI_END\$/d" /etc/gai.conf
+  # 注释掉其它未注释的 precedence 行，避免与我们的表冲突
+  sed -i -E 's/^([[:space:]]*precedence[[:space:]])/# server-harden: \1/' /etc/gai.conf
+  cat >>/etc/gai.conf <<EOT
+$GAI_BEGIN
+precedence ::1/128       50
+precedence ::/0          40
+precedence 2002::/16     30
+precedence ::/96         20
+precedence ::ffff:0:0/96 100
+$GAI_END
+EOT
+}
+
+gai_unset_v4_first() {
+  [[ -f /etc/gai.conf ]] || return 0
+  sed -i "/^$GAI_BEGIN\$/,/^$GAI_END\$/d" /etc/gai.conf
+  sed -i -E 's/^# server-harden: //' /etc/gai.conf
+}
+
+v6_disable() {
+  printf '# 由 server-harden.sh 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
+  sysctl -p "$IPV6_FILE" &>/dev/null
+}
+
+v6_enable() {
+  rm -f "$IPV6_FILE"
+  # 其它地方的 disable_ipv6 = 1 也会在开机时重新关掉 IPv6，一并注释
+  sed -i -E '/^[[:space:]]*net\.ipv6\.conf\.[^.]+\.disable_ipv6[[:space:]]*=[[:space:]]*1/s/^/# server-harden: /' \
+    /etc/sysctl.conf /etc/sysctl.d/*.conf 2>/dev/null
+  local d
+  sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 &>/dev/null
+  for d in /proc/sys/net/ipv6/conf/*/disable_ipv6; do echo 0 >"$d" 2>/dev/null; done
+}
+
+ipv6_status() {
+  local p4 p6 addrs
+  if ! v6_stack; then
+    warn "IPv6 协议栈不存在（内核启动参数 ipv6.disable=1 或内核未编译），sysctl 无法开启"
+  elif v6_disabled; then
+    info "IPv6：已禁用（sysctl disable_ipv6）"
+  else
+    addrs=$(v6_global_addrs)
+    [[ -n $addrs ]] && { ok "IPv6：已启用，公网地址："; sed 's/^/      /' <<<"$addrs"; } ||
+      info "IPv6：已启用，但没有公网 IPv6 地址"
+  fi
+  gai_v4_first && ok "地址优先级：IPv4 优先（/etc/gai.conf）" || info "地址优先级：系统默认（有 IPv6 时优先 IPv6）"
+  info "实际解析首选：$(gai_first_family)"
+  if command -v curl >/dev/null; then
+    p4=$(net_probe 4); p6=$(v6_stack && ! v6_disabled && net_probe 6)
+    printf "    %-12s %s\n" "IPv4 出口" "${p4:-${C_R}不通${C_0}}" "IPv6 出口" "${p6:-${C_Y}不通${C_0}}"
+  fi
+}
+
+ipv6_menu() {
+  title "IPv4 优先 / IPv6 管理"
+  ipv6_status
+  echo
+  echo "  1) 开启 IPv4 优先（保留 IPv6，仅调整出站首选）"
+  echo "  2) 恢复默认优先级"
+  echo "  3) 禁用 IPv6"
+  echo "  4) 启用 IPv6"
+  local c cip
+  read -rp "选择（回车返回）: " c
+  case $c in
+    1)
+      gai_set_v4_first
+      ok "已开启 IPv4 优先，新发起的连接立即生效，实际解析首选：$(gai_first_family)"
+      info "不经 glibc 解析的程序（如 Go 静态编译的 Xray、部分 Node 程序）需在其自身配置里设置" ;;
+    2)
+      gai_unset_v4_first
+      ok "已恢复默认优先级，实际解析首选：$(gai_first_family)" ;;
+    3)
+      v6_stack || { err "IPv6 协议栈不存在，无需禁用"; return 1; }
+      v6_disabled && [[ -f $IPV6_FILE ]] && { ok "IPv6 已是禁用状态"; return; }
+      cip=$(client_ip)
+      if [[ $cip == *:* && $cip != ::ffff:* ]]; then
+        err "你当前通过 IPv6 ($cip) 登录，禁用会立即断开且无法再连回，已取消"; return 1
+      fi
+      cat <<'EOT'
+  影响：本机所有网卡的 IPv6 地址立即被移除（lo 的 ::1 保留）；只能通过 IPv6 访问的
+        服务、域名的 AAAA 记录、EasyTier / 节点的 IPv6 入口都会失效。
+EOT
+      confirm "确认禁用 IPv6？" N || return
+      v6_disable
+      v6_disabled && ok "已禁用 IPv6（持久化：$IPV6_FILE）" || err "禁用失败（容器虚拟化可能不允许修改）" ;;
+    4)
+      v6_stack || { err "IPv6 协议栈不存在：需去掉内核启动参数 ipv6.disable=1（/etc/default/grub）后 update-grub 并重启"; return 1; }
+      v6_enable
+      if v6_disabled; then
+        err "启用失败（容器虚拟化可能不允许修改）"; return 1
+      fi
+      ok "已启用 IPv6"
+      info "等待路由通告分配地址（最多 10 秒）..."
+      local i
+      for i in {1..10}; do [[ -n $(v6_global_addrs) ]] && break; sleep 1; done
+      if [[ -n $(v6_global_addrs) ]]; then
+        ok "已获得公网 IPv6 地址："; v6_global_addrs | sed 's/^/      /'
+      else
+        warn "暂未获得公网 IPv6 地址：静态配置的 IPv6 在禁用时已被移除，需重启网络服务或重启服务器才会恢复"
+      fi ;;
+  esac
+}
+
+# ---------- 18. EasyTier 私有组网 / 中继 ----------
 # 二进制取自 GitHub Release，按 API 给出的 sha256 校验。菜单参数存 $ET_CONF，每次修改后
 # 重新生成 $ET_TOML（easytier-core --check-config 校验）并重启服务。始终开启 private_mode：
 # 只有网络名和密钥都相同的节点能连接，本机不会被其它网络当作公共中继。
@@ -1462,7 +1594,7 @@ easytier_menu() {
   esac
 }
 
-# ---------- 18. Nginx + 3x-ui ----------
+# ---------- 19. Nginx + 3x-ui ----------
 # 443 留给 Xray（在面板里建 VLESS + Reality），nginx 只听 127.0.0.1:$XUI_TLS_PORT 作为 Reality
 # 的回落目标：未通过 Reality 认证的连接被原样转给 nginx，看到的是一个普通静态站。
 # 证书由 certbot webroot 签发（80 端口 /.well-known/acme-challenge/），不用 3x-ui 自带的申请。
@@ -2018,7 +2150,7 @@ xui_menu() {
   esac
 }
 
-# ---------- 19. 安全状态 ----------
+# ---------- 20. 安全状态 ----------
 security_status() {
   title "安全状态（$OS_DESC，内核 $(uname -r)）"
   echo "${C_W}SSH${C_0}"
@@ -2056,6 +2188,8 @@ security_status() {
   notify_enabled && ok "  SSH 登录 Telegram 通知已启用" || info "  SSH 登录通知未启用"
   [[ -f /var/run/reboot-required ]] && warn "  有更新需要重启生效"
   info "  拥塞控制：$(cc_now)，内核 $(uname -r)"
+  if ! v6_stack || v6_disabled; then info "  IPv6 已禁用"
+  else info "  IPv6 已启用，$(gai_v4_first && echo "IPv4 优先" || echo "默认优先级")"; fi
   if et_installed; then
     et_load
     et_active && ok "  EasyTier 运行中（网络 $ET_NAME，private_mode）" || warn "  EasyTier 已安装但未运行"
@@ -2074,7 +2208,7 @@ security_status() {
   ss -Htulnp 2>/dev/null | awk '{split($5,a,":"); printf "    %-4s %-28s %s\n", $1, $5, $7}' | sort -u
 }
 
-# ---------- 20. 一键加固 ----------
+# ---------- 21. 一键加固 ----------
 wizard() {
   title "一键加固向导"
   cat <<'EOF'
@@ -2139,7 +2273,7 @@ EOF
   security_status
 }
 
-# ---------- 22/23. 重装为 Debian 13 ----------
+# ---------- 23/24. 重装为 Debian 13 ----------
 # 用 Debian 官方网络安装器 + preseed 全自动重装（原理见文件头）。全部在子 shell 中运行，
 # 变量不污染主脚本，ri_die 只退出重装流程。
 
@@ -2569,7 +2703,7 @@ EOF
   confirm "现在重启开始重装？" N && { sync; systemctl reboot; }
 )
 
-# ---------- 24. 快捷命令 v ----------
+# ---------- 25. 快捷命令 v ----------
 # /usr/local/bin/v 是一个启动器：每次运行拉取最新版脚本，网络不通时用本地缓存。
 shortcut_wrapper() {
   cat <<EOF
@@ -2645,16 +2779,17 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
   15) SSH 登录 Telegram 通知
  ${C_B}网络${C_0}
   16) BBR 拥塞控制
-  17) EasyTier 私有组网 / 中继
-  18) Nginx + 3x-ui（Reality 伪装站 + 订阅）
+  17) IPv4 优先 / IPv6 管理
+  18) EasyTier 私有组网 / 中继
+  19) Nginx + 3x-ui（Reality 伪装站 + 订阅）
  ${C_B}其它${C_0}
-  19) 安全状态检查
-  20) 一键加固向导
-  21) 回滚 SSH 配置
+  20) 安全状态检查
+  21) 一键加固向导
+  22) 回滚 SSH 配置
  ${C_B}系统${C_0}
-  22) 重装为 Debian 13（清空系统盘）
-  23) 撤销已准备的重装
-  24) 快捷命令 v（重新安装 / 移除）
+  23) 重装为 Debian 13（清空系统盘）
+  24) 撤销已准备的重装
+  25) 快捷命令 v（重新安装 / 移除）
    0) 退出
 EOF
     local c
@@ -2676,14 +2811,15 @@ EOF
       14) setup_sysctl ;;
       15) setup_login_notify ;;
       16) bbr_menu ;;
-      17) easytier_menu ;;
-      18) xui_menu ;;
-      19) security_status ;;
-      20) wizard ;;
-      21) rollback_menu ;;
-      22) reinstall_debian13 ;;
-      23) ri_cancel ;;
-      24) shortcut_menu ;;
+      17) ipv6_menu ;;
+      18) easytier_menu ;;
+      19) xui_menu ;;
+      20) security_status ;;
+      21) wizard ;;
+      22) rollback_menu ;;
+      23) reinstall_debian13 ;;
+      24) ri_cancel ;;
+      25) shortcut_menu ;;
       0|q) exit 0 ;;
       *) continue ;;
     esac
@@ -2699,6 +2835,7 @@ main() {
     --rollback) rollback_menu ;;
     --reinstall) reinstall_debian13 ;;
     --reinstall-cancel) ri_cancel ;;
+    --ipv6) ipv6_menu ;;
     --easytier) easytier_menu ;;
     --xui) xui_menu ;;
     -h|--help)
@@ -2709,6 +2846,7 @@ main() {
   --rollback           回滚 SSH 配置
   --reinstall          重装为 Debian 13（清空系统盘）
   --reinstall-cancel   撤销已准备的重装
+  --ipv6               IPv4 优先 / IPv6 管理
   --easytier           EasyTier 私有组网 / 中继管理
   --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
 EOF
