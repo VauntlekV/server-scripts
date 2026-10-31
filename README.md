@@ -16,6 +16,13 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落
 
 不要用 `curl ... | bash`：脚本是交互式的，管道会占用 stdin。
 
+低配 NAT 机（Alpine，无 bash / curl）：
+
+```sh
+wget -qO nat-node.sh https://sh.vauntlek.cc/nat-node.sh && sh nat-node.sh   # 之后输入 nat-node
+nat-node --info                                                             # 再次打印节点
+```
+
 ## 功能
 
 - SSH：改端口、公钥（粘贴 / GitHub 导入）、关闭密码登录、加固参数，改动带定时自动回滚
@@ -36,10 +43,16 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落
   可装指定版本回退，升级前先用新版校验配置、不兼容则保留旧版；
   本机防火墙只放行中转机 IP，出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志，
   systemd DynamicUser 运行；部署后直接打印 3x-ui 出站 JSON 和路由设置步骤
+- NAT 节点（`nat-node.sh`，Alpine 3.2x LXC / OpenRC，128M 内存 + 1G 硬盘可用）：一个 sing-box 进程同时跑
+  VLESS-Reality、AnyTLS、Hysteria2（可任选），每个协议填「内网端口:公网端口」适配 NAT 端口映射，
+  Hy2 走 UDP 可与 VLESS 共用端口号；sing-box musl 静态版（sha256 校验），supervise-daemon 托管、
+  无特权用户运行、GOMEMLIMIT 限堆（实测堆约 13M），日志只记致命错误；AnyTLS / Hy2 用自签证书并给出指纹；
+  部署后打印分享链接与 mihomo 配置并存到 /etc/nat-node/links.txt；支持重配、升级、重置密钥、卸载
 - 用 Debian 官方网络安装器一键重装为 Debian 13（签名校验、仅下次启动生效、可撤销）
 
 ## 结构
 
 - `public/server-harden.sh` — 脚本本体
+- `public/nat-node.sh` — NAT 机节点脚本（POSIX sh，Alpine）
 - `public/_headers`、`public/_redirects` — 以纯文本返回 `.sh`，根路径跳转到脚本
 - `wrangler.jsonc` — Worker 配置，绑定自定义域名 sh.vauntlek.cc
