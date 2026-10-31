@@ -11,7 +11,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --ipv6          # IPv4 优先 / IPv6 管理
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # EasyTier 组网 / 中继
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --xui           # Nginx + 3x-ui
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落地机（SS-2022，Xray / sing-box）
+bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落地机（sing-box SS-2022）
 ```
 
 不要用 `curl ... | bash`：脚本是交互式的，管道会占用 stdin。
@@ -28,9 +28,8 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落
 - Nginx + 3x-ui：443 留给 Xray（面板里自建 VLESS + Reality），nginx 只听 127.0.0.1 作为 Reality
   回落目标，托管随机生成的伪装站；certbot webroot 签证书（不用 3x-ui 自带申请），未知 SNI 拒绝握手、
   未知 Host 返回 444；订阅挂在伪装站域名的随机路径下；面板只听 127.0.0.1、路径 `/`，经 `ssh -L` 访问
-- 落地机：只跑一个 Shadowsocks 2022 入站（TCP + UDP）供中转机 3x-ui 出站连接，不装面板；内核可选
-  Xray 或 sing-box（Xray 已将 SS 标记弃用，sing-box 兜底，切换无需改中转机），可装指定版本回退，
-  升级前先用新版校验配置、不兼容则保留旧版；
+- 落地机：只跑一个 sing-box Shadowsocks 2022 入站（TCP + UDP）供中转机 3x-ui 出站连接，不装面板；
+  可装指定版本回退，升级前先用新版校验配置、不兼容则保留旧版；
   本机防火墙只放行中转机 IP，出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志，
   systemd DynamicUser 运行；部署后直接打印 3x-ui 出站 JSON 和路由设置步骤
 - 用 Debian 官方网络安装器一键重装为 Debian 13（签名校验、仅下次启动生效、可撤销）
