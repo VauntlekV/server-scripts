@@ -52,7 +52,8 @@ nat-node --info                                                             # �
 
 ## 结构
 
+- `public/index.html` — 首页（使用说明，根路径直接返回）
 - `public/server-harden.sh` — 脚本本体
 - `public/nat-node.sh` — NAT 机节点脚本（POSIX sh，Alpine）
-- `public/_headers`、`public/_redirects` — 以纯文本返回 `.sh`，根路径跳转到脚本
+- `public/_headers` — 以纯文本返回 `.sh`
 - `wrangler.jsonc` — Worker 配置，绑定自定义域名 sh.vauntlek.cc
