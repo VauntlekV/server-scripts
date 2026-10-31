@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# server-harden.sh — 服务器 root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui
+# server-harden.sh — 服务器 root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
 # 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续）
 #
 # 用法（无需上传文件，直接从网上运行；不要用 curl | bash，交互输入会失效）：
@@ -11,6 +11,7 @@
 #   bash <(curl -fsSL <脚本地址>) --ipv6               IPv4 优先 / IPv6 管理
 #   bash <(curl -fsSL <脚本地址>) --easytier           EasyTier 私有组网 / 中继
 #   bash <(curl -fsSL <脚本地址>) --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
+#   bash <(curl -fsSL <脚本地址>) --landing            落地机（SS-2022，Xray / sing-box）
 #
 # 设计要点：
 #   - SSH 修改全部写入 /etc/ssh/sshd_config.d/00-server-harden.conf。sshd 对同一选项
@@ -25,7 +26,7 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="1.6.0"
+readonly SCRIPT_VERSION="1.7.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/server-harden.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
@@ -68,6 +69,16 @@ readonly XUI_UNIT_FILE=/etc/systemd/system/x-ui.service
 readonly XUI_CONF=$STATE_DIR/xui.conf
 readonly XUI_NGINX=/etc/nginx/conf.d/server-harden-xui.conf
 readonly XUI_ACME=/var/www/acme
+readonly LD_XRAY_REPO=XTLS/Xray-core
+readonly LD_SB_REPO=SagerNet/sing-box
+readonly LD_XRAY_BIN=/usr/local/bin/xray-landing
+readonly LD_SB_BIN=/usr/local/bin/sing-box-landing
+readonly LD_DIR=/etc/landing
+readonly LD_JSON=$LD_DIR/config.json
+readonly LD_CONF=$STATE_DIR/landing.conf
+readonly LD_UNIT=landing
+readonly LD_UNIT_FILE=/etc/systemd/system/landing.service
+readonly LD_METHOD=2022-blake3-aes-128-gcm
 readonly RI_SUITE=trixie
 readonly RI_WORK=/boot/debian13-reinstall
 readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
@@ -2150,7 +2161,445 @@ xui_menu() {
   esac
 }
 
-# ---------- 20. 安全状态 ----------
+# ---------- 20. 落地机（Shadowsocks 2022，Xray / sing-box） ----------
+# 纯落地：只跑一个 SS-2022 入站，供中转机（3x-ui）的出站连接，不装面板。
+# 内核可选 Xray 或 sing-box（Xray 已将 Shadowsocks 标记为弃用，sing-box 作兜底，二者与 3x-ui 互通）。
+# 二进制取自 GitHub Release（sha256 校验），可装指定版本回退；替换前先用新二进制校验当前配置，
+# 不兼容（如某版本移除了 SS）则保留旧版。与 3x-ui 自带的 xray 互不影响。
+# 配置由 $LD_CONF 生成；systemd 以 DynamicUser 运行，配置经 LoadCredential 传入（文件保持 root 600）。
+# 出站默认只走 IPv4（IPv6 段与 IPv4 地区常不一致），屏蔽 BT、SMTP 与内网地址，不记访问日志。
+# SS-2022 校验时间戳（误差 30 秒内），部署时顺带确认 NTP 同步。
+ld_name() { [[ $1 == singbox ]] && echo sing-box || echo Xray; }
+ld_bin() { [[ $1 == singbox ]] && echo "$LD_SB_BIN" || echo "$LD_XRAY_BIN"; }
+ld_repo() { [[ $1 == singbox ]] && echo "$LD_SB_REPO" || echo "$LD_XRAY_REPO"; }
+ld_installed() { [[ -x $LD_XRAY_BIN || -x $LD_SB_BIN ]]; }
+ld_active() { has_systemd && systemctl is-active --quiet "$LD_UNIT" 2>/dev/null; }
+
+# ld_version <内核> [二进制]
+ld_version() {
+  local bin=${2:-$(ld_bin "$1")}
+  if [[ $1 == singbox ]]; then "$bin" version 2>/dev/null | awk 'NR==1{print $3}'
+  else "$bin" version 2>/dev/null | awk 'NR==1{print $2}'; fi
+}
+
+# ld_arch <内核>：Release 文件名里的架构名
+ld_arch() {
+  case $1:$(uname -m) in
+    xray:x86_64) echo 64 ;;
+    xray:aarch64) echo arm64-v8a ;;
+    xray:armv7l) echo arm32-v7a ;;
+    xray:riscv64) echo riscv64 ;;
+    xray:loongarch64) echo loong64 ;;
+    singbox:x86_64) echo amd64 ;;
+    singbox:aarch64) echo arm64 ;;
+    singbox:armv7l) echo armv7 ;;
+    singbox:riscv64) echo riscv64 ;;
+    singbox:loongarch64) echo loong64 ;;
+    *) return 1 ;;
+  esac
+}
+
+ld_load() {
+  LD_CORE=xray LD_PORT="" LD_KEY="" LD_ALLOW="" LD_V6=0
+  # shellcheck disable=SC1090
+  [[ -s $LD_CONF ]] && . "$LD_CONF"
+}
+
+ld_save() {
+  (umask 077; printf 'LD_CORE=%q\nLD_PORT=%q\nLD_KEY=%q\nLD_ALLOW=%q\nLD_V6=%q\n' \
+    "$LD_CORE" "$LD_PORT" "$LD_KEY" "$LD_ALLOW" "$LD_V6" >"$LD_CONF")
+}
+
+ld_ready() {
+  [[ -s $LD_CONF ]] && ld_load && [[ -x $(ld_bin "$LD_CORE") ]] || { err "尚未部署，请先选 1"; return 1; }
+}
+
+ld_gen_key() { head -c 16 /dev/urandom | base64; }
+
+# ld_test <内核> <二进制> <配置文件>
+ld_test() {
+  if [[ $1 == singbox ]]; then "$2" check -c "$3" &>/dev/null
+  else "$2" run -test -c "$3" &>/dev/null; fi
+}
+
+# ld_install_bin <内核> [tag]：不给 tag 装最新正式版
+ld_install_bin() {
+  local core=$1 want=${2:-} name arch rel tag asset url sha tmp new cur
+  name=$(ld_name "$core")
+  arch=$(ld_arch "$core") || { err "$name 不支持该架构：$(uname -m)"; return 1; }
+  apt_install curl unzip jq || return 1
+  if [[ -n $want ]]; then
+    rel=$(curl -fsSL --max-time 20 "https://api.github.com/repos/$(ld_repo "$core")/releases/tags/$want")
+  else
+    rel=$(curl -fsSL --max-time 20 "https://api.github.com/repos/$(ld_repo "$core")/releases/latest")
+  fi
+  [[ -n $rel ]] || { err "获取版本信息失败（GitHub API）"; return 1; }
+  tag=$(jq -r .tag_name <<<"$rel")
+  if [[ $core == singbox ]]; then asset="sing-box-${tag#v}-linux-$arch.tar.gz"
+  else asset="Xray-linux-$arch.zip"; fi
+  url=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .browser_download_url' <<<"$rel")
+  sha=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest // empty' <<<"$rel")
+  [[ -n $url ]] || { err "$tag 中没有 $asset"; return 1; }
+  if [[ -x $(ld_bin "$core") ]]; then
+    cur=$(ld_version "$core")
+    info "当前 $name $cur，目标 $tag"
+    [[ $cur == "${tag#v}" ]] && { confirm "已是该版本，仍要重新安装？" N || return 0; }
+  fi
+
+  tmp=$(mktemp -d)
+  info "下载 $name $tag ..."
+  if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/pkg" "$url"; then
+    err "下载失败"; rm -rf "$tmp"; return 1
+  fi
+  # Xray：API 没给 digest 时退回 Release 里的 .dgst 文件
+  [[ $sha == sha256:* || $core == singbox ]] || sha=$(curl -fsSL --max-time 20 "$url.dgst" 2>/dev/null |
+    awk -F'= *' '$1=="SHA2-256"{print "sha256:"$2; exit}')
+  if [[ $sha == sha256:* ]]; then
+    if ! sha256sum -c --quiet - <<<"${sha#sha256:}  $tmp/pkg"; then
+      err "SHA256 校验失败"; rm -rf "$tmp"; return 1
+    fi
+    ok "SHA256 校验通过"
+  else
+    warn "未找到该文件的校验值"
+    confirm "仍然安装？" N || { rm -rf "$tmp"; return 1; }
+  fi
+  if [[ $core == singbox ]]; then
+    new=$tmp/sing-box-${tag#v}-linux-$arch/sing-box
+    tar -xzf "$tmp/pkg" -C "$tmp" 2>/dev/null
+  else
+    new=$tmp/xray
+    unzip -q -o "$tmp/pkg" xray -d "$tmp" 2>/dev/null
+  fi
+  [[ -x $new ]] && "$new" version &>/dev/null || { err "解压失败或二进制无法运行"; rm -rf "$tmp"; return 1; }
+
+  # 正在使用该内核时，先用新二进制校验当前配置（调用方已载入 LD_*），不兼容就不替换
+  if [[ -n $LD_PORT && -n $LD_KEY && $LD_CORE == "$core" ]]; then
+    (umask 077; ld_config >"$tmp/config.json")
+    if ! ld_test "$core" "$new" "$tmp/config.json"; then
+      err "$name $tag 无法加载当前配置（版本过旧，或该版本已移除 Shadowsocks），未替换，仍为 ${cur:-旧版}"
+      info "可用「安装指定版本」回退，或在「部署 / 重新配置」里切换内核"
+      rm -rf "$tmp"; return 1
+    fi
+  fi
+  install -m 755 "$new" "$(ld_bin "$core").new" && mv -f "$(ld_bin "$core").new" "$(ld_bin "$core")"
+  rm -rf "$tmp"
+  ok "已安装 $name $(ld_version "$core")"
+}
+
+# 列出最近的正式版供选择，装指定版本（回退）
+ld_pick_version() {
+  ld_ready || return 1
+  local name tags v
+  name=$(ld_name "$LD_CORE")
+  apt_install curl jq || return 1
+  mapfile -t tags < <(curl -fsSL --max-time 20 "https://api.github.com/repos/$(ld_repo "$LD_CORE")/releases?per_page=40" |
+    jq -r '.[] | select(.prerelease | not) | .tag_name' | head -n 10)
+  ((${#tags[@]})) || { err "获取版本列表失败（GitHub API）"; return 1; }
+  title "$name 版本（当前 $(ld_version "$LD_CORE")）"
+  for v in "${!tags[@]}"; do echo "  $((v + 1))) ${tags[v]}"; done
+  read -rp "选择编号或直接输入 tag（回车返回）: " v
+  [[ -n $v ]] || return
+  if [[ $v =~ ^[0-9]+$ ]]; then
+    ((v >= 1 && v <= ${#tags[@]})) || { err "编号无效"; return 1; }
+    v=${tags[v-1]}
+  fi
+  [[ $v =~ ^v?[0-9][0-9A-Za-z.+-]*$ ]] || { err "tag 格式不对"; return 1; }
+  [[ $v == v* ]] || v="v$v"
+  ld_install_bin "$LD_CORE" "$v" && ld_apply
+}
+
+ld_config_xray() {
+  jq -n --argjson port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" --argjson v6 "$LD_V6" '{
+    log: {loglevel: "warning", access: "none"},
+    inbounds: [{
+      tag: "ss-in", listen: "0.0.0.0", port: $port, protocol: "shadowsocks",
+      settings: {method: $method, password: $key, network: "tcp,udp"},
+      sniffing: {enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true}
+    }],
+    outbounds: [
+      {tag: "direct", protocol: "freedom",
+       streamSettings: {sockopt: {domainStrategy: (if $v6 == 1 then "UseIPv4v6" else "UseIPv4" end)}}},
+      {tag: "block", protocol: "blackhole"}
+    ],
+    routing: {domainStrategy: "AsIs", rules: ([
+      {type: "field", protocol: ["bittorrent"], outboundTag: "block"},
+      {type: "field", port: "25,465,587", outboundTag: "block"},
+      {type: "field", outboundTag: "block", ip: [
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+        "172.16.0.0/12", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3",
+        "::1/128", "fc00::/7", "fe80::/10"]}
+    ] + (if $v6 == 1 then [] else [{type: "field", ip: ["::/0"], outboundTag: "block"}] end))}
+  }'
+}
+
+ld_config_singbox() {
+  jq -n --argjson port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" --argjson v6 "$LD_V6" '
+    (if $v6 == 1 then "prefer_ipv4" else "ipv4_only" end) as $strategy | {
+    log: {level: "warn"},
+    dns: {servers: [{type: "local", tag: "local"}], strategy: $strategy},
+    inbounds: [{type: "shadowsocks", tag: "ss-in", listen: "0.0.0.0", listen_port: $port,
+                method: $method, password: $key}],
+    outbounds: [{type: "direct", tag: "direct"}],
+    route: {
+      default_domain_resolver: {server: "local", strategy: $strategy},
+      rules: ([
+        {action: "sniff"},
+        {protocol: ["bittorrent"], action: "reject"},
+        {port: [25, 465, 587], action: "reject"},
+        {ip_is_private: true, action: "reject"}
+      ] + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end)),
+      final: "direct"
+    }
+  }'
+}
+
+ld_config() { if [[ $LD_CORE == singbox ]]; then ld_config_singbox; else ld_config_xray; fi; }
+
+ld_unit() {
+  cat <<EOF
+# 由 server-harden.sh 生成
+[Unit]
+Description=Landing proxy $(ld_name "$LD_CORE") (server-harden)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+LoadCredential=config.json:$LD_JSON
+ExecStart=$(ld_bin "$LD_CORE") run -c \${CREDENTIALS_DIRECTORY}/config.json
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# 生成配置 → 校验 → 写 unit → 重启
+ld_apply() {
+  ld_load
+  mkdir -p "$LD_DIR" && chmod 700 "$LD_DIR"
+  (umask 077; ld_config >"$LD_JSON.new") || { err "生成配置失败"; rm -f "$LD_JSON.new"; return 1; }
+  if ! ld_test "$LD_CORE" "$(ld_bin "$LD_CORE")" "$LD_JSON.new"; then
+    err "配置校验失败，未应用"; rm -f "$LD_JSON.new"; return 1
+  fi
+  mv -f "$LD_JSON.new" "$LD_JSON"
+  ld_unit >"$LD_UNIT_FILE"
+  systemctl daemon-reload
+  systemctl enable "$LD_UNIT" &>/dev/null
+  systemctl restart "$LD_UNIT"
+  sleep 2
+  if ld_active; then
+    ok "$(ld_name "$LD_CORE") $(ld_version "$LD_CORE") 已启动，监听 TCP/UDP $LD_PORT"
+  else
+    err "启动失败，最近日志："
+    journalctl -u "$LD_UNIT" -n 20 --no-pager -q 2>/dev/null | sed 's/^/    /'
+    return 1
+  fi
+}
+
+# ld_fw <allow|delete> <端口> <来源列表>：来源为空则对所有来源开放；无 UFW / firewalld 时返回 1
+ld_fw() {
+  local act=$1 port=$2 src proto fam
+  if ufw_active; then
+    for proto in tcp udp; do
+      if [[ -z $3 ]]; then
+        if [[ $act == allow ]]; then ufw allow "$port/$proto" comment 'Landing proxy (server-harden)' >/dev/null
+        else ufw delete allow "$port/$proto" &>/dev/null; fi
+      else
+        for src in $3; do
+          if [[ $act == allow ]]; then
+            ufw allow from "$src" to any port "$port" proto "$proto" comment 'Landing proxy (server-harden)' >/dev/null
+          else ufw delete allow from "$src" to any port "$port" proto "$proto" &>/dev/null; fi
+        done
+      fi
+    done
+  elif firewalld_active; then
+    local op=--add; [[ $act == delete ]] && op=--remove
+    if [[ -z $3 ]]; then
+      firewall-cmd -q --permanent "$op-port=$port/tcp" "$op-port=$port/udp" &>/dev/null
+    else
+      for src in $3; do
+        [[ $src == *:* ]] && fam=ipv6 || fam=ipv4
+        for proto in tcp udp; do
+          firewall-cmd -q --permanent "$op-rich-rule=rule family=$fam source address=$src port port=$port protocol=$proto accept" &>/dev/null
+        done
+      done
+    fi
+    firewall-cmd -q --reload
+  else
+    return 1
+  fi
+}
+
+ld_ensure_ntp() {
+  [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] && { ok "系统时间已同步"; return 0; }
+  if systemd-detect-virt -cq 2>/dev/null; then
+    warn "容器虚拟化无法自行校时，请确认宿主机时间准确（SS-2022 要求误差 30 秒内）"; return 0
+  fi
+  if ! systemctl is-active --quiet chrony 2>/dev/null; then
+    apt_install systemd-timesyncd || return 1
+    timedatectl set-ntp true 2>/dev/null
+  fi
+  ok "已开启 NTP 时间同步（SS-2022 要求两端时间误差在 30 秒内）"
+}
+
+ld_deploy() {
+  title "落地机部署 / 重新配置"
+  has_systemd || { err "需要 systemd"; return 1; }
+  if [[ -f $LD_UNIT_FILE ]] && ! grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
+    err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
+  fi
+  ld_load
+  local old_port=$LD_PORT old_allow=$LD_ALLOW v p allow=()
+  cat <<'EOF'
+  只开一个 Shadowsocks 2022（2022-blake3-aes-128-gcm，TCP + UDP）入站给中转机连。
+  内核：
+    1) Xray（与中转机 3x-ui 同源；新版已将 Shadowsocks 标记为弃用）
+    2) sing-box（SS-2022 原生实现，无弃用计划；Xray 移除 SS 时的兜底）
+  两种内核对中转机完全相同，切换不需要改中转机配置。以下各项回车保留 [] 中的当前值。
+EOF
+  read -rp "内核 [$([[ $LD_CORE == singbox ]] && echo 2 || echo 1)]: " v
+  case ${v:-$([[ $LD_CORE == singbox ]] && echo 2 || echo 1)} in
+    1) LD_CORE=xray ;; 2) LD_CORE=singbox ;; *) err "无效选择"; return 1 ;;
+  esac
+
+  [[ -n $LD_PORT ]] || LD_PORT=$(rand_free_port)
+  read -rp "监听端口 [$LD_PORT]: " v
+  v=${v:-$LD_PORT}
+  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
+  if [[ $v != "$old_port" ]] && [[ -n $(ss -Htuln "sport = :$v" 2>/dev/null) ]]; then
+    err "端口 $v 已被占用"; return 1
+  fi
+  LD_PORT=$v
+
+  echo "中转机 IP：本机防火墙只对这些来源放行该端口（安全组之外再加一层，可写网段）"
+  read -rp "中转机 IP，空格分隔（- 清空=不限来源）[${LD_ALLOW:-不限}]: " v
+  if [[ $v == - ]]; then LD_ALLOW=""
+  elif [[ -n $v ]]; then
+    for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 格式不对，忽略：$p"; done
+    LD_ALLOW="${allow[*]}"
+  fi
+
+  read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$([[ $LD_V6 == 1 ]] && echo y || echo n)]: " v
+  case ${v:-$([[ $LD_V6 == 1 ]] && echo y || echo n)} in
+    [Yy]*) LD_V6=1 ;; *) LD_V6=0 ;;
+  esac
+
+  [[ -n $LD_KEY ]] || LD_KEY=$(ld_gen_key)
+  echo
+  info "内核 $(ld_name "$LD_CORE")，端口 $LD_PORT，来源 ${LD_ALLOW:-不限}，出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")"
+  confirm "应用？" Y || return
+
+  [[ -x $(ld_bin "$LD_CORE") ]] || ld_install_bin "$LD_CORE" || return 1
+  ld_save
+  ld_apply || return 1
+  [[ -n $old_port ]] && ld_fw delete "$old_port" "$old_allow"
+  if ld_fw allow "$LD_PORT" "$LD_ALLOW"; then
+    ok "本机防火墙已放行 TCP/UDP $LD_PORT（来源：${LD_ALLOW:-不限}）"
+  elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
+    warn "检测到自定义 nftables 默认丢弃策略，请自行放行 TCP/UDP $LD_PORT"
+  elif [[ -n $LD_ALLOW ]]; then
+    warn "未启用 UFW / firewalld，来源限制只能依靠云厂商安全组"
+  fi
+  warn "云厂商安全组需放行 TCP + UDP $LD_PORT（只对中转机 IP）"
+  ld_ensure_ntp
+  ld_relay_info
+  if v6_stack && ! v6_disabled; then
+    info "本机 IPv6 仍开启，纯落地机可在菜单 17 禁用"
+  fi
+  [[ $(cc_now) == bbr ]] || info "建议在菜单 16 开启 BBR"
+}
+
+ld_relay_info() {
+  ld_load
+  local ip name link
+  ip=$(net_probe 4); ip=${ip:-$(local_ip4)}
+  name="landing-$(hostname -s)"
+  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$ip:$LD_PORT#$name"
+  title "中转机（3x-ui）配置"
+  echo "  地址 $ip  端口 $LD_PORT  加密 $LD_METHOD"
+  echo "  密钥 $LD_KEY"
+  echo
+  echo "  ${C_W}1. 添加出站${C_0}：面板 → Xray 设置 → 出站 → 添加出站 → JSON，粘贴："
+  jq -n --arg tag "$name" --arg ip "$ip" --argjson port "$LD_PORT" --arg m "$LD_METHOD" --arg k "$LD_KEY" \
+    '{tag: $tag, protocol: "shadowsocks", settings: {servers: [{address: $ip, port: $port, method: $m, password: $k}]}}' |
+    sed 's/^/    /'
+  echo "     （也可以在同一处用链接导入：$link）"
+  echo "  ${C_W}2. 添加路由规则${C_0}：Xray 设置 → 路由规则 → 添加：入站标签选你的入站（如 inbound-443），"
+  echo "     出站标签选 $name；保存后重启 Xray"
+  echo "  中转机 Xray 不要把域名提前解析成 IP（路由 domainStrategy 保持 AsIs / IPIfNonMatch 即可），"
+  echo "  让落地机自己解析，DNS 与出口地区才一致"
+  echo "  中转机的 3x-ui 同样依赖 Xray 的 Shadowsocks：升级前看更新说明，出问题可在面板首页切回旧版 Xray"
+}
+
+ld_rotate_key() {
+  ld_ready || return 1
+  warn "更换后中转机必须同步更新出站密钥，否则立即断开"
+  confirm "生成新密钥？" N || return
+  LD_KEY=$(ld_gen_key)
+  ld_save
+  ld_apply && ld_relay_info
+}
+
+ld_status() {
+  ld_load
+  if [[ -s $LD_CONF ]] && [[ -x $(ld_bin "$LD_CORE") ]]; then
+    info "$(ld_name "$LD_CORE") $(ld_version "$LD_CORE")，服务$(ld_active && echo 运行中 || echo 未运行)"
+    info "SS-2022 端口 $LD_PORT，来源 ${LD_ALLOW:-不限}，出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
+  else
+    info "未部署"
+  fi
+}
+
+ld_uninstall() {
+  title "卸载落地机"
+  ld_installed || [[ -f $LD_UNIT_FILE ]] || { info "未安装"; return 0; }
+  confirm "停止服务并删除 Xray / sing-box 程序、配置与防火墙规则？" N || return
+  ld_load
+  if [[ -f $LD_UNIT_FILE ]] && grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
+    systemctl disable --now "$LD_UNIT" &>/dev/null
+    rm -f "$LD_UNIT_FILE"
+    systemctl daemon-reload
+  fi
+  [[ -n $LD_PORT ]] && ld_fw delete "$LD_PORT" "$LD_ALLOW"
+  rm -rf "$LD_XRAY_BIN" "$LD_SB_BIN" "$LD_DIR" "$LD_CONF"
+  ok "已卸载"
+}
+
+landing_menu() {
+  title "落地机（Shadowsocks 2022，Xray / sing-box）"
+  ld_status
+  echo "  1) 部署 / 重新配置（内核、端口、中转机 IP、IPv6 出站）"
+  echo "  2) 显示中转机配置（3x-ui 出站 JSON / 链接）"
+  echo "  3) 更换密钥"
+  echo "  4) 升级内核到最新版（不兼容当前配置则保留旧版）"
+  echo "  5) 安装指定版本 / 回退"
+  echo "  6) 重启服务"
+  echo "  7) 最近日志"
+  echo "  8) 卸载"
+  local c
+  read -rp "选择（回车返回）: " c
+  case $c in
+    1) ld_deploy ;;
+    2) ld_ready && ld_relay_info ;;
+    3) ld_rotate_key ;;
+    4) ld_ready && ld_install_bin "$LD_CORE" && ld_apply ;;
+    5) ld_pick_version ;;
+    6) ld_ready && systemctl restart "$LD_UNIT" && sleep 2 && ld_active && ok "已重启" ;;
+    7) journalctl -u "$LD_UNIT" -n 50 --no-pager -q 2>/dev/null ;;
+    8) ld_uninstall ;;
+  esac
+}
+
+# ---------- 21. 安全状态 ----------
 security_status() {
   title "安全状态（$OS_DESC，内核 $(uname -r)）"
   echo "${C_W}SSH${C_0}"
@@ -2194,6 +2643,10 @@ security_status() {
     et_load
     et_active && ok "  EasyTier 运行中（网络 $ET_NAME，private_mode）" || warn "  EasyTier 已安装但未运行"
   fi
+  if ld_installed; then
+    ld_load
+    ld_active && ok "  落地机 $(ld_name "$LD_CORE") 运行中（SS-2022 端口 $LD_PORT，来源 ${LD_ALLOW:-不限}）" || warn "  落地机已安装但未运行"
+  fi
 
   if has_systemd; then
     local fails
@@ -2208,7 +2661,7 @@ security_status() {
   ss -Htulnp 2>/dev/null | awk '{split($5,a,":"); printf "    %-4s %-28s %s\n", $1, $5, $7}' | sort -u
 }
 
-# ---------- 21. 一键加固 ----------
+# ---------- 22. 一键加固 ----------
 wizard() {
   title "一键加固向导"
   cat <<'EOF'
@@ -2273,7 +2726,7 @@ EOF
   security_status
 }
 
-# ---------- 23/24. 重装为 Debian 13 ----------
+# ---------- 24/25. 重装为 Debian 13 ----------
 # 用 Debian 官方网络安装器 + preseed 全自动重装（原理见文件头）。全部在子 shell 中运行，
 # 变量不污染主脚本，ri_die 只退出重装流程。
 
@@ -2703,7 +3156,7 @@ EOF
   confirm "现在重启开始重装？" N && { sync; systemctl reboot; }
 )
 
-# ---------- 25. 快捷命令 v ----------
+# ---------- 26. 快捷命令 v ----------
 # /usr/local/bin/v 是一个启动器：每次运行拉取最新版脚本，网络不通时用本地缓存。
 shortcut_wrapper() {
   cat <<EOF
@@ -2782,14 +3235,15 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
   17) IPv4 优先 / IPv6 管理
   18) EasyTier 私有组网 / 中继
   19) Nginx + 3x-ui（Reality 伪装站 + 订阅）
+  20) 落地机（SS-2022，Xray / sing-box，供中转机连接）
  ${C_B}其它${C_0}
-  20) 安全状态检查
-  21) 一键加固向导
-  22) 回滚 SSH 配置
+  21) 安全状态检查
+  22) 一键加固向导
+  23) 回滚 SSH 配置
  ${C_B}系统${C_0}
-  23) 重装为 Debian 13（清空系统盘）
-  24) 撤销已准备的重装
-  25) 快捷命令 v（重新安装 / 移除）
+  24) 重装为 Debian 13（清空系统盘）
+  25) 撤销已准备的重装
+  26) 快捷命令 v（重新安装 / 移除）
    0) 退出
 EOF
     local c
@@ -2814,12 +3268,13 @@ EOF
       17) ipv6_menu ;;
       18) easytier_menu ;;
       19) xui_menu ;;
-      20) security_status ;;
-      21) wizard ;;
-      22) rollback_menu ;;
-      23) reinstall_debian13 ;;
-      24) ri_cancel ;;
-      25) shortcut_menu ;;
+      20) landing_menu ;;
+      21) security_status ;;
+      22) wizard ;;
+      23) rollback_menu ;;
+      24) reinstall_debian13 ;;
+      25) ri_cancel ;;
+      26) shortcut_menu ;;
       0|q) exit 0 ;;
       *) continue ;;
     esac
@@ -2838,6 +3293,7 @@ main() {
     --ipv6) ipv6_menu ;;
     --easytier) easytier_menu ;;
     --xui) xui_menu ;;
+    --landing) landing_menu ;;
     -h|--help)
       cat <<'EOF'
 用法：bash server-harden.sh [选项]
@@ -2849,6 +3305,7 @@ main() {
   --ipv6               IPv4 优先 / IPv6 管理
   --easytier           EasyTier 私有组网 / 中继管理
   --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
+  --landing            落地机（SS-2022，Xray / sing-box）
 EOF
       ;;
     "") menu ;;
