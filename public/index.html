@@ -217,7 +217,7 @@ footer a { color: inherit; }
   <h3>功能</h3>
   <ul class="feat">
     <li><b>SSH</b>：改端口、公钥（粘贴 / GitHub 导入）、关闭密码登录、加固参数；高风险改动带定时自动回滚，断线也会回滚</li>
-    <li><b>系统防护</b>：Fail2ban、UFW（含 Docker 端口绕过 UFW 修复）、自动安全更新、sysctl 加固、BBR</li>
+    <li><b>系统防护</b>：Fail2ban、UFW（含 Docker 端口绕过 UFW 修复）、自动安全更新（定时安装与重启，时间可设）、sysctl 加固、BBR</li>
     <li><b>Telegram 通知</b>（零常驻进程）：SSH 登录（公钥备注、新来源 IP 高亮、密码登录告警）、每 5 分钟异常告警（服务、磁盘、内存、证书、月流量）、开机通知、每日摘要，支持多时区显示</li>
     <li><b>IPv4 优先 / IPv6</b>：gai.conf 设 IPv4 优先并保留 IPv6；查看公网地址与出口连通性，持久化禁用 / 启用</li>
     <li><b>EasyTier</b>：GitHub Release 安装（sha256 校验），组网节点或纯中继，systemd 托管，始终开启 private_mode</li>
