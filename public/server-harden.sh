@@ -3,7 +3,7 @@
 # 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续）
 #
 # 用法（无需上传文件，直接从网上运行；不要用 curl | bash，交互输入会失效）：
-#   bash <(curl -fsSL <脚本地址>)                      交互菜单（首次运行后输入 v 即可再次打开）
+#   bash <(curl -fsSL <脚本地址>)                      交互菜单（首次运行后输入 v 即可再次打开，v 里也能选 NAT 节点）
 #   bash <(curl -fsSL <脚本地址>) --status             仅输出安全状态
 #   bash <(curl -fsSL <脚本地址>) --rollback           回滚 SSH 配置
 #   bash <(curl -fsSL <脚本地址>) --reinstall          重装为 Debian 13
@@ -11,7 +11,7 @@
 #   bash <(curl -fsSL <脚本地址>) --ipv6               IPv4 优先 / IPv6 管理
 #   bash <(curl -fsSL <脚本地址>) --easytier           EasyTier 私有组网 / 中继
 #   bash <(curl -fsSL <脚本地址>) --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
-#   bash <(curl -fsSL <脚本地址>) --landing            落地机（sing-box SS-2022，供中转机连接）
+#   bash <(curl -fsSL <脚本地址>) --landing            落地机 / 直连节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
 #   bash <(curl -fsSL <脚本地址>) --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 #
 # 设计要点：
@@ -27,9 +27,11 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="1.10.0"
+readonly SCRIPT_VERSION="1.12.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/server-harden.sh
 readonly SHORTCUT=/usr/local/bin/v
+readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
+readonly LAUNCHER_VER=2
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
 readonly SSHD_DROPIN=$SSHD_DIR/00-server-harden.conf
@@ -3141,17 +3143,34 @@ xui_menu() {
   esac
 }
 
-# ---------- 20. 落地机（sing-box Shadowsocks 2022） ----------
-# 纯落地：只跑一个 sing-box SS-2022 入站，供中转机（3x-ui）的 Shadowsocks 出站连接，不装面板。
+# ---------- 20. 落地机 / 直连节点（sing-box） ----------
+# 一个 sing-box 进程，四种入站可任选：
+#   SS-2022：给中转机（3x-ui）的 Shadowsocks 出站连接，本机防火墙只放行中转机 IP；
+#   VLESS-Reality / AnyTLS / Hysteria2：客户端直连，端口可填「内网端口:公网端口」适配 NAT 端口映射，
+#   Hysteria2 走 UDP，可与 VLESS 共用端口号；AnyTLS / Hysteria2 用自签证书并给出指纹。
 # 二进制取自 SagerNet/sing-box Release（sha256 校验），可装指定版本回退；替换前先用新二进制
 # 校验当前配置，不兼容则保留旧版（配置格式需 1.12+）。
-# 配置由 $LD_CONF 生成；systemd 以 DynamicUser 运行，配置经 LoadCredential 传入（文件保持 root 600）。
+# 配置由 $LD_CONF 生成，自签证书内嵌进配置；systemd 以 DynamicUser 运行，配置经 LoadCredential
+# 传入（文件保持 root 600）。内存 ≤1G 的机器用 GOMEMLIMIT 限制 Go 堆。
 # 出站默认只走 IPv4（IPv6 段与 IPv4 地区常不一致），屏蔽 BT、SMTP 与内网地址，不记访问日志。
-# SS-2022 校验时间戳（误差 30 秒内），部署时顺带确认 NTP 同步。
+# SS-2022 校验时间戳（误差 30 秒内），启用时顺带确认 NTP 同步。
+readonly LD_CERT=$LD_DIR/cert.pem
+readonly LD_CERT_KEY=$LD_DIR/key.pem
+readonly LD_LINKS=$LD_DIR/links.txt
+LD_OLD_PORTS=""
+readonly LD_VARS=(LD_SS LD_PORT LD_KEY LD_ALLOW LD_V6
+  LD_VL LD_VL_PORT LD_VL_PUB LD_VL_UUID LD_VL_SNI LD_VL_PRIV LD_VL_PBK LD_VL_SID
+  LD_AT LD_AT_PORT LD_AT_PUB LD_AT_PASS
+  LD_HY LD_HY_PORT LD_HY_PUB LD_HY_PASS
+  LD_ADDR LD_CN LD_NAME)
+
 ld_installed() { [[ -x $LD_BIN ]]; }
 ld_version() { "${1:-$LD_BIN}" version 2>/dev/null | awk 'NR==1{print $3}'; }
 ld_active() { has_systemd && systemctl is-active --quiet "$LD_UNIT" 2>/dev/null; }
 ld_test() { "$1" check -c "$2" &>/dev/null; }
+ld_any() { ((LD_SS + LD_VL + LD_AT + LD_HY > 0)); }
+ld_direct() { ((LD_VL + LD_AT + LD_HY > 0)); }
+ld_tls() { ((LD_AT + LD_HY > 0)); }
 
 ld_arch() {
   case $(uname -m) in
@@ -3164,22 +3183,55 @@ ld_arch() {
   esac
 }
 
+# ld_load [文件]：默认 $LD_CONF
 ld_load() {
-  LD_PORT="" LD_KEY="" LD_ALLOW="" LD_V6=0
+  local v f=${1:-$LD_CONF}
+  for v in "${LD_VARS[@]}"; do printf -v "$v" '%s' ''; done
   # shellcheck disable=SC1090
-  [[ -s $LD_CONF ]] && . "$LD_CONF"
+  [[ -r $f ]] && . "$f"
+  # 旧版配置只有 SS-2022
+  [[ -n $LD_SS ]] || { [[ -n $LD_PORT && -n $LD_KEY ]] && LD_SS=1 || LD_SS=0; }
+  : "${LD_V6:=0}" "${LD_VL:=0}" "${LD_AT:=0}" "${LD_HY:=0}"
 }
 
 ld_save() {
-  (umask 077; printf 'LD_PORT=%q\nLD_KEY=%q\nLD_ALLOW=%q\nLD_V6=%q\n' \
-    "$LD_PORT" "$LD_KEY" "$LD_ALLOW" "$LD_V6" >"$LD_CONF")
+  local v
+  (umask 077; for v in "${LD_VARS[@]}"; do printf '%s=%q\n' "$v" "${!v}"; done >"$LD_CONF")
 }
 
 ld_ready() {
-  ld_installed && [[ -s $LD_CONF ]] && ld_load || { err "尚未部署，请先选 1"; return 1; }
+  ld_installed && [[ -s $LD_CONF ]] && ld_load && ld_any || { err "尚未部署，请先选 1"; return 1; }
 }
 
 ld_gen_key() { head -c 16 /dev/urandom | base64; }
+ld_rand() { "$LD_BIN" generate rand --hex "$1"; }
+ld_gen_reality() {
+  local kp
+  kp=$("$LD_BIN" generate reality-keypair) || return 1
+  LD_VL_PRIV=$(awk '/PrivateKey/{print $2}' <<<"$kp")
+  LD_VL_PBK=$(awk '/PublicKey/{print $2}' <<<"$kp")
+}
+
+ld_valid_port() { [[ $1 =~ ^[0-9]+$ ]] && (($1 >= 1 && $1 <= 65535)); }
+# 内网端口 / 公网端口不同时显示 内→公
+ld_pp() { if [[ -n $2 && $2 != "$1" ]]; then echo "$1→$2"; else echo "$1"; fi; }
+# 本机实际监听的端口，形如 tcp:443 udp:443
+ld_ports_list() {
+  ((LD_SS)) && printf 'tcp:%s udp:%s ' "$LD_PORT" "$LD_PORT"
+  ((LD_VL)) && printf 'tcp:%s ' "$LD_VL_PORT"
+  ((LD_AT)) && printf 'tcp:%s ' "$LD_AT_PORT"
+  ((LD_HY)) && printf 'udp:%s ' "$LD_HY_PORT"
+  return 0
+}
+ld_summary() {
+  local s=() out
+  ((LD_SS)) && s+=("SS-2022 $LD_PORT")
+  ((LD_VL)) && s+=("VLESS-Reality $(ld_pp "$LD_VL_PORT" "$LD_VL_PUB")")
+  ((LD_AT)) && s+=("AnyTLS $(ld_pp "$LD_AT_PORT" "$LD_AT_PUB")")
+  ((LD_HY)) && s+=("Hysteria2 $(ld_pp "$LD_HY_PORT" "$LD_HY_PUB")/udp")
+  out=$(printf '%s，' "${s[@]}")
+  echo "${out%，}"
+}
 
 # ld_install_bin [tag]：不给 tag 装最新正式版
 ld_install_bin() {
@@ -3197,6 +3249,9 @@ ld_install_bin() {
     cur=$(ld_version)
     info "当前 sing-box $cur，目标 $tag"
     [[ $cur == "${tag#v}" ]] && { confirm "已是该版本，仍要重新安装？" N || return 0; }
+  fi
+  if (($(df -Pm / | awk 'NR==2{print $4}') < 100)); then
+    err "根分区剩余空间不足 100M"; return 1
   fi
 
   tmp=$(mktemp -d)
@@ -3217,13 +3272,10 @@ ld_install_bin() {
   tar -xzf "$tmp/pkg" -C "$tmp" 2>/dev/null
   [[ -x $new ]] && "$new" version &>/dev/null || { err "解压失败或二进制无法运行"; rm -rf "$tmp"; return 1; }
 
-  # 已有配置时（调用方已载入 LD_*），先用新二进制校验，不兼容就不替换
-  if [[ -n $LD_PORT && -n $LD_KEY ]]; then
-    (umask 077; ld_config >"$tmp/config.json")
-    if ! ld_test "$new" "$tmp/config.json"; then
-      err "sing-box $tag 无法加载当前配置（版本过旧或配置格式已变），未替换，仍为 ${cur:-旧版}"
-      rm -rf "$tmp"; return 1
-    fi
+  # 已有配置时先用新二进制校验，不兼容就不替换
+  if [[ -s $LD_JSON ]] && ! ld_test "$new" "$LD_JSON"; then
+    err "sing-box $tag 无法加载当前配置（版本过旧或配置格式已变），未替换，仍为 ${cur:-旧版}"
+    rm -rf "$tmp"; return 1
   fi
   install -m 755 "$new" "$LD_BIN.new" && mv -f "$LD_BIN.new" "$LD_BIN"
   rm -rf "$tmp"
@@ -3251,13 +3303,50 @@ ld_pick_version() {
   ld_install_bin "$v" && ld_apply
 }
 
+# AnyTLS / Hysteria2 的自签证书（有效期 1200 天）
+ld_ensure_cert() {
+  ld_tls || return 0
+  [[ -s $LD_CERT && -s $LD_CERT_KEY ]] && return 0
+  local out
+  out=$("$LD_BIN" generate tls-keypair "$LD_CN" -m 1200) || { err "生成自签证书失败"; return 1; }
+  (umask 077
+   sed -n '/BEGIN PRIVATE KEY/,/END PRIVATE KEY/p' <<<"$out" >"$LD_CERT_KEY"
+   sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' <<<"$out" >"$LD_CERT")
+  [[ -s $LD_CERT && -s $LD_CERT_KEY ]] || { err "证书输出格式无法识别"; return 1; }
+}
+
+# 证书 DER 的 SHA256（Hysteria2 pinSHA256 / mihomo fingerprint）
+ld_cert_sha256() { sed '/-----/d' "$LD_CERT" | base64 -d 2>/dev/null | sha256sum | awk '{print $1}'; }
+
+# 本机有 IPv6 才监听 ::（IPv6 整个关掉时绑定 :: 会失败）
+ld_listen() { if [[ -s /proc/net/if_inet6 ]]; then echo "::"; else echo "0.0.0.0"; fi; }
+
 ld_config() {
-  jq -n --argjson port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" --argjson v6 "$LD_V6" '
-    (if $v6 == 1 then "prefer_ipv4" else "ipv4_only" end) as $strategy | {
+  local cert="" key=""
+  if ld_tls; then cert=$(<"$LD_CERT") && key=$(<"$LD_CERT_KEY") || return 1; fi
+  jq -n --argjson v6 "$LD_V6" --arg l "$(ld_listen)" \
+    --argjson ss "$LD_SS" --arg port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" \
+    --argjson vl "$LD_VL" --arg vlp "$LD_VL_PORT" --arg uuid "$LD_VL_UUID" --arg sni "$LD_VL_SNI" \
+    --arg priv "$LD_VL_PRIV" --arg sid "$LD_VL_SID" \
+    --argjson at "$LD_AT" --arg atp "$LD_AT_PORT" --arg atpass "$LD_AT_PASS" \
+    --argjson hy "$LD_HY" --arg hyp "$LD_HY_PORT" --arg hypass "$LD_HY_PASS" \
+    --arg cn "$LD_CN" --arg cert "$cert" --arg ckey "$key" '
+    (if $v6 == 1 then "prefer_ipv4" else "ipv4_only" end) as $strategy |
+    {enabled: true, server_name: $cn, certificate: $cert, key: $ckey} as $tls | {
     log: {level: "warn"},
     dns: {servers: [{type: "local", tag: "local"}], strategy: $strategy},
-    inbounds: [{type: "shadowsocks", tag: "ss-in", listen: "0.0.0.0", listen_port: $port,
-                method: $method, password: $key}],
+    inbounds: (
+      (if $ss == 1 then [{type: "shadowsocks", tag: "ss-in", listen: "0.0.0.0", listen_port: ($port | tonumber),
+                          method: $method, password: $key}] else [] end) +
+      (if $vl == 1 then [{type: "vless", tag: "vless-in", listen: $l, listen_port: ($vlp | tonumber),
+                          users: [{uuid: $uuid, flow: "xtls-rprx-vision"}],
+                          tls: {enabled: true, server_name: $sni,
+                                reality: {enabled: true, handshake: {server: $sni, server_port: 443},
+                                          private_key: $priv, short_id: [$sid]}}}] else [] end) +
+      (if $at == 1 then [{type: "anytls", tag: "anytls-in", listen: $l, listen_port: ($atp | tonumber),
+                          users: [{name: "user", password: $atpass}], tls: $tls}] else [] end) +
+      (if $hy == 1 then [{type: "hysteria2", tag: "hy2-in", listen: $l, listen_port: ($hyp | tonumber),
+                          users: [{name: "user", password: $hypass}], tls: ($tls + {alpn: ["h3"]})}] else [] end)),
     outbounds: [{type: "direct", tag: "direct"}],
     route: {
       default_domain_resolver: {server: "local", strategy: $strategy},
@@ -3272,11 +3361,22 @@ ld_config() {
   }'
 }
 
+# 小内存机器限制 Go 堆（软限制，超过只是更频繁 GC）
+ld_memlimit() {
+  local m
+  m=$(mem_mb)
+  if ((m <= 512)); then echo 64MiB
+  elif ((m <= 1024)); then echo 128MiB
+  fi
+}
+
 ld_unit() {
+  local lim
+  lim=$(ld_memlimit)
   cat <<EOF
 # 由 server-harden.sh 生成
 [Unit]
-Description=Landing proxy sing-box (server-harden)
+Description=Landing / direct proxy sing-box (server-harden)
 After=network-online.target
 Wants=network-online.target
 
@@ -3284,7 +3384,8 @@ Wants=network-online.target
 DynamicUser=yes
 LoadCredential=config.json:$LD_JSON
 ExecStart=$LD_BIN run -c \${CREDENTIALS_DIRECTORY}/config.json
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+${lim:+Environment=GOMEMLIMIT=$lim
+}AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -3302,7 +3403,9 @@ EOF
 # 生成配置 → 校验 → 写 unit → 重启
 ld_apply() {
   ld_load
+  [[ -n $LD_CN ]] || LD_CN=www.bing.com
   mkdir -p "$LD_DIR" && chmod 700 "$LD_DIR"
+  ld_ensure_cert || return 1
   (umask 077; ld_config >"$LD_JSON.new") || { err "生成配置失败"; rm -f "$LD_JSON.new"; return 1; }
   if ! ld_test "$LD_BIN" "$LD_JSON.new"; then
     err "配置校验失败，未应用："
@@ -3316,7 +3419,7 @@ ld_apply() {
   systemctl restart "$LD_UNIT"
   sleep 2
   if ld_active; then
-    ok "sing-box $(ld_version) 已启动，监听 TCP/UDP $LD_PORT"
+    ok "sing-box $(ld_version) 已启动：$(ld_summary)"
   else
     err "启动失败，最近日志："
     journalctl -u "$LD_UNIT" -n 20 --no-pager -q 2>/dev/null | sed 's/^/    /'
@@ -3324,11 +3427,12 @@ ld_apply() {
   fi
 }
 
-# ld_fw <allow|delete> <端口> <来源列表>：来源为空则对所有来源开放；无 UFW / firewalld 时返回 1
+# ld_fw <allow|delete> <端口> <来源列表> [协议，默认 "tcp udp"]：来源为空则对所有来源开放；
+# 无 UFW / firewalld 时返回 1
 ld_fw() {
-  local act=$1 port=$2 src proto fam
+  local act=$1 port=$2 protos=${4:-tcp udp} src proto fam
   if ufw_active; then
-    for proto in tcp udp; do
+    for proto in $protos; do
       if [[ -z $3 ]]; then
         if [[ $act == allow ]]; then ufw allow "$port/$proto" comment 'Landing proxy (server-harden)' >/dev/null
         else ufw delete allow "$port/$proto" &>/dev/null; fi
@@ -3343,11 +3447,11 @@ ld_fw() {
   elif firewalld_active; then
     local op=--add; [[ $act == delete ]] && op=--remove
     if [[ -z $3 ]]; then
-      firewall-cmd -q --permanent "$op-port=$port/tcp" "$op-port=$port/udp" &>/dev/null
+      for proto in $protos; do firewall-cmd -q --permanent "$op-port=$port/$proto" &>/dev/null; done
     else
       for src in $3; do
         [[ $src == *:* ]] && fam=ipv6 || fam=ipv4
-        for proto in tcp udp; do
+        for proto in $protos; do
           firewall-cmd -q --permanent "$op-rich-rule=rule family=$fam source address=$src port port=$port protocol=$proto accept" &>/dev/null
         done
       done
@@ -3356,6 +3460,16 @@ ld_fw() {
   else
     return 1
   fi
+}
+
+# 按当前 LD_* 放行 / 删除全部入站端口
+ld_fw_all() {
+  local rc=0
+  ((LD_SS)) && { ld_fw "$1" "$LD_PORT" "$LD_ALLOW" || rc=1; }
+  ((LD_VL)) && { ld_fw "$1" "$LD_VL_PORT" "" tcp || rc=1; }
+  ((LD_AT)) && { ld_fw "$1" "$LD_AT_PORT" "" tcp || rc=1; }
+  ((LD_HY)) && { ld_fw "$1" "$LD_HY_PORT" "" udp || rc=1; }
+  return $rc
 }
 
 ld_ensure_ntp() {
@@ -3370,33 +3484,113 @@ ld_ensure_ntp() {
   ok "已开启 NTP 时间同步（SS-2022 要求两端时间误差在 30 秒内）"
 }
 
+# ld_ask_port 名称 tcp|udp 当前内网 当前公网 → P_IN P_PUB；$LD_OLD_PORTS 中的端口是本服务自己的，不算占用
+ld_ask_port() {
+  local def=$3 v
+  [[ -n $4 && $4 != "$3" ]] && def="$3:$4"
+  read -rp "$1 端口（NAT 映射填 内网端口:公网端口，相同只写一个）[$def]: " v
+  v=${v:-$def}
+  P_IN=${v%%:*} P_PUB=${v#*:}
+  ld_valid_port "$P_IN" && ld_valid_port "$P_PUB" || { err "端口无效：$v"; return 1; }
+  ld_port_busy "$2" "$P_IN" && { err "$2 端口 $P_IN 已被占用"; return 1; }
+  return 0
+}
+ld_port_busy() { [[ $LD_OLD_PORTS != *" $1:$2 "* && -n $(ss -Hln "--$1" "sport = :$2" 2>/dev/null) ]]; }
+
+# 同一协议（TCP / UDP）内端口不能重复
+ld_port_conflict() {
+  local d
+  d=$(ld_ports_list | tr ' ' '\n' | grep . | sort | uniq -d)
+  # SS 自己的 tcp/udp 同端口是正常的，上面已各计一次；只有真重复才会出现
+  [[ -n $d ]] && { err "端口冲突：$(echo $d)（同为 TCP 或同为 UDP 的入站不能共用端口）"; return 0; }
+  return 1
+}
+
 ld_deploy() {
-  title "落地机部署 / 重新配置"
+  title "落地机 / 直连节点：部署 / 重新配置"
   has_systemd || { err "需要 systemd"; return 1; }
   if [[ -f $LD_UNIT_FILE ]] && ! grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
     err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
   fi
   ld_load
-  local old_port=$LD_PORT old_allow=$LD_ALLOW v p allow=()
+  local old_conf v p sel allow=()
+  old_conf=$(cat "$LD_CONF" 2>/dev/null)
+  LD_OLD_PORTS=" $(ld_ports_list)"
   cat <<'EOF'
-  只开一个 Shadowsocks 2022（2022-blake3-aes-128-gcm，TCP + UDP）入站给中转机连，内核 sing-box。
+  一个 sing-box 进程，入站可任选：
+    1) SS-2022（TCP + UDP）：落地出口，给中转机 3x-ui 的出站连接，只放行中转机 IP
+    2) VLESS-Reality（TCP） 3) AnyTLS（TCP） 4) Hysteria2（UDP）：客户端直连
+  NAT 机请先在商家面板确认端口转发（内网端口 → 公网端口）；Hysteria2 走 UDP，可与 VLESS 共用端口号。
   以下各项回车保留 [] 中的当前值。
 EOF
-  [[ -n $LD_PORT ]] || LD_PORT=$(rand_free_port)
-  read -rp "监听端口 [$LD_PORT]: " v
-  v=${v:-$LD_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
-  if [[ $v != "$old_port" ]] && [[ -n $(ss -Htuln "sport = :$v" 2>/dev/null) ]]; then
-    err "端口 $v 已被占用"; return 1
-  fi
-  LD_PORT=$v
+  sel=""
+  ((LD_SS)) && sel+=1; ((LD_VL)) && sel+=2; ((LD_AT)) && sel+=3; ((LD_HY)) && sel+=4
+  read -rp "启用哪些（可多选，如 24）[${sel:-1}]: " v
+  v=${v:-${sel:-1}}
+  [[ $v =~ ^[1-4]+$ ]] || { err "只能填 1-4 的组合"; return 1; }
+  LD_SS=0 LD_VL=0 LD_AT=0 LD_HY=0
+  [[ $v == *1* ]] && LD_SS=1
+  [[ $v == *2* ]] && LD_VL=1
+  [[ $v == *3* ]] && LD_AT=1
+  [[ $v == *4* ]] && LD_HY=1
+  # 生成 UUID / Reality 密钥要用 sing-box，先装好
+  ld_installed || ld_install_bin || return 1
 
-  echo "中转机 IP：本机防火墙只对这些来源放行该端口（安全组之外再加一层，可写网段）"
-  read -rp "中转机 IP，空格分隔（- 清空=不限来源）[${LD_ALLOW:-不限}]: " v
-  if [[ $v == - ]]; then LD_ALLOW=""
-  elif [[ -n $v ]]; then
-    for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 格式不对，忽略：$p"; done
-    LD_ALLOW="${allow[*]}"
+  if ((LD_SS)); then
+    echo; info "SS-2022（$LD_METHOD）"
+    [[ -n $LD_PORT ]] || LD_PORT=$(rand_free_port)
+    read -rp "监听端口 [$LD_PORT]: " v
+    v=${v:-$LD_PORT}
+    ld_valid_port "$v" || { err "端口无效"; return 1; }
+    ld_port_busy tcp "$v" && { err "端口 $v 已被占用"; return 1; }
+    LD_PORT=$v
+    echo "中转机 IP：本机防火墙只对这些来源放行该端口（安全组之外再加一层，可写网段）"
+    read -rp "中转机 IP，空格分隔（- 清空=不限来源）[${LD_ALLOW:-不限}]: " v
+    if [[ $v == - ]]; then LD_ALLOW=""
+    elif [[ -n $v ]]; then
+      for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 格式不对，忽略：$p"; done
+      LD_ALLOW="${allow[*]}"
+    fi
+    [[ -n $LD_KEY ]] || LD_KEY=$(ld_gen_key)
+  fi
+  if ((LD_VL)); then
+    echo; info "VLESS-Reality"
+    ld_ask_port "VLESS（TCP）" tcp "${LD_VL_PORT:-$(rand_free_port)}" "$LD_VL_PUB" || return 1
+    LD_VL_PORT=$P_IN LD_VL_PUB=$P_PUB
+    read -rp "Reality 目标网站（需支持 TLS1.3 + H2，国外大站即可）[${LD_VL_SNI:-www.microsoft.com}]: " v
+    v=${v:-${LD_VL_SNI:-www.microsoft.com}}
+    valid_domain "$v" || { err "域名格式不对：$v"; return 1; }
+    LD_VL_SNI=$v
+    [[ -n $LD_VL_UUID ]] || LD_VL_UUID=$("$LD_BIN" generate uuid)
+    [[ -n $LD_VL_PRIV ]] || ld_gen_reality || { err "生成 Reality 密钥失败"; return 1; }
+    [[ -n $LD_VL_SID ]] || LD_VL_SID=$(ld_rand 8)
+  fi
+  if ((LD_AT)); then
+    echo; info "AnyTLS"
+    ld_ask_port "AnyTLS（TCP）" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
+    LD_AT_PORT=$P_IN LD_AT_PUB=$P_PUB
+    [[ -n $LD_AT_PASS ]] || LD_AT_PASS=$(ld_rand 16)
+  fi
+  if ((LD_HY)); then
+    echo; info "Hysteria2"
+    ld_ask_port "Hysteria2（UDP）" udp "${LD_HY_PORT:-${LD_VL_PORT:-${LD_AT_PORT:-$(rand_free_port)}}}" \
+      "${LD_HY_PUB:-${LD_VL_PUB:-$LD_AT_PUB}}" || return 1
+    LD_HY_PORT=$P_IN LD_HY_PUB=$P_PUB
+    [[ -n $LD_HY_PASS ]] || LD_HY_PASS=$(ld_rand 16)
+  fi
+  ld_port_conflict && return 1
+
+  if ld_direct; then
+    echo
+    [[ -n $LD_ADDR ]] || { info "探测公网地址 ..."; LD_ADDR=$(net_probe 4); LD_ADDR=${LD_ADDR:-$(local_ip4)}; }
+    read -rp "节点地址（客户端连接用：NAT 公网 IP 或商家给的域名）[$LD_ADDR]: " v
+    v=${v:-$LD_ADDR}
+    valid_ip "$v" || valid_domain "$v" || { err "地址格式不对：$v"; return 1; }
+    LD_ADDR=${v%/*}
+    read -rp "节点名称前缀 [${LD_NAME:-$(hostname -s)}]: " v
+    v=${v:-${LD_NAME:-$(hostname -s)}}
+    LD_NAME=$(tr -d "'\"\\\\ #" <<<"$v")
+    ld_tls && [[ -z $LD_CN ]] && LD_CN=www.bing.com
   fi
 
   read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$([[ $LD_V6 == 1 ]] && echo y || echo n)]: " v
@@ -3404,34 +3598,43 @@ EOF
     [Yy]*) LD_V6=1 ;; *) LD_V6=0 ;;
   esac
 
-  [[ -n $LD_KEY ]] || LD_KEY=$(ld_gen_key)
   echo
-  info "端口 $LD_PORT，来源 ${LD_ALLOW:-不限}，出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")"
+  info "入站：$(ld_summary)"
+  ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
+  ld_direct && info "节点地址 $LD_ADDR"
+  info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；内存 $(mem_mb)M，限制 Go 堆 $(ld_memlimit)")"
   confirm "应用？" Y || return
 
-  ld_installed || ld_install_bin || return 1
   ld_save
   ld_apply || return 1
   rm -f "$LD_LEGACY_XRAY"
-  [[ -n $old_port ]] && ld_fw delete "$old_port" "$old_allow"
-  if ld_fw allow "$LD_PORT" "$LD_ALLOW"; then
-    ok "本机防火墙已放行 TCP/UDP $LD_PORT（来源：${LD_ALLOW:-不限}）"
+  # 先删旧配置的防火墙规则，再按新配置放行
+  [[ -n $old_conf ]] && ( ld_load <(printf '%s\n' "$old_conf"); ld_fw_all delete )
+  if ld_fw_all allow; then
+    ok "本机防火墙已放行：$(ld_ports_list)"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
-    warn "检测到自定义 nftables 默认丢弃策略，请自行放行 TCP/UDP $LD_PORT"
-  elif [[ -n $LD_ALLOW ]]; then
-    warn "未启用 UFW / firewalld，来源限制只能依靠云厂商安全组"
+    warn "检测到自定义 nftables 默认丢弃策略，请自行放行：$(ld_ports_list)"
+  elif ((LD_SS)) && [[ -n $LD_ALLOW ]]; then
+    warn "未启用 UFW / firewalld，SS-2022 的来源限制只能依靠云厂商安全组"
   fi
-  warn "云厂商安全组需放行 TCP + UDP $LD_PORT（只对中转机 IP）"
-  ld_ensure_ntp
-  ld_relay_info
-  if v6_stack && ! v6_disabled; then
+  ((LD_SS)) && warn "云厂商安全组需放行 TCP + UDP $LD_PORT（只对中转机 IP）"
+  ld_direct && warn "NAT 机需在商家面板把公网端口转发到上面的内网端口；普通 VPS 在安全组放行：$(ld_ports_list)"
+  ((LD_SS)) && ld_ensure_ntp
+  ld_show_info
+  if v6_stack && ! v6_disabled && ! ld_direct; then
     info "本机 IPv6 仍开启，纯落地机可在菜单 17 禁用"
   fi
   [[ $(cc_now) == bbr ]] || info "建议在菜单 16 开启 BBR"
 }
 
-ld_relay_info() {
+ld_show_info() {
   ld_load
+  ((LD_SS)) && ld_relay_info
+  ld_direct && ld_client_info
+  return 0
+}
+
+ld_relay_info() {
   local ip name link
   ip=$(net_probe 4); ip=${ip:-$(local_ip4)}
   name="landing-$(hostname -s)"
@@ -3452,45 +3655,113 @@ ld_relay_info() {
   echo "  中转机 3x-ui 依赖 Xray 的 Shadowsocks（新版已标记弃用）：升级前看更新说明，出问题可在面板首页切回旧版 Xray"
 }
 
+ld_urlenc() { printf '%s' "$1" | jq -sRr @uri; }
+
+# 客户端直连：分享链接 + mihomo 配置，同时存到 $LD_LINKS
+ld_client_info() {
+  local h=$LD_ADDR fp=""
+  [[ $h == *:* ]] && h="[$h]"
+  ld_tls && [[ -s $LD_CERT ]] && fp=$(ld_cert_sha256)
+  {
+    title "客户端节点链接（v2rayN / NekoBox / Shadowrocket / Karing 等可直接导入）"
+    ((LD_VL)) && printf '%s\n\n' "vless://$LD_VL_UUID@$h:${LD_VL_PUB:-$LD_VL_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$LD_VL_SNI&fp=chrome&pbk=$LD_VL_PBK&sid=$LD_VL_SID&type=tcp#$(ld_urlenc "$LD_NAME-vless")"
+    ((LD_AT)) && printf '%s\n\n' "anytls://$LD_AT_PASS@$h:${LD_AT_PUB:-$LD_AT_PORT}/?sni=$LD_CN&insecure=1#$(ld_urlenc "$LD_NAME-anytls")"
+    ((LD_HY)) && printf '%s\n\n' "hysteria2://$LD_HY_PASS@$h:${LD_HY_PUB:-$LD_HY_PORT}/?sni=$LD_CN&alpn=h3&insecure=1&pinSHA256=$fp#$(ld_urlenc "$LD_NAME-hy2")"
+    title "mihomo / Clash Meta（proxies 段）"
+    ((LD_VL)) && cat <<EOF
+  - name: $LD_NAME-vless
+    type: vless
+    server: $LD_ADDR
+    port: ${LD_VL_PUB:-$LD_VL_PORT}
+    uuid: $LD_VL_UUID
+    network: tcp
+    udp: true
+    tls: true
+    flow: xtls-rprx-vision
+    servername: $LD_VL_SNI
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: $LD_VL_PBK
+      short-id: $LD_VL_SID
+EOF
+    ((LD_AT)) && cat <<EOF
+  - name: $LD_NAME-anytls
+    type: anytls
+    server: $LD_ADDR
+    port: ${LD_AT_PUB:-$LD_AT_PORT}
+    password: $LD_AT_PASS
+    udp: true
+    sni: $LD_CN
+    skip-cert-verify: true
+    fingerprint: $fp
+EOF
+    ((LD_HY)) && cat <<EOF
+  - name: $LD_NAME-hy2
+    type: hysteria2
+    server: $LD_ADDR
+    port: ${LD_HY_PUB:-$LD_HY_PORT}
+    password: $LD_HY_PASS
+    sni: $LD_CN
+    alpn: [h3]
+    skip-cert-verify: true
+    fingerprint: $fp
+EOF
+    echo
+    [[ -n $fp ]] && echo "自签证书 SHA256：$fp（客户端支持固定证书时填上，比单纯跳过验证安全）"
+  } | (umask 077; tee "$LD_LINKS")
+  echo "以上内容已保存到 $LD_LINKS"
+}
+
 ld_rotate_key() {
   ld_ready || return 1
-  warn "更换后中转机必须同步更新出站密钥，否则立即断开"
-  confirm "生成新密钥？" N || return
-  LD_KEY=$(ld_gen_key)
+  warn "将重新生成已启用入站的全部密钥（SS 密钥、UUID、Reality 密钥、密码、自签证书），旧链接 / 中转机出站立即失效"
+  confirm "继续？" N || return
+  ((LD_SS)) && LD_KEY=$(ld_gen_key)
+  if ((LD_VL)); then
+    LD_VL_UUID=$("$LD_BIN" generate uuid); ld_gen_reality || return 1; LD_VL_SID=$(ld_rand 8)
+  fi
+  ((LD_AT)) && LD_AT_PASS=$(ld_rand 16)
+  ((LD_HY)) && LD_HY_PASS=$(ld_rand 16)
+  rm -f "$LD_CERT" "$LD_CERT_KEY"
   ld_save
-  ld_apply && ld_relay_info
+  ld_apply && ld_show_info
 }
 
 ld_status() {
   ld_load
-  if ld_installed && [[ -s $LD_CONF ]]; then
-    info "sing-box $(ld_version)，服务$(ld_active && echo 运行中 || echo 未运行)"
-    info "SS-2022 端口 $LD_PORT，来源 ${LD_ALLOW:-不限}，出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
+  if ld_installed && [[ -s $LD_CONF ]] && ld_any; then
+    local pid rss=""
+    pid=$(systemctl show -p MainPID --value "$LD_UNIT" 2>/dev/null)
+    [[ -n $pid && $pid != 0 ]] && rss=$(awk '/^VmRSS/{printf "%dM", $2 / 1024}' "/proc/$pid/status" 2>/dev/null)
+    info "sing-box $(ld_version)，服务$(ld_active && echo 运行中 || echo 未运行)${rss:+，内存 $rss}"
+    info "入站：$(ld_summary)"
+    ((LD_SS)) && info "SS-2022 来源 ${LD_ALLOW:-不限}，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
+    info "出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")"
   else
     info "未部署"
   fi
 }
 
 ld_uninstall() {
-  title "卸载落地机"
+  title "卸载落地机 / 直连节点"
   ld_installed || [[ -f $LD_UNIT_FILE || -e $LD_LEGACY_XRAY ]] || { info "未安装"; return 0; }
-  confirm "停止服务并删除 sing-box 程序、配置与防火墙规则？" N || return
+  confirm "停止服务并删除 sing-box 程序、配置、证书与防火墙规则？" N || return
   ld_load
   if [[ -f $LD_UNIT_FILE ]] && grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
     systemctl disable --now "$LD_UNIT" &>/dev/null
     rm -f "$LD_UNIT_FILE"
     systemctl daemon-reload
   fi
-  [[ -n $LD_PORT ]] && ld_fw delete "$LD_PORT" "$LD_ALLOW"
+  ld_fw_all delete
   rm -rf "$LD_BIN" "$LD_LEGACY_XRAY" "$LD_DIR" "$LD_CONF"
   ok "已卸载"
 }
 
 landing_menu() {
-  title "落地机（sing-box Shadowsocks 2022）"
+  title "落地机 / 直连节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）"
   ld_status
-  echo "  1) 部署 / 重新配置（端口、中转机 IP、IPv6 出站）"
-  echo "  2) 显示中转机配置（3x-ui 出站 JSON / 链接）"
+  echo "  1) 部署 / 重新配置（选协议、端口、中转机 IP、IPv6 出站）"
+  echo "  2) 显示配置（中转机出站 JSON / 客户端链接与 mihomo 配置）"
   echo "  3) 更换密钥"
   echo "  4) 升级 sing-box 到最新版（不兼容当前配置则保留旧版）"
   echo "  5) 安装指定版本 / 回退"
@@ -3501,7 +3772,7 @@ landing_menu() {
   read -rp "选择（回车返回）: " c
   case $c in
     1) ld_deploy ;;
-    2) ld_ready && ld_relay_info ;;
+    2) ld_ready && ld_show_info ;;
     3) ld_rotate_key ;;
     4) ld_ready && ld_install_bin && ld_apply ;;
     5) ld_pick_version ;;
@@ -3566,7 +3837,7 @@ security_status() {
   fi
   if ld_installed; then
     ld_load
-    ld_active && ok "  落地机 sing-box 运行中（SS-2022 端口 $LD_PORT，来源 ${LD_ALLOW:-不限}）" || warn "  落地机已安装但未运行"
+    ld_active && ok "  落地机 / 直连节点 sing-box 运行中（$(ld_summary)）" || warn "  落地机 / 直连节点已安装但未运行"
   fi
 
   if has_systemd; then
@@ -4081,45 +4352,37 @@ EOF
 )
 
 # ---------- 26. 快捷命令 v ----------
-# /usr/local/bin/v 是一个启动器：每次运行拉取最新版脚本，网络不通时用本地缓存。
-shortcut_wrapper() {
-  cat <<EOF
-#!/usr/bin/env bash
-# 由 server-harden.sh 安装：运行最新版 $SCRIPT_URL，网络不通时用本地缓存
-url=$SCRIPT_URL
-cache=$SCRIPT_CACHE
-tmp=\$(mktemp)
-if curl -fsSL --max-time 10 "\$url" -o "\$tmp" && head -n1 "\$tmp" | grep '^#!' >/dev/null && bash -n "\$tmp"; then
-  mkdir -p "\${cache%/*}" && install -m 700 "\$tmp" "\$cache"
-else
-  echo "[!] 无法获取最新版脚本，使用本地缓存" >&2
-fi
-rm -f "\$tmp"
-[[ -s \$cache ]] || { echo "[✗] 没有本地缓存，请检查网络后重试" >&2; exit 1; }
-exec bash "\$cache" "\$@"
-EOF
-}
+# /usr/local/bin/v 是共用启动器（v.sh，POSIX sh）：可选择服务器加固或 NAT 节点，每次运行拉取最新版，
+# 网络不通时用本地缓存。nat-node.sh 也会安装同一个启动器。
+launcher_ok() { grep -Fx "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" >/dev/null 2>&1; }
+launcher_ours() { grep -E 'server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
 
-# 首次进入菜单时自动安装；内容有变化（如脚本地址更新）时覆盖
+# 首次进入菜单时自动安装；旧版启动器自动升级
 ensure_shortcut() {
   [[ -f $SHORTCUT_DISABLED ]] && return 0
-  local cur
-  cur=$(cat "$SHORTCUT" 2>/dev/null)
-  [[ $cur == "$(shortcut_wrapper)" ]] && return 0
-  if [[ -e $SHORTCUT ]] && ! grep -F 'server-harden.sh 安装' "$SHORTCUT" >/dev/null 2>&1; then
+  launcher_ok && return 0
+  if [[ -e $SHORTCUT ]] && ! launcher_ours; then
     warn "$SHORTCUT 已被其它程序占用，未安装快捷命令"; return 1
   fi
   command -v curl >/dev/null || apt_install curl || return 1
-  shortcut_wrapper >"$SHORTCUT" && chmod 755 "$SHORTCUT"
-  [[ -n $cur ]] || ok "已安装快捷命令：以后在终端输入 ${C_W}v${C_0} 即可打开本菜单（自动使用最新版）"
+  local tmp fresh=1
+  [[ -e $SHORTCUT ]] && fresh=0
+  tmp=$(mktemp)
+  if curl -fsSL --max-time 10 "$LAUNCHER_URL" -o "$tmp" && launcher_ok "$tmp" && sh -n "$tmp"; then
+    install -m 755 "$tmp" "$SHORTCUT"; rm -f "$tmp"
+  else
+    rm -f "$tmp"; warn "快捷命令下载失败（$LAUNCHER_URL），下次进入菜单再试"; return 1
+  fi
+  ((fresh)) && ok "已安装快捷命令：以后在终端输入 ${C_W}v${C_0} 即可打开菜单（服务器加固 / NAT 节点，自动使用最新版）"
+  return 0
 }
 
 shortcut_menu() {
   title "快捷命令 v"
-  if [[ -x $SHORTCUT ]] && grep -F 'server-harden.sh 安装' "$SHORTCUT" >/dev/null 2>&1; then
-    ok "已安装：$SHORTCUT → $SCRIPT_URL"
+  if [[ -x $SHORTCUT ]] && launcher_ours; then
+    ok "已安装：$SHORTCUT（$LAUNCHER_URL）"
     confirm "移除快捷命令？" N || return
-    rm -f "$SHORTCUT" "$SCRIPT_CACHE"
+    rm -f "$SHORTCUT" "$SCRIPT_CACHE" "$STATE_DIR/nat-node.sh"
     touch "$SHORTCUT_DISABLED"
     ok "已移除（之后不会再自动安装，可在此菜单重新安装）"
   else
@@ -4319,7 +4582,7 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
   17) IPv4 优先 / IPv6 管理
   18) EasyTier 私有组网 / 中继
   19) Nginx + 3x-ui（Reality 伪装站 + 订阅）
-  20) 落地机（sing-box SS-2022，供中转机连接）
+  20) 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2，支持 NAT 端口映射）
  ${C_B}其它${C_0}
   21) 安全状态检查
   22) 一键加固向导
@@ -4392,7 +4655,7 @@ main() {
   --ipv6               IPv4 优先 / IPv6 管理
   --easytier           EasyTier 私有组网 / 中继管理
   --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
-  --landing            落地机（sing-box SS-2022，供中转机连接）
+  --landing            落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
   --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 EOF
       ;;

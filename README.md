@@ -11,17 +11,25 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --ipv6          # IPv4 优先 / IPv6 管理
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # EasyTier 组网 / 中继
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --xui           # Nginx + 3x-ui
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落地机（sing-box SS-2022）
+bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --swap          # Swap 虚拟内存（自动定大小）
 ```
 
 不要用 `curl ... | bash`：脚本是交互式的，管道会占用 stdin。
 
+快捷命令 `v`（两个脚本首次运行后都会自动安装同一个启动器 `v.sh`，POSIX sh）：
+
+```sh
+v                 # 选择：1) 服务器加固  2) NAT 机节点（回车按系统默认：Alpine → NAT 节点）
+v --status        # 参数以 - 开头时直达服务器加固，等同 v h --status
+v nat --info      # 直达 NAT 节点
+```
+
 低配 NAT 机（Alpine，无 bash / curl）：
 
 ```sh
-wget -qO nat-node.sh https://sh.vauntlek.cc/nat-node.sh && sh nat-node.sh   # 之后输入 nat-node
-nat-node --info                                                             # 再次打印节点
+wget -qO nat-node.sh https://sh.vauntlek.cc/nat-node.sh && sh nat-node.sh   # 之后输入 v
+v nat --info                                                                # 再次打印节点
 ```
 
 ## 功能
@@ -42,10 +50,13 @@ nat-node --info                                                             # �
   开启 Clash / Mihomo 订阅（独立随机路径 + 反向代理 URI，通用链接按 User-Agent 自动识别），部署完直接打印订阅链接；
   已有 443 入站时重新部署不重复创建；nginx 只听 127.0.0.1 作为 Reality 回落目标，托管随机生成的伪装站；certbot webroot 签证书（不用 3x-ui 自带申请），未知 SNI 拒绝握手、
   未知 Host 返回 444；订阅挂在伪装站域名的随机路径下；面板只听 127.0.0.1、路径 `/`，经 `ssh -L` 访问
-- 落地机：只跑一个 sing-box Shadowsocks 2022 入站（TCP + UDP）供中转机 3x-ui 出站连接，不装面板；
+- 落地机 / 直连节点：一个 sing-box 进程，入站任选，不装面板——
+  SS-2022（TCP + UDP）供中转机 3x-ui 出站连接，本机防火墙只放行中转机 IP，部署后打印 3x-ui 出站 JSON 和路由设置步骤；
+  VLESS-Reality、AnyTLS、Hysteria2 供客户端直连，每个协议填「内网端口:公网端口」适配 NAT 端口映射，
+  Hy2 走 UDP 可与 VLESS 共用端口号，AnyTLS / Hy2 用自签证书（内嵌配置）并给出指纹，打印分享链接与 mihomo 配置并存到 /etc/landing/links.txt；
   可装指定版本回退，升级前先用新版校验配置、不兼容则保留旧版；
-  本机防火墙只放行中转机 IP，出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志，
-  systemd DynamicUser 运行；部署后直接打印 3x-ui 出站 JSON 和路由设置步骤
+  出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志，systemd DynamicUser 运行；
+  内存 ≤1G 时用 GOMEMLIMIT 限制 Go 堆（0.25G 小鸡可用，四个入站全开空载约 58M）
 - NAT 节点（`nat-node.sh`，Alpine 3.2x LXC / OpenRC，128M 内存 + 1G 硬盘可用）：一个 sing-box 进程同时跑
   VLESS-Reality、AnyTLS、Hysteria2（可任选），每个协议填「内网端口:公网端口」适配 NAT 端口映射，
   Hy2 走 UDP 可与 VLESS 共用端口号；sing-box musl 静态版（sha256 校验），supervise-daemon 托管、
@@ -61,5 +72,6 @@ nat-node --info                                                             # �
 - `public/index.html` — 首页（使用说明，根路径直接返回）
 - `public/server-harden.sh` — 脚本本体
 - `public/nat-node.sh` — NAT 机节点脚本（POSIX sh，Alpine）
+- `public/v.sh` — 快捷命令 `v` 启动器（两个脚本共用，每次运行拉取最新版，断网用 /root/.server-harden 下的缓存）
 - `public/_headers` — 以纯文本返回 `.sh`
 - `wrangler.jsonc` — Worker 配置，绑定自定义域名 sh.vauntlek.cc

@@ -195,11 +195,11 @@ footer a { color: inherit; }
 
 <section id="harden">
   <h2>server-harden.sh <span class="tag">Debian 12 / 13 · Ubuntu 24.04 / 26.04</span></h2>
-  <p>root 安全加固、Telegram 通知、IPv6 管理、EasyTier 组网、Nginx + 3x-ui、落地机，以及一键重装 Debian 13。</p>
+  <p>root 安全加固、Telegram 通知、IPv6 管理、EasyTier 组网、Nginx + 3x-ui、落地机 / 直连节点，以及一键重装 Debian 13。</p>
 
   <h3>运行</h3>
   <div class="cmd"><pre>bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
-<span class="c"># 首次运行后输入 v 即可再次打开菜单</span></pre><button type="button">复制</button></div>
+<span class="c"># 首次运行后输入 v 即可再次打开菜单（v 里可选服务器加固 / NAT 节点）</span></pre><button type="button">复制</button></div>
 
   <h3>直达参数</h3>
   <table>
@@ -210,7 +210,7 @@ footer a { color: inherit; }
     <tr><td>--ipv6</td><td>IPv4 优先 / IPv6 管理</td></tr>
     <tr><td>--easytier</td><td>EasyTier 私有组网 / 中继</td></tr>
     <tr><td>--xui</td><td>Nginx + 3x-ui（Reality 伪装站 + 订阅）</td></tr>
-    <tr><td>--landing</td><td>落地机（sing-box SS-2022）</td></tr>
+    <tr><td>--landing</td><td>落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）</td></tr>
     <tr><td>--swap</td><td>Swap 虚拟内存（按内存与硬盘自动定大小）</td></tr>
   </table>
   <div class="cmd"><pre>bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status</pre><button type="button">复制</button></div>
@@ -224,7 +224,7 @@ footer a { color: inherit; }
     <li><b>EasyTier</b>：GitHub Release 安装（sha256 校验），组网节点或纯中继，systemd 托管，始终开启 private_mode</li>
     <li><b>Nginx + 3x-ui</b>：443 留给 Xray Reality，nginx 只听本地作回落并托管随机伪装站；certbot webroot 签证书；只填域名、节点名和流量，自动建好 VLESS + Reality 入站与客户端并输出订阅链接；面板只听 127.0.0.1，经 <code>ssh -L</code> 访问</li>
     <li><b>Swap</b>：按内存与根分区可用空间自动计算大小，已有 swap 计入总量；只管理本脚本创建的 /swapfile，可调整或删除</li>
-    <li><b>落地机</b>：单个 sing-box SS-2022 入站，只放行中转机 IP，屏蔽 BT / SMTP / 内网，DynamicUser 运行，打印 3x-ui 出站 JSON</li>
+    <li><b>落地机 / 直连节点</b>：一个 sing-box 进程，入站任选：SS-2022 给中转机（只放行中转机 IP，打印 3x-ui 出站 JSON），VLESS-Reality / AnyTLS / Hysteria2 给客户端直连（支持 NAT「内网端口:公网端口」，打印分享链接与 mihomo 配置）；屏蔽 BT / SMTP / 内网，DynamicUser 运行，小内存自动限制 Go 堆</li>
     <li><b>重装 Debian 13</b>：官方 netboot 安装器，签名校验，仅下次启动生效，可撤销</li>
   </ul>
 </section>
@@ -235,7 +235,7 @@ footer a { color: inherit; }
 
   <h3>运行</h3>
   <div class="cmd"><pre>wget -qO nat-node.sh https://sh.vauntlek.cc/nat-node.sh &amp;&amp; sh nat-node.sh
-<span class="c"># 之后输入 nat-node 即可再次打开菜单</span></pre><button type="button">复制</button></div>
+<span class="c"># 之后输入 v 即可再次打开菜单（Alpine 上回车默认进 NAT 节点）</span></pre><button type="button">复制</button></div>
 
   <h3>直达参数</h3>
   <table>
@@ -245,7 +245,7 @@ footer a { color: inherit; }
     <tr><td>--upgrade</td><td>升级 sing-box</td></tr>
     <tr><td>--uninstall</td><td>卸载</td></tr>
   </table>
-  <div class="cmd"><pre>nat-node --info</pre><button type="button">复制</button></div>
+  <div class="cmd"><pre>v nat --info</pre><button type="button">复制</button></div>
 
   <h3>功能</h3>
   <ul class="feat">

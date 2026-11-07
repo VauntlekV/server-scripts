@@ -4,7 +4,7 @@
 #
 # 用法（Alpine 默认没有 bash / curl，用自带的 wget + sh）：
 #   wget -qO nat-node.sh https://sh.vauntlek.cc/nat-node.sh && sh nat-node.sh
-#   之后输入 nat-node 即可再次打开菜单；nat-node --info 只打印节点
+#   之后输入 v 即可再次打开菜单（与 server-harden.sh 共用启动器）；v nat --info 只打印节点
 #
 # 设计要点：
 #   - 三个协议共用一个 sing-box 进程（官方静态二进制，sha256 校验），OpenRC supervise-daemon 托管，
@@ -17,9 +17,13 @@
 
 set -u
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 SCRIPT_URL=https://sh.vauntlek.cc/nat-node.sh
-SHORTCUT=/usr/local/bin/nat-node
+SHORTCUT=/usr/local/bin/v
+OLD_SHORTCUT=/usr/local/bin/nat-node
+LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
+LAUNCHER_VER=2
+V_CACHE=/root/.server-harden
 REPO=SagerNet/sing-box
 BIN=/usr/local/bin/sing-box
 DIR=/etc/nat-node
@@ -449,7 +453,7 @@ EOF
     [ -n "$_fp" ] && echo "自签证书 SHA256：$_fp（客户端支持固定证书时填上，比单纯跳过验证安全）"
   } | tee "$LINKS"
   chmod 600 "$LINKS"
-  echo "以上内容已保存到 $LINKS，随时 nat-node --info 再次查看"
+  echo "以上内容已保存到 $LINKS，随时 v nat --info 再次查看"
 }
 
 status_line() {
@@ -505,18 +509,36 @@ uninstall() {
     rc-update del "$SVC" default >/dev/null 2>&1
     rm -f "$INITD"
   fi
-  rm -rf "$BIN" "$DIR" "$LOG" "$SHORTCUT"
+  rm -rf "$BIN" "$DIR" "$LOG" "$OLD_SHORTCUT" "$V_CACHE/nat-node.sh"
+  # 共用启动器 v：本机没有服务器加固脚本缓存时一并删除
+  [ -s "$V_CACHE/server-harden.sh" ] || { launcher_ours && rm -f "$SHORTCUT"; rmdir "$V_CACHE" 2>/dev/null; }
   deluser "$RUN_USER" >/dev/null 2>&1
   delgroup "$RUN_USER" >/dev/null 2>&1
   ok "已卸载（curl / jq 保留）"
 }
 
+# 快捷命令 v：与 server-harden.sh 共用的启动器（v.sh），可选择服务器加固或 NAT 节点，每次运行拉取最新版
+launcher_ours() { grep -qE 'server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" 2>/dev/null; }
 install_shortcut() {
-  [ -f "$0" ] && grep -q 'nat-node.sh' "$0" 2>/dev/null && [ "$0" != "$SHORTCUT" ] && { cp -f "$0" "$SHORTCUT"; chmod 755 "$SHORTCUT"; return; }
-  [ -x "$SHORTCUT" ] || { curl -fsSL --max-time 20 -o "$SHORTCUT" "$SCRIPT_URL" && chmod 755 "$SHORTCUT"; } >/dev/null 2>&1
+  # 旧版快捷命令 nat-node 是脚本副本，换成 v
+  [ -f "$OLD_SHORTCUT" ] && grep -q 'nat-node.sh' "$OLD_SHORTCUT" 2>/dev/null && rm -f "$OLD_SHORTCUT"
+  [ -f "$V_CACHE/no-shortcut" ] && return 0
+  grep -qx "# v-launcher-version: $LAUNCHER_VER" "$SHORTCUT" 2>/dev/null && return 0
+  if [ -e "$SHORTCUT" ] && ! launcher_ours; then warn "$SHORTCUT 已被其它程序占用，未安装快捷命令"; return 1; fi
+  _fresh=1; [ -e "$SHORTCUT" ] && _fresh=0
+  _t=$(mktemp) || return 1
+  if curl -fsSL --max-time 20 -o "$_t" "$LAUNCHER_URL" && grep -qx "# v-launcher-version: $LAUNCHER_VER" "$_t" && sh -n "$_t"; then
+    mkdir -p "${SHORTCUT%/*}" && cp -f "$_t" "$SHORTCUT" && chmod 755 "$SHORTCUT"
+    [ "$_fresh" = 1 ] && ok "已安装快捷命令：以后输入 ${C_W}v${C_0} 即可打开菜单"
+  else
+    warn "快捷命令下载失败（$LAUNCHER_URL），下次打开菜单再试"
+  fi
+  rm -f "$_t"
+  return 0
 }
 
 menu() {
+  install_shortcut
   while :; do
     title "NAT 节点 v$SCRIPT_VERSION（VLESS-Reality / AnyTLS / Hysteria2）"
     status_line
