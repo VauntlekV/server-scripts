@@ -12,6 +12,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --ipv6          # IPv
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # EasyTier 组网 / 中继
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --xui           # Nginx + 3x-ui
 bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落地机（sing-box SS-2022）
+bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --swap          # Swap 虚拟内存（自动定大小）
 ```
 
 不要用 `curl ... | bash`：脚本是交互式的，管道会占用 stdin。
@@ -49,6 +50,9 @@ nat-node --info                                                             # �
   Hy2 走 UDP 可与 VLESS 共用端口号；sing-box musl 静态版（sha256 校验），supervise-daemon 托管、
   无特权用户运行、GOMEMLIMIT 限堆（实测堆约 13M），日志只记致命错误；AnyTLS / Hy2 用自签证书并给出指纹；
   部署后打印分享链接与 mihomo 配置并存到 /etc/nat-node/links.txt；支持重配、升级、重置密钥、卸载
+- Swap：按内存定推荐总量（<2G 为 2 倍、最多 2G，2-8G 与内存相同，>8G 为一半、4-8G），
+  再受硬盘限制（不超过根分区可用空间 25%，至少留 2G）；已有的分区 / 云厂商 swap 计入总量、不改动；
+  本脚本只管理 /swapfile（fstab 带标记，btrfs 自动关 CoW），可调整大小或删除，swappiness 设为 10（小内存 20）
 - 用 Debian 官方网络安装器一键重装为 Debian 13（签名校验、仅下次启动生效、可撤销）
 
 ## 结构
