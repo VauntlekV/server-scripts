@@ -221,7 +221,7 @@ footer a { color: inherit; }
     <li><b>Telegram 通知</b>（零常驻进程）：SSH 登录（公钥备注、新来源 IP 高亮、密码登录告警）、每 5 分钟异常告警（服务、磁盘、内存、证书、月流量）、开机通知、每日摘要，支持多时区显示</li>
     <li><b>IPv4 优先 / IPv6</b>：gai.conf 设 IPv4 优先并保留 IPv6；查看公网地址与出口连通性，持久化禁用 / 启用</li>
     <li><b>EasyTier</b>：GitHub Release 安装（sha256 校验），组网节点或纯中继，systemd 托管，始终开启 private_mode</li>
-    <li><b>Nginx + 3x-ui</b>：443 留给 Xray Reality，nginx 只听本地作回落并托管随机伪装站；certbot webroot 签证书；面板只听 127.0.0.1，经 <code>ssh -L</code> 访问</li>
+    <li><b>Nginx + 3x-ui</b>：443 留给 Xray Reality，nginx 只听本地作回落并托管随机伪装站；certbot webroot 签证书；只填域名、节点名和流量，自动建好 VLESS + Reality 入站与客户端并输出订阅链接；面板只听 127.0.0.1，经 <code>ssh -L</code> 访问</li>
     <li><b>落地机</b>：单个 sing-box SS-2022 入站，只放行中转机 IP，屏蔽 BT / SMTP / 内网，DynamicUser 运行，打印 3x-ui 出站 JSON</li>
     <li><b>重装 Debian 13</b>：官方 netboot 安装器，签名校验，仅下次启动生效，可撤销</li>
   </ul>

@@ -2397,7 +2397,7 @@ easytier_menu() {
 }
 
 # ---------- 19. Nginx + 3x-ui ----------
-# 443 留给 Xray（在面板里建 VLESS + Reality），nginx 只听 127.0.0.1:$XUI_TLS_PORT 作为 Reality
+# 443 留给 Xray（脚本经面板 API 自动建 VLESS + Reality 入站和客户端），nginx 只听 127.0.0.1:$XUI_TLS_PORT 作为 Reality
 # 的回落目标：未通过 Reality 认证的连接被原样转给 nginx，看到的是一个普通静态站。
 # 证书由 certbot webroot 签发（80 端口 /.well-known/acme-challenge/），不用 3x-ui 自带的申请。
 # 面板与订阅服务都只听 127.0.0.1；订阅经 nginx 挂在伪装站域名的随机路径下，面板走 ssh -L。
@@ -2424,13 +2424,15 @@ xui_arch() {
 
 xui_load() {
   XUI_DOMAIN="" XUI_TLS_PORT=8443 XUI_PANEL_PORT="" XUI_SUB_PORT="" XUI_SUB_PATH=""
+  XUI_REMARK="" XUI_CLIENT="" XUI_TRAFFIC_GB=0 XUI_RESET_DAY=0
   # shellcheck disable=SC1090
   [[ -s $XUI_CONF ]] && . "$XUI_CONF"
 }
 
 xui_save() {
-  (umask 077; printf 'XUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\n' \
-    "$XUI_DOMAIN" "$XUI_TLS_PORT" "$XUI_PANEL_PORT" "$XUI_SUB_PORT" "$XUI_SUB_PATH" >"$XUI_CONF")
+  (umask 077; printf 'XUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\nXUI_REMARK=%q\nXUI_CLIENT=%q\nXUI_TRAFFIC_GB=%q\nXUI_RESET_DAY=%q\n' \
+    "$XUI_DOMAIN" "$XUI_TLS_PORT" "$XUI_PANEL_PORT" "$XUI_SUB_PORT" "$XUI_SUB_PATH" \
+    "$XUI_REMARK" "$XUI_CLIENT" "$XUI_TRAFFIC_GB" "$XUI_RESET_DAY" >"$XUI_CONF")
 }
 
 xui_ready() {
@@ -2751,6 +2753,11 @@ xui_db_set() {  # key value
   sqlite3 "$XUI_DB" "DELETE FROM settings WHERE key='$1'; INSERT INTO settings(key, value) VALUES('$1', '$2');"
 }
 
+xui_sql() { sqlite3 -cmd '.timeout 5000' -separator $'\t' "$XUI_DB" "$1" 2>/dev/null; }
+
+# 订阅里节点显示的名字：入站备注 + 剩余流量
+readonly XUI_REMARK_TPL='{{INBOUND}}|🫠{{TRAFFIC_LEFT}}'
+
 # 面板 / 订阅只听本机，订阅地址用伪装站域名 + 随机路径
 xui_apply_settings() {
   xui_active && systemctl stop "$XUI_UNIT"
@@ -2762,6 +2769,7 @@ xui_apply_settings() {
   xui_db_set subPath "$XUI_SUB_PATH"
   xui_db_set subURI "https://$XUI_DOMAIN$XUI_SUB_PATH"
   xui_db_set subDomain ""
+  xui_db_set remarkTemplate "$XUI_REMARK_TPL"
   systemctl restart "$XUI_UNIT"
   sleep 2
   if xui_active; then
@@ -2785,6 +2793,117 @@ xui_reset_login() {
   echo "  密码：  $p"
 }
 
+# ---- 经面板 API 自动建入站与客户端 ----
+# 用 x-ui CLI 签一个临时 admin API token（Bearer 免 CSRF），建完立即删除
+readonly XUI_TOKEN_NAME=server-harden-setup
+XUI_TOKEN=""
+
+xui_api() {  # 方法 路径 [JSON]
+  local args=(-fsS --max-time 30 -X "$1" -H "Authorization: Bearer $XUI_TOKEN")
+  [[ -n ${3:-} ]] && args+=(-H 'Content-Type: application/json' --data-binary "$3")
+  curl "${args[@]}" "http://127.0.0.1:$XUI_PANEL_PORT/panel/api$2"
+}
+
+xui_token_drop() {
+  XUI_TOKEN=""
+  [[ -s $XUI_DB ]] && xui_sql "DELETE FROM api_tokens WHERE name='$XUI_TOKEN_NAME';"
+  return 0
+}
+
+xui_token_get() {
+  local out i
+  xui_active && systemctl stop "$XUI_UNIT"
+  out=$("$XUI_BIN" setting -getApiToken -tokenName "$XUI_TOKEN_NAME" -tokenScope admin 2>&1)
+  XUI_TOKEN=$(sed -n 's/^apiToken: *//p' <<<"$out" | tail -1)
+  systemctl start "$XUI_UNIT"
+  [[ -n $XUI_TOKEN ]] || { err "生成临时 API token 失败：$out"; return 1; }
+  for ((i = 0; i < 30; i++)); do
+    xui_api GET /server/status &>/dev/null && return 0
+    sleep 1
+  done
+  err "面板 API 无响应（127.0.0.1:$XUI_PANEL_PORT）"
+  xui_token_drop
+  return 1
+}
+
+# 已有监听 443 的入站时不重复创建
+xui_inbound_443() { xui_sql "SELECT id FROM inbounds WHERE port=443 LIMIT 1;"; }
+
+xui_provision() {
+  if [[ -n $(xui_inbound_443) ]]; then
+    info "面板里已有 443 入站，跳过自动创建（节点名、流量请在面板里改）"
+    return 0
+  fi
+  info "创建 VLESS + Reality 入站与客户端 ..."
+  xui_token_get || return 1
+  local resp keys priv pub sid1 sid2 sid3 uuid subid total body
+  resp=$(xui_api GET /server/getNewX25519Cert)
+  priv=$(jq -r '.obj.privateKey // empty' <<<"$resp" 2>/dev/null)
+  pub=$(jq -r '.obj.publicKey // empty' <<<"$resp" 2>/dev/null)
+  if [[ -z $priv || -z $pub ]]; then
+    err "生成 Reality 密钥失败：${resp:-无响应}"; xui_token_drop; return 1
+  fi
+  sid1=$(openssl rand -hex 4) sid2=$(openssl rand -hex 6) sid3=$(openssl rand -hex 8)
+  uuid=$(cat /proc/sys/kernel/random/uuid)
+  subid=$(rand_str 16 'a-z0-9')
+  total=$((XUI_TRAFFIC_GB * 1024 * 1024 * 1024))
+  body=$(jq -n --arg remark "$XUI_REMARK" --arg email "$XUI_CLIENT" --arg uuid "$uuid" --arg subid "$subid" \
+    --argjson total "$total" --argjson day "$XUI_RESET_DAY" \
+    --arg target "127.0.0.1:$XUI_TLS_PORT" --arg sni "$XUI_DOMAIN" --arg priv "$priv" --arg pub "$pub" \
+    --arg s1 "$sid1" --arg s2 "$sid2" --arg s3 "$sid3" '{
+      remark: $remark, enable: true, listen: "", port: 443, protocol: "vless",
+      up: 0, down: 0, total: 0, expiryTime: 0,
+      trafficReset: (if $day > 0 then "monthly" else "never" end),
+      trafficResetDay: (if $day > 0 then $day else 1 end),
+      settings: {
+        clients: [{ id: $uuid, flow: "xtls-rprx-vision", email: $email, limitIp: 0,
+                    totalGB: $total, expiryTime: 0, enable: true, tgId: 0, subId: $subid,
+                    comment: "", reset: 0 }],
+        decryption: "none", encryption: "none"
+      },
+      streamSettings: {
+        network: "tcp", security: "reality", externalProxy: [],
+        realitySettings: {
+          show: false, xver: 0, target: $target, serverNames: [$sni],
+          privateKey: $priv, minClientVer: "", maxClientVer: "", maxTimediff: 0,
+          shortIds: [$s1, $s2, $s3], mldsa65Seed: "",
+          settings: { publicKey: $pub, fingerprint: "chrome", serverName: "", spiderX: "/", mldsa65Verify: "" }
+        },
+        tcpSettings: { acceptProxyProtocol: false, header: { type: "none" } }
+      },
+      sniffing: { enabled: true, destOverride: ["http", "tls", "quic"], metadataOnly: false, routeOnly: true }
+    }')
+  resp=$(xui_api POST /inbounds/add "$body")
+  xui_token_drop
+  if ! jq -e '.success == true' <<<"$resp" &>/dev/null; then
+    err "创建入站失败：$(jq -r '.msg // empty' <<<"$resp" 2>/dev/null || echo "$resp")"
+    return 1
+  fi
+  sleep 2
+  ok "已创建入站「$XUI_REMARK」（443，Reality → 127.0.0.1:$XUI_TLS_PORT）与客户端 $XUI_CLIENT"
+}
+
+# 打印所有客户端的订阅地址（订阅 ID 取自 clients 表）
+xui_sub_links() {
+  local rows email sid
+  rows=$(xui_sql "SELECT email, sub_id FROM clients WHERE sub_id != '' ORDER BY id;")
+  if [[ -z $rows ]]; then
+    echo "  （面板里还没有带订阅 ID 的客户端）"
+    return 0
+  fi
+  while IFS=$'\t' read -r email sid; do
+    printf '  %-14s %s\n' "$email" "https://$XUI_DOMAIN$XUI_SUB_PATH$sid"
+  done <<<"$rows"
+}
+
+xui_traffic_desc() {
+  if ((XUI_TRAFFIC_GB > 0)); then
+    echo "${XUI_TRAFFIC_GB} GB$( ((XUI_RESET_DAY > 0)) && echo "，每月 $XUI_RESET_DAY 日重置" || echo "，不自动重置")"
+  else
+    echo "不限"
+  fi
+}
+
 xui_deploy() {
   title "部署 Nginx + 3x-ui"
   has_systemd || { err "需要 systemd"; return 1; }
@@ -2796,7 +2915,7 @@ xui_deploy() {
   local first=1 old_domain=$XUI_DOMAIN v
   [[ -s $XUI_CONF ]] && first=0
   cat <<'EOF'
-  架构：443 留给 Xray（部署后在面板里自建 VLESS + Reality 入站）
+  架构：443 留给 Xray（自动创建 VLESS + Reality 入站与客户端，部署完直接给订阅链接）
         nginx 只听本机，作为 Reality 回落目标，提供伪装站与订阅
         证书由 certbot 申请（需公网 80 端口），面板只听 127.0.0.1，经 SSH 隧道访问
 EOF
@@ -2827,12 +2946,49 @@ EOF
   [[ -n $XUI_SUB_PORT && $XUI_SUB_PORT != "$XUI_PANEL_PORT" ]] || XUI_SUB_PORT=$(rand_free_port)
   [[ -n $XUI_SUB_PATH ]] || XUI_SUB_PATH="/$(rand_str 24 'A-Za-z0-9')/"
 
+  local has_inbound=""
+  [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
+  if [[ -n $has_inbound ]]; then
+    info "面板里已有 443 入站，节点与客户端保持不变"
+  else
+    echo
+    echo "  节点信息（自动创建 VLESS + Reality 入站和一个客户端）"
+    [[ -n $XUI_REMARK ]] || XUI_REMARK=$(hostname -s 2>/dev/null)
+    read -rp "节点名称（订阅里显示为「节点名称|🫠剩余流量」）[${XUI_REMARK:-node}]: " v
+    v=${v:-${XUI_REMARK:-node}}
+    [[ $v != *[\|\"\\]* && ${#v} -le 40 ]] || { err "节点名称不能含 | \" \\，且不超过 40 个字符"; return 1; }
+    XUI_REMARK=$v
+    read -rp "客户端名称（面板里的 email，字母数字 . _ - @）[${XUI_CLIENT:-user1}]: " v
+    v=${v:-${XUI_CLIENT:-user1}}
+    [[ $v =~ ^[A-Za-z0-9._@-]{1,32}$ ]] || { err "客户端名称不合法"; return 1; }
+    XUI_CLIENT=$v
+    read -rp "流量上限 GB（0 = 不限）[$XUI_TRAFFIC_GB]: " v
+    v=${v:-$XUI_TRAFFIC_GB}
+    [[ $v =~ ^[0-9]{1,6}$ ]] || { err "请输入整数 GB"; return 1; }
+    XUI_TRAFFIC_GB=$((10#$v))
+    if ((XUI_TRAFFIC_GB > 0)); then
+      # 默认沿用 Telegram 通知里设的账单日
+      if ((XUI_RESET_DAY == 0)) && [[ -s $NOTIFY_CONF ]]; then
+        XUI_RESET_DAY=$( # shellcheck disable=SC1090
+          . "$NOTIFY_CONF" 2>/dev/null; echo "${TG_BILL_DAY:-1}")
+      fi
+      ((XUI_RESET_DAY > 0)) || XUI_RESET_DAY=1
+      read -rp "每月流量重置日（1-28，0 = 不自动重置）[$XUI_RESET_DAY]: " v
+      v=${v:-$XUI_RESET_DAY}
+      [[ $v =~ ^[0-9]{1,2}$ ]] && ((10#$v <= 28)) || { err "重置日应为 0-28"; return 1; }
+      XUI_RESET_DAY=$((10#$v))
+    else
+      XUI_RESET_DAY=0
+    fi
+  fi
+
   echo
   info "域名 $XUI_DOMAIN，nginx 127.0.0.1:$XUI_TLS_PORT，面板 127.0.0.1:$XUI_PANEL_PORT"
   info "订阅地址前缀 https://$XUI_DOMAIN$XUI_SUB_PATH"
+  [[ -z $has_inbound ]] && info "节点「$XUI_REMARK」，客户端 $XUI_CLIENT，流量 $(xui_traffic_desc)"
   confirm "开始部署？" Y || return
 
-  apt_install nginx certbot sqlite3 curl jq tar ca-certificates || return 1
+  apt_install nginx certbot sqlite3 curl jq tar openssl ca-certificates || return 1
   fw_allow_port 80 HTTP
   fw_allow_port 443 Xray
   warn "如有云厂商安全组，请放行 TCP 80、443"
@@ -2857,6 +3013,7 @@ EOF
   else
     info "沿用已有面板数据库与登录账号（忘记密码可在菜单中重置）"
   fi
+  xui_provision || return 1
   xui_info
 }
 
@@ -2873,15 +3030,14 @@ xui_info() {
     然后浏览器打开 http://127.0.0.1:$XUI_PANEL_PORT/
     本地端口被占用时把第一个 $XUI_PANEL_PORT 换成别的端口，浏览器地址同步改
 
-  订阅：https://$XUI_DOMAIN$XUI_SUB_PATH<订阅 ID>
-    面板里客户端的订阅链接会自动使用这个前缀
-
   伪装站：https://$XUI_DOMAIN/   站点目录 $(xui_site)
 
-  节点在面板里自行创建，Reality 参考：
-    端口 443，Target（dest）127.0.0.1:$XUI_TLS_PORT，SNI / serverNames $XUI_DOMAIN，xver 0
-    建好 443 入站之前，公网上访问不到伪装站和订阅（nginx 不直接对外）
+  节点：VLESS + Reality，端口 443，Target 127.0.0.1:$XUI_TLS_PORT，SNI $XUI_DOMAIN
+    订阅节点名模板 $XUI_REMARK_TPL，流量 $(xui_traffic_desc)
+    之后在面板里加的客户端，订阅链接同样使用 https://$XUI_DOMAIN$XUI_SUB_PATH<订阅 ID>
 EOF
+  title "订阅链接（导入客户端即可使用）"
+  xui_sub_links
   [[ $ip4 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]] &&
     warn "出口地址是内网地址（NAT 机器），ssh 命令里请换成公网 IP 和映射后的 SSH 端口"
   return 0
@@ -2935,8 +3091,8 @@ xui_menu() {
   else
     info "未部署"
   fi
-  echo "  1) 部署 / 重新部署（域名、证书、伪装站、nginx、3x-ui）"
-  echo "  2) 显示访问方式（ssh -L 命令、订阅地址、Reality 参考）"
+  echo "  1) 部署 / 重新部署（域名、证书、伪装站、nginx、3x-ui、节点与订阅）"
+  echo "  2) 显示访问方式（ssh -L 命令、订阅链接）"
   echo "  3) 升级 3x-ui 到最新版"
   echo "  4) 重置面板用户名密码（同时关闭两步验证）"
   echo "  5) 重新生成伪装站"

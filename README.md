@@ -36,8 +36,9 @@ nat-node --info                                                             # �
   （sysctl，保留 lo 的 ::1；通过 IPv6 登录时拒绝禁用）
 - EasyTier 私有组网 / 中继：从 GitHub Release 安装（sha256 校验）、组网节点或纯中继、对等节点管理、
   systemd 托管、自动放行端口；始终开启 private_mode，只有网络名 + 密钥相同的节点能接入
-- Nginx + 3x-ui：443 留给 Xray（面板里自建 VLESS + Reality），nginx 只听 127.0.0.1 作为 Reality
-  回落目标，托管随机生成的伪装站；certbot webroot 签证书（不用 3x-ui 自带申请），未知 SNI 拒绝握手、
+- Nginx + 3x-ui：只需填域名、节点名、客户端名和流量（上限 GB + 每月重置日），经面板 API（临时 API token，用完即删）
+  自动建好 443 VLESS + Reality 入站与客户端，订阅节点名模板 `{{INBOUND}}|🫠{{TRAFFIC_LEFT}}`，部署完直接打印订阅链接；
+  已有 443 入站时重新部署不重复创建；nginx 只听 127.0.0.1 作为 Reality 回落目标，托管随机生成的伪装站；certbot webroot 签证书（不用 3x-ui 自带申请），未知 SNI 拒绝握手、
   未知 Host 返回 444；订阅挂在伪装站域名的随机路径下；面板只听 127.0.0.1、路径 `/`，经 `ssh -L` 访问
 - 落地机：只跑一个 sing-box Shadowsocks 2022 入站（TCP + UDP）供中转机 3x-ui 出站连接，不装面板；
   可装指定版本回退，升级前先用新版校验配置、不兼容则保留旧版；
