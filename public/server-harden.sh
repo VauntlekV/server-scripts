@@ -2427,15 +2427,15 @@ xui_arch() {
 
 xui_load() {
   XUI_DOMAIN="" XUI_TLS_PORT=8443 XUI_PANEL_PORT="" XUI_SUB_PORT="" XUI_SUB_PATH=""
-  XUI_REMARK="" XUI_CLIENT="" XUI_TRAFFIC_GB=0 XUI_RESET_DAY=0
+  XUI_REMARK="" XUI_CLIENT="" XUI_TRAFFIC_GB=0 XUI_RESET_DAY=0 XUI_CLASH_PATH=""
   # shellcheck disable=SC1090
   [[ -s $XUI_CONF ]] && . "$XUI_CONF"
 }
 
 xui_save() {
-  (umask 077; printf 'XUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\nXUI_REMARK=%q\nXUI_CLIENT=%q\nXUI_TRAFFIC_GB=%q\nXUI_RESET_DAY=%q\n' \
+  (umask 077; printf 'XUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\nXUI_REMARK=%q\nXUI_CLIENT=%q\nXUI_TRAFFIC_GB=%q\nXUI_RESET_DAY=%q\nXUI_CLASH_PATH=%q\n' \
     "$XUI_DOMAIN" "$XUI_TLS_PORT" "$XUI_PANEL_PORT" "$XUI_SUB_PORT" "$XUI_SUB_PATH" \
-    "$XUI_REMARK" "$XUI_CLIENT" "$XUI_TRAFFIC_GB" "$XUI_RESET_DAY" >"$XUI_CONF")
+    "$XUI_REMARK" "$XUI_CLIENT" "$XUI_TRAFFIC_GB" "$XUI_RESET_DAY" "$XUI_CLASH_PATH" >"$XUI_CONF")
 }
 
 xui_ready() {
@@ -2654,12 +2654,23 @@ $http2_on
     index index.html;
     error_page 404 /404.html;
 
-    # 3x-ui 订阅
+    # 3x-ui 订阅（通用；Clash / Mihomo 客户端按 User-Agent 自动拿到 YAML）
     location ^~ $XUI_SUB_PATH {
         proxy_pass http://127.0.0.1:$XUI_SUB_PORT;
         proxy_set_header Host \$host;
         proxy_set_header X-Forwarded-Proto https;
     }
+EOF
+  [[ -n $XUI_CLASH_PATH ]] && cat <<EOF
+
+    # 3x-ui Clash / Mihomo 订阅
+    location ^~ $XUI_CLASH_PATH {
+        proxy_pass http://127.0.0.1:$XUI_SUB_PORT;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+EOF
+  cat <<EOF
 
     # 手动追加的 location（如 Sub-Store 分享），本脚本不覆盖
     include /etc/nginx/server-harden.d/*.conf;
@@ -2763,6 +2774,12 @@ readonly XUI_REMARK_TPL='{{INBOUND}}|🫠{{TRAFFIC_LEFT}}'
 
 # 面板 / 订阅只听本机，订阅地址用伪装站域名 + 随机路径
 xui_apply_settings() {
+  # 旧版部署没有 Clash 路径：补一个并让 nginx 反代它
+  if [[ -z $XUI_CLASH_PATH ]]; then
+    XUI_CLASH_PATH="/$(rand_str 24 'A-Za-z0-9')/"
+    xui_save
+    [[ -s $(xui_cert)/fullchain.pem ]] && { xui_nginx_apply || return 1; }
+  fi
   xui_active && systemctl stop "$XUI_UNIT"
   "$XUI_BIN" setting -port "$XUI_PANEL_PORT" -webBasePath / -listenIP 127.0.0.1 >/dev/null ||
     { err "写入面板设置失败"; return 1; }
@@ -2773,6 +2790,12 @@ xui_apply_settings() {
   xui_db_set subURI "https://$XUI_DOMAIN$XUI_SUB_PATH"
   xui_db_set subDomain ""
   xui_db_set remarkTemplate "$XUI_REMARK_TPL"
+  # Clash / Mihomo：开启专用订阅，并在通用订阅地址上按 User-Agent 自动识别（正则留空 = 默认 (?i)(clash|mihomo)）
+  xui_db_set subClashEnable true
+  xui_db_set subClashPath "$XUI_CLASH_PATH"
+  xui_db_set subClashURI "https://$XUI_DOMAIN$XUI_CLASH_PATH"
+  xui_db_set subClashAutoDetect true
+  xui_db_set subClashUserAgentRegex ""
   systemctl restart "$XUI_UNIT"
   sleep 2
   if xui_active; then
@@ -2895,7 +2918,9 @@ xui_sub_links() {
     return 0
   fi
   while IFS=$'\t' read -r email sid; do
-    printf '  %-14s %s\n' "$email" "https://$XUI_DOMAIN$XUI_SUB_PATH$sid"
+    echo "  $email"
+    echo "    通用（Clash / Mihomo 自动识别）：https://$XUI_DOMAIN$XUI_SUB_PATH$sid"
+    [[ -n $XUI_CLASH_PATH ]] && echo "    Clash / Mihomo 专用：          https://$XUI_DOMAIN$XUI_CLASH_PATH$sid"
   done <<<"$rows"
 }
 
@@ -2948,6 +2973,7 @@ EOF
   XUI_PANEL_PORT=$v
   [[ -n $XUI_SUB_PORT && $XUI_SUB_PORT != "$XUI_PANEL_PORT" ]] || XUI_SUB_PORT=$(rand_free_port)
   [[ -n $XUI_SUB_PATH ]] || XUI_SUB_PATH="/$(rand_str 24 'A-Za-z0-9')/"
+  [[ -n $XUI_CLASH_PATH && $XUI_CLASH_PATH != "$XUI_SUB_PATH" ]] || XUI_CLASH_PATH="/$(rand_str 24 'A-Za-z0-9')/"
 
   local has_inbound=""
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
@@ -3037,6 +3063,7 @@ xui_info() {
 
   节点：VLESS + Reality，端口 443，Target 127.0.0.1:$XUI_TLS_PORT，SNI $XUI_DOMAIN
     订阅节点名模板 $XUI_REMARK_TPL，流量 $(xui_traffic_desc)
+    Clash / Mihomo 订阅已开启，通用链接会按 User-Agent 自动返回 Clash YAML
     之后在面板里加的客户端，订阅链接同样使用 https://$XUI_DOMAIN$XUI_SUB_PATH<订阅 ID>
 EOF
   title "订阅链接（导入客户端即可使用）"
