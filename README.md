@@ -1,22 +1,27 @@
-# server-scripts
+# v · 服务器工具箱
 
-服务器脚本，经 Cloudflare Worker 发布到 <https://sh.vauntlek.cc>，push 到 main 自动部署。
+一行命令把新服务器安顿好：安全加固、Telegram 通知、节点部署、私有组网、一键重装。
+经 Cloudflare Worker 发布到 <https://sh.vauntlek.cc>，push 到 main 自动部署。
 
 ## 使用
 
 ```bash
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)                 # 交互菜单（首次运行后输入 v 即可）
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status        # 安全状态
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --reinstall     # 重装为 Debian 13
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --ipv6          # IPv4 优先 / IPv6 管理
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --easytier      # EasyTier 组网 / 中继
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --xui           # Nginx + 3x-ui
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing       # 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --landing-info  # 打印节点链接 / 中转机配置
-bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --swap          # Swap 虚拟内存（自动定大小）
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)                 # 交互菜单（首次运行后输入 v 即可）
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --status        # 安全状态
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --reinstall     # 重装为 Debian 13
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --ipv6          # IPv4 优先 / IPv6 管理
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --easytier      # EasyTier 组网 / 中继
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --xui           # Nginx + 3x-ui
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --landing       # 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --landing-info  # 打印节点链接 / 中转机配置
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --swap          # Swap 虚拟内存（自动定大小）
 ```
 
 不要用 `curl ... | bash`：脚本是交互式的，管道会占用 stdin。
+
+脚本原名 `server-harden.sh`，旧地址 301 跳转到 `v-core.sh`（见 `public/_redirects`），旧版快捷命令照常可用，
+首次运行新版时自动升级启动器并清理旧缓存。写到服务器上的文件名、systemd 单元、注释标记仍沿用 `server-harden`
+（脚本靠它识别自己部署的东西），不要改。
 
 快捷命令 `v`（首次运行后自动安装启动器 `v.sh`，POSIX sh，每次拉取最新版，断网用缓存）：
 
@@ -29,7 +34,7 @@ v nat             # 落地机 / 直连节点，v nat --info 打印节点链接
 Alpine（默认没有 bash / curl）：
 
 ```sh
-apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
+apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 ```
 
 原 `nat-node.sh` 已删除，功能并入「落地机 / 直连节点」；在旧机器上运行上面的命令后，
@@ -80,7 +85,8 @@ apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
   直达参数、`curl | bash` 提醒、nat-node 迁移说明放在「高级参数」弹窗里。无构建步骤，纯 HTML/CSS/JS；
   字体从 Google Fonts 非阻塞加载，加载不到时回落系统字体
 - `public/favicon.svg` — 网站图标
-- `public/server-harden.sh` — 脚本本体
+- `public/v-core.sh` — 脚本本体（原 server-harden.sh）
 - `public/v.sh` — 快捷命令 `v` 启动器（每次运行拉取最新版，断网用 /root/.server-harden 下的缓存）
 - `public/_headers` — 以纯文本返回 `.sh`
+- `public/_redirects` — 旧地址 `/server-harden.sh` 跳转到 `/v-core.sh`
 - `wrangler.jsonc` — Worker 配置，绑定自定义域名 sh.vauntlek.cc

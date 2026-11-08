@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# server-harden.sh — 服务器 root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
+# v-core.sh — v 服务器工具箱本体（快捷命令 v 每次运行它的最新版）：root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
 # 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续），Alpine 3.18+（OpenRC）
 #   Alpine：首次运行自动 apk 安装 bash / coreutils / iproute2 等 GNU 工具；systemd 定时器改用 crond，
 #   日志改读 syslog（/var/log/messages），服务用 OpenRC supervise-daemon 托管；重装 Debian 13 不支持
@@ -34,17 +34,18 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.13.0"
-readonly SCRIPT_URL=https://sh.vauntlek.cc/server-harden.sh
+readonly SCRIPT_VERSION="1.14.0"
+readonly SCRIPT_URL=https://sh.vauntlek.cc/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
-readonly LAUNCHER_VER=3
+readonly LAUNCHER_VER=4
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
 readonly SSHD_DROPIN=$SSHD_DIR/00-server-harden.conf
 readonly STATE_DIR=/root/.server-harden
 readonly BACKUP_DIR=$STATE_DIR/backups
-readonly SCRIPT_CACHE=$STATE_DIR/server-harden.sh
+readonly SCRIPT_CACHE=$STATE_DIR/v-core.sh
+readonly SCRIPT_CACHE_OLD=$STATE_DIR/server-harden.sh   # 改名前的缓存，升级启动器时改名为新缓存或删除
 readonly SHORTCUT_DISABLED=$STATE_DIR/no-shortcut
 readonly AUTH_KEYS=/root/.ssh/authorized_keys
 readonly F2B_JAIL=/etc/fail2ban/jail.d/server-harden.local
@@ -345,7 +346,7 @@ cron_daily_at() {
   msys=$(( ((m - off_tz + off_sys) % 60 + 60) % 60 ))
   cat >"$CRON_AT" <<'EOF2'
 #!/bin/sh
-# 由 server-harden.sh 生成：server-harden-at HH 时区 命令...，只在目标时区的 HH 点执行
+# 由 v（server-harden） 生成：server-harden-at HH 时区 命令...，只在目标时区的 HH 点执行
 h=$1 tz=$2
 shift 2
 [ "$(TZ=$tz date +%H)" = "$h" ] && exec "$@"
@@ -412,7 +413,7 @@ ensure_include() {
   fi
   if [[ ! -f $SSHD_DROPIN ]]; then
     cat >"$SSHD_DROPIN" <<'EOF'
-# 由 server-harden.sh 管理。sshd 同名选项首次出现生效，本文件优先于 50-cloud-init.conf 等。
+# 由 v（server-harden） 管理。sshd 同名选项首次出现生效，本文件优先于 50-cloud-init.conf 等。
 EOF
     chmod 644 "$SSHD_DROPIN"
   fi
@@ -917,7 +918,7 @@ setup_fail2ban() {
   [[ $bantime =~ ^[1-9][0-9]*[smhdw]?$ ]] || bantime=1h
   info "失败 $maxretry 次封禁 $bantime"
   cat >"$F2B_JAIL" <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [DEFAULT]
 ignoreip = $ignore
 banaction = nftables-multiport
@@ -1284,7 +1285,7 @@ APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
 EOF2
   {
-    echo '// 由 server-harden.sh 生成'
+    echo '// 由 v（server-harden） 生成'
     echo 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";'
     echo 'Unattended-Upgrade::Remove-Unused-Dependencies "true";'
     echo 'Unattended-Upgrade::Automatic-Reboot "false";  // 重启由 server-harden-reboot.timer 负责'
@@ -1292,7 +1293,7 @@ EOF2
 
   mkdir -p "${UU_UPGRADE_DROPIN%/*}" "${UU_UPDATE_DROPIN%/*}"
   cat >"$UU_UPGRADE_DROPIN" <<EOF2
-# 由 server-harden.sh 生成：每天 $at（$tz）安装安全更新
+# 由 v（server-harden） 生成：每天 $at（$tz）安装安全更新
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* $at:00 $tz
@@ -1300,7 +1301,7 @@ RandomizedDelaySec=0
 Persistent=true
 EOF2
   cat >"$UU_UPDATE_DROPIN" <<EOF2
-# 由 server-harden.sh 生成：安装前 1 小时刷新软件源
+# 由 v（server-harden） 生成：安装前 1 小时刷新软件源
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* $(printf '%02d' $(((h + 23) % 24))):$m:00 $tz
@@ -1309,7 +1310,7 @@ Persistent=true
 EOF2
   if [[ -n $rb ]]; then
     cat >"/etc/systemd/system/$UU_REBOOT_UNIT.service" <<'EOF2'
-# 由 server-harden.sh 生成：有待重启标记（/run/reboot-required）时才重启
+# 由 v（server-harden） 生成：有待重启标记（/run/reboot-required）时才重启
 # 正在进行的自动更新由 unattended-upgrades.service 关机时等待完成
 [Unit]
 Description=server-harden 更新后自动重启
@@ -1320,7 +1321,7 @@ Type=oneshot
 ExecStart=/bin/systemctl reboot
 EOF2
     cat >"/etc/systemd/system/$UU_REBOOT_UNIT.timer" <<EOF2
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=server-harden 更新后自动重启（$rb $tz）
 
@@ -1354,7 +1355,7 @@ au_apply_alpine() {
   local at=$1 tz=$2 rb=$3
   cat >"$AU_SCRIPT" <<EOF2
 #!/bin/sh
-# 由 server-harden.sh 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
+# 由 v（server-harden） 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
 #   $AU_SCRIPT          更新
 #   $AU_SCRIPT reboot   有待重启标记时重启
 LOG=$AU_LOG
@@ -1406,7 +1407,7 @@ setup_sysctl() {
 EOF
   confirm "应用？" Y || return
   cat >"$SYSCTL_FILE" <<'EOF'
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_rfc1337 = 1
 net.ipv4.conf.all.rp_filter = 2
@@ -1478,7 +1479,7 @@ tg_send() {
 
 notify_helper() {
   echo '#!/bin/bash'
-  echo '# 由 server-harden.sh 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
+  echo '# 由 v（server-harden） 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
   printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE"
   # 与主脚本共用：日志读取、服务状态
   declare -f has_systemd syslog_files ssh_log svc_logs
@@ -1947,7 +1948,7 @@ NOTIFY_EOF
 
 notify_units() {  # 写定时器、每日摘要与开机单元
   cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.service" <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=server-harden Telegram 异常告警检查
 
@@ -1959,7 +1960,7 @@ IOSchedulingClass=idle
 LogLevelMax=warning
 EOF
   cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.timer" <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=server-harden Telegram 异常告警（每 5 分钟）
 
@@ -1972,7 +1973,7 @@ AccuracySec=1min
 WantedBy=timers.target
 EOF
   cat >"/etc/systemd/system/$NOTIFY_DAILY_UNIT.service" <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=server-harden Telegram 每日摘要
 Wants=network-online.target
@@ -1986,7 +1987,7 @@ IOSchedulingClass=idle
 LogLevelMax=warning
 EOF
   cat >"/etc/systemd/system/$NOTIFY_DAILY_UNIT.timer" <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=server-harden Telegram 每日摘要（$TG_DAILY_AT $(notify_tz1)）
 
@@ -1998,7 +1999,7 @@ Persistent=true
 WantedBy=timers.target
 EOF
   cat >"/etc/systemd/system/$NOTIFY_BOOT_UNIT.service" <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=server-harden Telegram 开机通知
 Wants=network-online.target
@@ -2019,7 +2020,7 @@ EOF
 notify_initd() {
   cat <<EOF
 #!/sbin/openrc-run
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 description="server-harden Telegram 开机通知"
 
 depend() {
@@ -2315,7 +2316,7 @@ notify_menu() {
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
 
 enable_bbr_sysctl() {
-  printf '# 由 server-harden.sh 生成\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$BBR_FILE"
+  printf '# 由 v（server-harden） 生成\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$BBR_FILE"
   # 注释掉 sysctl.conf 里的旧设置，避免覆盖
   sed -i -E '/^[[:space:]]*net\.(ipv4\.tcp_congestion_control|core\.default_qdisc)/s/^/# server-harden: /' \
     /etc/sysctl.conf 2>/dev/null
@@ -2390,7 +2391,7 @@ gai_unset_v4_first() {
 }
 
 v6_disable() {
-  printf '# 由 server-harden.sh 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
+  printf '# 由 v（server-harden） 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
   sysctl -p "$IPV6_FILE" &>/dev/null
   sysctl_persist
 }
@@ -2527,7 +2528,7 @@ et_norm_peer() {
 
 et_toml() {
   local p l
-  echo "# 由 server-harden.sh 生成，请用菜单修改（手改会被覆盖）"
+  echo "# 由 v（server-harden） 生成，请用菜单修改（手改会被覆盖）"
   printf 'hostname = "%s"\ninstance_name = "default"\n' "$(hostname -s)"
   if [[ $ET_ROLE == relay ]]; then echo 'dhcp = false'
   elif [[ $ET_IP == dhcp ]]; then echo 'dhcp = true'
@@ -2547,7 +2548,7 @@ et_unit() {
   if ((IS_ALPINE)); then
     cat <<EOF
 #!/sbin/openrc-run
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 name="easytier"
 description="EasyTier (server-harden)"
 command="$ET_CORE"
@@ -2575,7 +2576,7 @@ EOF
     return
   fi
   cat <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=EasyTier (server-harden)
 After=network-online.target
@@ -3121,7 +3122,7 @@ xui_nginx_conf() {
   local cert http2_listen="" http2_on="" v6
   cert=$(xui_cert)
   et_ipv6_ok && v6=1
-  echo "# 由 server-harden.sh 生成，请用菜单修改（重新部署会覆盖）"
+  echo "# 由 v（server-harden） 生成，请用菜单修改（重新部署会覆盖）"
   cat <<EOF
 server {
     listen 80 default_server;
@@ -3295,7 +3296,7 @@ xui_install_bin() {
     xui_initd >"$XUI_UNIT_FILE" && chmod 755 "$XUI_UNIT_FILE"
   else
     # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
-    { echo "# 由 server-harden.sh 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
+    { echo "# 由 v（server-harden） 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
   fi
   svc_daemon_reload
   svc_enable "$XUI_UNIT"
@@ -3308,7 +3309,7 @@ xui_install_bin() {
 xui_initd() {
   cat <<EOF
 #!/sbin/openrc-run
-# 由 server-harden.sh 安装（3x-ui）
+# 由 v（server-harden） 安装（3x-ui）
 name="x-ui"
 description="3x-ui panel (server-harden)"
 command="$XUI_BIN"
@@ -3967,7 +3968,7 @@ ld_tune_desc() {
 }
 ld_udp_buf() {
   if ((LD_HY)) && (($(mem_mb) >= 256)); then
-    printf '# 由 server-harden.sh 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
+    printf '# 由 v（server-harden） 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
     sysctl -p "$LD_SYSCTL" &>/dev/null
     sysctl_persist
   elif [[ -f $LD_SYSCTL ]]; then
@@ -3987,7 +3988,7 @@ ld_unit() {
   if ((IS_ALPINE)); then
     cat <<EOF
 #!/sbin/openrc-run
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 name="$LD_UNIT"
 description="Landing / direct proxy sing-box (server-harden)"
 command="$LD_BIN"
@@ -4017,7 +4018,7 @@ EOF
     return
   fi
   cat <<EOF
-# 由 server-harden.sh 生成
+# 由 v（server-harden） 生成
 [Unit]
 Description=Landing / direct proxy sing-box (server-harden)
 After=network-online.target
@@ -4977,7 +4978,7 @@ ri_write_extra_files() {
   mkdir -p "$s"
   [[ -n $KEYS ]] && printf '%s\n' "$KEYS" >"$s/authorized_keys"
   {
-    echo "# 由 reinstall-debian13.sh 生成，与 server-harden.sh 共用此文件"
+    echo "# 由 reinstall-debian13.sh 生成，与 v（server-harden）共用此文件"
     echo "Port $SSH_PORT"
     if [[ $PW_AUTH == no ]]; then
       echo "PermitRootLogin prohibit-password"
@@ -5108,6 +5109,8 @@ ensure_shortcut() {
   tmp=$(mktemp)
   if curl -fsSL --max-time 10 "$LAUNCHER_URL" -o "$tmp" && launcher_ok "$tmp" && sh -n "$tmp"; then
     install -m 755 "$tmp" "$SHORTCUT"; rm -f "$tmp"
+    # 改名前的缓存：新缓存还没有时改名接上（保证升级后断网仍能用），否则直接删
+    if [[ -s $SCRIPT_CACHE ]]; then rm -f "$SCRIPT_CACHE_OLD"; else mv -f "$SCRIPT_CACHE_OLD" "$SCRIPT_CACHE" 2>/dev/null; fi
   else
     rm -f "$tmp"; warn "快捷命令下载失败（$LAUNCHER_URL），下次进入菜单再试"; return 1
   fi
@@ -5120,7 +5123,7 @@ shortcut_menu() {
   if [[ -x $SHORTCUT ]] && launcher_ours; then
     ok "已安装：$SHORTCUT（$LAUNCHER_URL）"
     confirm "移除快捷命令？" N || return
-    rm -f "$SHORTCUT" "$SCRIPT_CACHE" "$STATE_DIR/nat-node.sh"
+    rm -f "$SHORTCUT" "$SCRIPT_CACHE" "$SCRIPT_CACHE_OLD" "$STATE_DIR/nat-node.sh"
     touch "$SHORTCUT_DISABLED"
     ok "已移除（之后不会再自动安装，可在此菜单重新安装）"
   else
@@ -5229,7 +5232,7 @@ swap_create() {  # MB
 # 小内存机器更依赖 swap 兜底，但仍尽量让进程留在内存里
 swap_set_swappiness() {
   local v=$1
-  printf '# 由 server-harden.sh 生成\nvm.swappiness = %s\nvm.vfs_cache_pressure = 50\n' "$v" >"$SWAP_SYSCTL"
+  printf '# 由 v（server-harden） 生成\nvm.swappiness = %s\nvm.vfs_cache_pressure = 50\n' "$v" >"$SWAP_SYSCTL"
   sysctl -p "$SWAP_SYSCTL" &>/dev/null && ok "vm.swappiness = $v"
   sysctl_persist
 }
@@ -5298,7 +5301,7 @@ menu() {
   while :; do
     clear 2>/dev/null || true
     cat <<EOF
-${C_W}服务器安全加固 v$SCRIPT_VERSION${C_0}  $OS_DESC$([[ -e $RI_GRUB ]] && printf '  %s' "${C_R}[已准备重装，下次重启将清空系统盘]${C_0}")
+${C_W}v · 服务器工具箱 $SCRIPT_VERSION${C_0}  $OS_DESC$([[ -e $RI_GRUB ]] && printf '  %s' "${C_R}[已准备重装，下次重启将清空系统盘]${C_0}")
 SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauthentication)  root 登录：$(sshd_get permitrootlogin)  root 公钥：$(key_count)
 
  ${C_B}SSH${C_0}
@@ -5388,7 +5391,7 @@ main() {
     --swap) swap_menu ;;
     -h|--help)
       cat <<'EOF'
-用法：bash server-harden.sh [选项]（Debian / Ubuntu / Alpine）
+用法：bash v-core.sh [选项]，或 v [选项]（Debian / Ubuntu / Alpine）
   （无参数）           交互菜单
   --status             仅输出安全状态
   --rollback           回滚 SSH 配置

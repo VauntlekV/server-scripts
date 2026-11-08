@@ -1,15 +1,15 @@
 #!/bin/sh
-# v — sh.vauntlek.cc 快捷启动器：运行最新版 server-harden.sh，网络不通时用本地缓存
-# v-launcher-version: 3
+# v — sh.vauntlek.cc 快捷启动器：运行最新版 v-core.sh，网络不通时用本地缓存
+# v-launcher-version: 4
 #
-# 由 server-harden.sh 自动安装到 /usr/local/bin/v（POSIX sh，Debian / Ubuntu / Alpine 通用，
+# 由 v-core.sh 自动安装到 /usr/local/bin/v（POSIX sh，Debian / Ubuntu / Alpine 通用，
 # Alpine 上缺 bash 时自动 apk add bash）：
-#   v [参数]          打开服务器加固菜单，或直达，如 v --status、v --landing
+#   v [参数]          打开菜单，或直达，如 v --status、v --landing
 #   v nat [--info]    落地机 / 直连节点，--info 只打印节点链接
 
 base=https://sh.vauntlek.cc
 cache=/root/.server-harden
-name=server-harden.sh
+name=v-core.sh
 
 fetch() {
   if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 10 -o "$2" "$1"
