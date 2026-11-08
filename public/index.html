@@ -3,265 +3,432 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>server-scripts · sh.vauntlek.cc</title>
-<meta name="description" content="服务器加固、一键重装、组网与节点部署脚本">
+<title>server-harden · 一行命令安顿新服务器</title>
+<meta name="description" content="一行命令完成服务器安全加固、Telegram 通知、节点部署与私有组网">
 <meta name="color-scheme" content="light dark">
 <style>
 :root {
-  --bg: #f6f5f1;
-  --surface: #ffffff;
-  --text: #1d1d1b;
-  --muted: #6b6a64;
-  --border: #e3e1da;
-  --accent: #2f6f4f;
-  --accent-soft: #e4efe8;
-  --code-bg: #1e211f;
-  --code-text: #e8eae6;
-  --code-dim: #8d968f;
-  --warn: #9a5b13;
-  --warn-soft: #fbf0e0;
+  --bg: #f5f6fb;
+  --surface: rgba(255, 255, 255, .72);
+  --surface-solid: #ffffff;
+  --text: #171a2b;
+  --muted: #646a82;
+  --border: rgba(23, 26, 43, .08);
+  --accent: #5b5bf0;
+  --accent-2: #12b5a6;
+  --accent-soft: rgba(91, 91, 240, .1);
+  --blob-1: #c9c8ff;
+  --blob-2: #b5f0e6;
+  --blob-3: #ffd9ec;
+  --code-bg: #14162a;
+  --code-text: #eef0ff;
+  --code-dim: #8b90b5;
+  --shadow: 0 1px 2px rgba(23, 26, 43, .04), 0 12px 32px -12px rgba(23, 26, 43, .14);
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --sans: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --sans: system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #141614;
-    --surface: #1c1f1d;
-    --text: #e6e7e3;
-    --muted: #9a9e98;
-    --border: #2c302d;
-    --accent: #7cc49b;
-    --accent-soft: #1f3128;
-    --code-bg: #0e100f;
-    --code-text: #e3e6e1;
-    --code-dim: #79817b;
-    --warn: #e0a35a;
-    --warn-soft: #2d2418;
+    --bg: #0d0f1a;
+    --surface: rgba(28, 31, 50, .66);
+    --surface-solid: #1a1d2e;
+    --text: #eceefa;
+    --muted: #9599b3;
+    --border: rgba(255, 255, 255, .08);
+    --accent: #8f8fff;
+    --accent-2: #3fd9c8;
+    --accent-soft: rgba(143, 143, 255, .14);
+    --blob-1: #2c2a78;
+    --blob-2: #0d4a45;
+    --blob-3: #4a1d3c;
+    --code-bg: #07080f;
+    --code-text: #e7e9fb;
+    --code-dim: #6f7497;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 16px 40px -16px rgba(0, 0, 0, .6);
   }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.7 var(--sans);
+  font: 15px/1.6 var(--sans);
+  overflow-x: hidden;
 }
-.wrap { max-width: 860px; margin: 0 auto; padding: 56px 16px 40px; }
-header h1 {
-  margin: 0;
-  font: 600 28px/1.2 var(--mono);
-  letter-spacing: -0.02em;
+body::before, body::after {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  border-radius: 50%;
+  filter: blur(90px);
+  opacity: .75;
+  pointer-events: none;
 }
-header h1 span { color: var(--accent); }
-header p { margin: 10px 0 0; color: var(--muted); }
-nav { margin-top: 18px; display: flex; gap: 8px; flex-wrap: wrap; }
-nav a {
-  font: 13px var(--mono);
-  color: var(--text);
-  text-decoration: none;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  padding: 4px 10px;
-  border-radius: 6px;
+body::before {
+  width: 46vw; height: 46vw;
+  top: -14vw; left: -10vw;
+  background: radial-gradient(circle at 30% 30%, var(--blob-1), transparent 70%);
 }
-nav a:hover { border-color: var(--accent); color: var(--accent); }
+body::after {
+  width: 52vw; height: 52vw;
+  bottom: -22vw; right: -14vw;
+  background: radial-gradient(circle at 60% 40%, var(--blob-2), transparent 65%),
+              radial-gradient(circle at 20% 80%, var(--blob-3), transparent 60%);
+}
 
-.note {
-  margin: 28px 0 0;
-  padding: 10px 14px;
-  border-left: 3px solid var(--warn);
-  background: var(--warn-soft);
-  border-radius: 0 6px 6px 0;
-  font-size: 14px;
-}
-.note code { font-family: var(--mono); font-size: 13px; }
-
-section {
-  margin-top: 40px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 24px;
-}
-section h2 {
-  margin: 0;
-  font: 600 19px/1.3 var(--mono);
+.page {
+  max-width: 1160px;
+  margin: 0 auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 28px 24px 22px;
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.tag {
-  font: 12px var(--sans);
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 1px 8px;
-  border-radius: 99px;
-}
-section > p { margin: 8px 0 0; color: var(--muted); }
-h3 {
-  margin: 24px 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
-  letter-spacing: 0.04em;
+  flex-direction: column;
+  gap: 20px;
 }
 
-.cmd {
-  position: relative;
-  background: var(--code-bg);
-  color: var(--code-text);
-  border-radius: 8px;
-  margin: 8px 0 0;
+/* top bar */
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -.01em; }
+.logo {
+  width: 30px; height: 30px; border-radius: 9px;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff;
+  box-shadow: 0 6px 16px -6px var(--accent);
 }
-.cmd pre {
-  margin: 0;
-  padding: 12px 84px 12px 14px;
-  overflow-x: auto;
-  font: 13px/1.6 var(--mono);
-  white-space: pre;
-}
-.cmd .c { color: var(--code-dim); }
-.cmd button {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  font: 12px var(--sans);
-  color: var(--code-text);
+.bar-links { display: flex; gap: 6px; }
+.ghost {
+  font: inherit; font-size: 13.5px;
+  color: var(--muted);
   background: transparent;
-  border: 1px solid #ffffff2a;
-  border-radius: 5px;
-  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 6px 12px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color .15s, background .15s, border-color .15s;
+}
+.ghost:hover { color: var(--text); background: var(--surface); border-color: var(--border); }
+
+/* main grid */
+main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  gap: 44px;
+  align-items: center;
+}
+main > * { min-width: 0; }
+
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 13px; color: var(--accent);
+  background: var(--accent-soft);
+  padding: 5px 12px; border-radius: 999px;
+}
+.eyebrow i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-2); box-shadow: 0 0 0 3px rgba(18, 181, 166, .2); }
+h1 {
+  margin: 18px 0 14px;
+  font-size: clamp(32px, 4.2vw, 50px);
+  line-height: 1.15;
+  letter-spacing: -.025em;
+  font-weight: 700;
+}
+h1 em {
+  font-style: normal;
+  background: linear-gradient(100deg, var(--accent), var(--accent-2));
+  -webkit-background-clip: text; background-clip: text;
+  color: transparent;
+}
+.lead { margin: 0; font-size: 16.5px; color: var(--muted); max-width: 30em; }
+
+/* command card */
+.run {
+  margin-top: 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+}
+.tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.tab {
+  font: inherit; font-size: 13.5px;
+  color: var(--muted);
+  background: transparent;
+  border: 0; border-radius: 9px;
+  padding: 6px 12px;
   cursor: pointer;
 }
-.cmd button:hover { border-color: #ffffff66; }
-.cmd button.ok { color: #7cc49b; border-color: #7cc49b80; }
-
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-td { padding: 7px 0; border-top: 1px solid var(--border); vertical-align: top; }
-tr:first-child td { border-top: 0; }
-td:first-child { width: 170px; padding-right: 12px; font: 13px/1.7 var(--mono); color: var(--accent); white-space: nowrap; }
-
-ul.feat { margin: 0; padding: 0; list-style: none; }
-ul.feat li { padding: 7px 0 7px 18px; position: relative; border-top: 1px solid var(--border); }
-ul.feat li:first-child { border-top: 0; }
-ul.feat li::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 16px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
+.tab[aria-selected="true"] { color: var(--text); background: var(--surface-solid); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
+.cmd {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  border-radius: 12px;
+  padding: 6px 6px 6px 16px;
 }
-ul.feat b { font-weight: 600; }
+.cmd code {
+  flex: 1; min-width: 0;
+  font: 13px/1.6 var(--mono);
+  white-space: nowrap; overflow-x: auto;
+  padding: 8px 0;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+}
+.cmd code::-webkit-scrollbar { display: none; }
+.cmd code::before { content: "$ "; color: var(--code-dim); }
+.copy {
+  flex: none;
+  display: inline-flex; align-items: center; gap: 6px;
+  font: inherit; font-size: 13px;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), #7a5cf0);
+  border: 0; border-radius: 9px;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: transform .15s, filter .15s;
+}
+.copy:hover { filter: brightness(1.1); }
+.copy:active { transform: scale(.97); }
+.copy.ok { background: linear-gradient(135deg, #10a37f, var(--accent-2)); }
+.hints { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 4px 2px; font-size: 13px; color: var(--muted); }
+.hints span { display: inline-flex; align-items: center; gap: 6px; }
+.hints svg { color: var(--accent-2); flex: none; }
+.hints kbd {
+  font: 12px var(--mono);
+  padding: 1px 6px; border-radius: 5px;
+  background: var(--accent-soft); color: var(--accent);
+}
+
+.os { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.os span {
+  font-size: 12.5px; color: var(--muted);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 4px 11px; border-radius: 999px;
+}
+
+/* features */
+.features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.feat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  transition: transform .2s, border-color .2s;
+}
+.feat:hover { transform: translateY(-2px); border-color: var(--accent-soft); }
+.ico {
+  width: 36px; height: 36px; border-radius: 10px;
+  display: grid; place-items: center;
+  margin-bottom: 12px;
+  color: var(--c);
+  background: color-mix(in srgb, var(--c) 14%, transparent);
+}
+.feat h3 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
+.feat p { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--muted); }
 
 footer {
-  margin-top: 40px;
-  color: var(--muted);
-  font-size: 13px;
-  text-align: center;
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  font-size: 12.5px; color: var(--muted);
 }
-footer a { color: inherit; }
+footer a { color: inherit; text-underline-offset: 3px; }
+footer a:hover { color: var(--text); }
 
-@media (max-width: 560px) {
-  .wrap { padding-top: 36px; }
-  section { padding: 18px 16px; }
-  td:first-child { width: auto; white-space: normal; }
-  tr, td { display: block; }
-  td { border-top: 0; padding: 0; }
-  tr { padding: 7px 0; border-top: 1px solid var(--border); }
-  tr:first-child { border-top: 0; }
+/* dialog */
+dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 0;
+  background: var(--surface-solid);
+  color: var(--text);
+  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .45);
 }
+dialog::backdrop { background: rgba(10, 12, 25, .45); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 4px; }
+.dlg-head h2 { margin: 0; font-size: 17px; }
+.dlg-body { padding: 4px 20px 20px; }
+.dlg-body > p { margin: 6px 0 14px; font-size: 13.5px; color: var(--muted); }
+.params { display: grid; grid-template-columns: auto 1fr; gap: 0 16px; margin: 0; font-size: 13.5px; }
+.params dt, .params dd { margin: 0; padding: 8px 0; border-top: 1px solid var(--border); }
+.params dt { font: 13px/1.55 var(--mono); color: var(--accent); white-space: nowrap; }
+.params dd { color: var(--muted); }
+.params dt:first-of-type, .params dt:first-of-type + dd { border-top: 0; }
+.dlg-body .tip {
+  margin: 14px 0 0; padding: 10px 12px;
+  font-size: 13px; color: var(--muted);
+  background: var(--accent-soft); border-radius: 10px;
+}
+.dlg-body code { font: 12.5px var(--mono); color: var(--text); }
+
+/* responsive */
+@media (max-width: 960px) {
+  main { grid-template-columns: 1fr; gap: 32px; align-items: start; }
+  .page { padding-top: 20px; }
+  .hero { padding-top: 12px; }
+}
+@media (max-width: 560px) {
+  .page { padding: 16px 16px 20px; }
+  .features { grid-template-columns: 1fr; gap: 10px; }
+  .feat { display: grid; grid-template-columns: auto 1fr; gap: 0 14px; padding: 14px; }
+  .ico { margin: 2px 0 0; grid-row: span 2; }
+  .lead { font-size: 15px; }
+  .copy span { display: none; }
+  .params { grid-template-columns: 1fr; }
+  .params dd { border-top: 0; padding-top: 0; }
+  .bar-links .hide-sm { display: none; }
+}
+@media (min-width: 961px) and (max-height: 760px) {
+  .page { padding-top: 18px; padding-bottom: 14px; gap: 12px; }
+  h1 { margin: 12px 0 10px; font-size: 40px; }
+  .run { margin-top: 20px; }
+  .feat { padding: 14px 16px; }
+  .ico { width: 32px; height: 32px; margin-bottom: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="page">
 
-<header>
-  <h1><span>$</span> sh.vauntlek.cc</h1>
-  <p>服务器加固、一键重装、组网与节点部署脚本。直接从网上运行，无需上传文件。</p>
-  <nav>
-    <a href="#harden">server-harden.sh</a>
-    <a href="#alpine">Alpine</a>
+<header class="bar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+    </span>
+    server-harden
+  </div>
+  <nav class="bar-links">
+    <button class="ghost" type="button" data-open="params">高级参数</button>
+    <a class="ghost hide-sm" href="/server-harden.sh">查看源码</a>
   </nav>
 </header>
 
-<div class="note">
-  不要用 <code>curl ... | bash</code>：脚本是交互式的，管道会占用 stdin。请用下面的 <code>bash &lt;(curl ...)</code> 形式。
-</div>
+<main>
+  <section class="hero">
+    <span class="eyebrow"><i></i>免安装 · 菜单式操作</span>
+    <h1>一行命令，<br>把新服务器<em>安顿好</em></h1>
+    <p class="lead">安全加固、手机通知、节点部署、私有组网，跟着菜单选就行。改错了也不怕，关键设置会自动回滚。</p>
 
-<section id="harden">
-  <h2>server-harden.sh <span class="tag">Debian 12 / 13 · Ubuntu 24.04 / 26.04 · Alpine 3.18+</span></h2>
-  <p>root 安全加固、Telegram 通知、IPv6 管理、EasyTier 组网、Nginx + 3x-ui、落地机 / 直连节点，以及一键重装 Debian 13。</p>
+    <div class="run">
+      <div class="tabs" role="tablist">
+        <button class="tab" type="button" role="tab" aria-selected="true" data-cmd="bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)">Debian / Ubuntu</button>
+        <button class="tab" type="button" role="tab" aria-selected="false" data-cmd="apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)">Alpine</button>
+      </div>
+      <div class="cmd">
+        <code id="cmd">bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)</code>
+        <button class="copy" type="button" id="copy" aria-label="复制命令">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+          <span>复制</span>
+        </button>
+      </div>
+      <div class="hints">
+        <span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>用 root 登录后粘贴运行</span>
+        <span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>之后输入 <kbd>v</kbd> 即可打开菜单</span>
+      </div>
+    </div>
 
-  <h3>运行</h3>
-  <div class="cmd"><pre>bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
-<span class="c"># 首次运行后输入 v 即可再次打开菜单；v nat 直达落地机 / 直连节点</span></pre><button type="button">复制</button></div>
+    <div class="os" aria-label="支持的系统">
+      <span>Debian 12 / 13</span><span>Ubuntu 24.04 / 26.04</span><span>Alpine 3.18+</span><span>128M 小内存也能跑</span>
+    </div>
+  </section>
 
-  <h3>直达参数</h3>
-  <table>
-    <tr><td>--status</td><td>仅输出安全状态</td></tr>
-    <tr><td>--rollback</td><td>回滚 SSH 配置</td></tr>
-    <tr><td>--reinstall</td><td>重装为 Debian 13</td></tr>
-    <tr><td>--reinstall-cancel</td><td>撤销已准备的重装</td></tr>
-    <tr><td>--ipv6</td><td>IPv4 优先 / IPv6 管理</td></tr>
-    <tr><td>--easytier</td><td>EasyTier 私有组网 / 中继</td></tr>
-    <tr><td>--xui</td><td>Nginx + 3x-ui（Reality 伪装站 + 订阅）</td></tr>
-    <tr><td>--landing</td><td>落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）</td></tr>
-    <tr><td>--landing-info</td><td>打印节点链接 / 中转机配置（等同 v nat --info）</td></tr>
-    <tr><td>--swap</td><td>Swap 虚拟内存（按内存与硬盘自动定大小）</td></tr>
-  </table>
-  <div class="cmd"><pre>bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status</pre><button type="button">复制</button></div>
-
-  <h3>功能</h3>
-  <ul class="feat">
-    <li><b>SSH</b>：改端口、公钥（粘贴 / GitHub 导入）、关闭密码登录、加固参数；高风险改动带定时自动回滚，断线也会回滚</li>
-    <li><b>系统防护</b>：Fail2ban、UFW（含 Docker 端口绕过 UFW 修复）、自动安全更新（定时安装与重启，时间可设）、sysctl 加固、BBR</li>
-    <li><b>Telegram 通知</b>（零常驻进程）：SSH 登录（公钥备注、新来源 IP 高亮、密码登录告警）、每 5 分钟异常告警（服务、磁盘、内存、证书、月流量）、开机通知、每日摘要，支持多时区显示</li>
-    <li><b>IPv4 优先 / IPv6</b>：gai.conf 设 IPv4 优先并保留 IPv6；查看公网地址与出口连通性，持久化禁用 / 启用</li>
-    <li><b>EasyTier</b>：GitHub Release 安装（sha256 校验），组网节点或纯中继，systemd 托管，始终开启 private_mode</li>
-    <li><b>Nginx + 3x-ui</b>：443 留给 Xray Reality，nginx 只听本地作回落并托管随机伪装站；certbot webroot 签证书；只填域名、节点名和流量，自动建好 VLESS + Reality 入站与客户端并输出订阅链接；面板只听 127.0.0.1，经 <code>ssh -L</code> 访问</li>
-    <li><b>Swap</b>：按内存与根分区可用空间自动计算大小，已有 swap 计入总量；只管理本脚本创建的 /swapfile，可调整或删除</li>
-    <li><b>落地机 / 直连节点</b>：一个 sing-box 进程，入站任选：SS-2022 给中转机（可只放行中转机 IP，打印 3x-ui 出站 JSON）或不限来源直连，VLESS-Reality / AnyTLS / Hysteria2 给客户端直连；每个协议支持 NAT「内网端口:公网端口」，打印分享链接与 mihomo 配置；屏蔽 BT / SMTP / 内网，无特权用户运行；按内存调优（GOMEMLIMIT / GOGC / 日志级别 / UDP 缓冲），128M 内存的 NAT 小鸡也能跑；可从旧 nat-node.sh 一键迁移</li>
-    <li><b>重装 Debian 13</b>：官方 netboot 安装器，签名校验，仅下次启动生效，可撤销</li>
-  </ul>
-</section>
-
-<section id="alpine">
-  <h2>Alpine <span class="tag">OpenRC · LXC / KVM · 128M 内存可用</span></h2>
-  <p>Alpine 默认没有 bash / curl，先装上再运行；首次运行会自动补齐 coreutils、iproute2 等 GNU 工具。原 nat-node.sh 已并入「落地机 / 直连节点」。</p>
-  <div class="cmd"><pre>apk add bash curl &amp;&amp; bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
-<span class="c"># 之后输入 v 打开菜单，v nat 直达节点，v nat --info 打印节点链接</span></pre><button type="button">复制</button></div>
-  <ul class="feat">
-    <li><b>服务与定时</b>：OpenRC supervise-daemon 托管，崩溃自动拉起；systemd 定时器换成 busybox crond，按目标时区换算触发时间</li>
-    <li><b>日志</b>：读 syslog（/var/log/messages），没开时自动开启；Fail2ban、SSH 统计、每日摘要都基于它</li>
-    <li><b>更新</b>：每天定时 apk upgrade，内核更新后标记需重启，可定时自动重启</li>
-    <li><b>登录通知</b>：Alpine 的 sshd 不带 PAM，改用 /etc/ssh/sshrc + ExposeAuthInfo，同样显示所用公钥</li>
-    <li><b>不支持</b>：IPv4 优先（musl 不读 gai.conf）、从 Alpine 发起重装 Debian 13</li>
-    <li><b>旧 nat-node</b>：nat-node.sh 已删除；在旧机器上运行上面的命令，检测到旧部署时可在落地机菜单一键迁移，密钥与证书不变</li>
-  </ul>
-</section>
+  <section class="features" aria-label="功能">
+    <article class="feat" style="--c:#5b5bf0">
+      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+      <h3>安全加固</h3>
+      <p>密钥登录、防火墙、拦截暴力破解，系统补丁每天自动装好。</p>
+    </article>
+    <article class="feat" style="--c:#0ea5e9">
+      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3L2 10.5l7 2.5 2.5 7L22 3z"/><path d="M9 13l5-5"/></svg></div>
+      <h3>Telegram 通知</h3>
+      <p>有人登录、服务异常、流量快用完，第一时间推到手机，每天一份摘要。</p>
+    </article>
+    <article class="feat" style="--c:#12b5a6">
+      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg></div>
+      <h3>节点部署</h3>
+      <p>3x-ui 面板或轻量直连节点，填几项信息，直接拿到订阅链接。</p>
+    </article>
+    <article class="feat" style="--c:#f59e0b">
+      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="19" r="2.5"/><path d="M7.5 6h9M6.3 8.2l4.4 8.6M17.7 8.2l-4.4 8.6"/></svg></div>
+      <h3>私有组网</h3>
+      <p>用 EasyTier 把多台服务器连成一张只属于你的内网。</p>
+    </article>
+    <article class="feat" style="--c:#ec4899">
+      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></div>
+      <h3>一键重装</h3>
+      <p>用官方安装器重装成干净的 Debian 13，下次重启才生效，可随时撤销。</p>
+    </article>
+    <article class="feat" style="--c:#8b5cf6">
+      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4 2.6-2.6z"/></svg></div>
+      <h3>贴心小工具</h3>
+      <p>自动算好大小的 Swap、IPv4 优先、BBR 加速，一个菜单搞定。</p>
+    </article>
+  </section>
+</main>
 
 <footer>
-  脚本以纯文本发布，运行前可直接查看源码：
-  <a href="/server-harden.sh">server-harden.sh</a>
+  <span>脚本以纯文本发布，运行前可先 <a href="/server-harden.sh">查看源码</a></span>
+  <span>sh.vauntlek.cc</span>
 </footer>
 
 </div>
+
+<dialog id="params" aria-labelledby="params-title">
+  <div class="dlg-head">
+    <h2 id="params-title">高级参数</h2>
+    <button class="ghost" type="button" data-close>关闭</button>
+  </div>
+  <div class="dlg-body">
+    <p>在命令末尾加上参数，可跳过菜单直达对应功能；也可以用快捷命令，比如 <code>v --status</code>。</p>
+    <dl class="params">
+      <dt>--status</dt><dd>查看安全状态</dd>
+      <dt>--rollback</dt><dd>回滚 SSH 配置</dd>
+      <dt>--reinstall</dt><dd>重装为 Debian 13（<code>--reinstall-cancel</code> 撤销）</dd>
+      <dt>--ipv6</dt><dd>IPv4 优先 / IPv6 管理</dd>
+      <dt>--easytier</dt><dd>EasyTier 私有组网 / 中继</dd>
+      <dt>--xui</dt><dd>Nginx + 3x-ui（Reality + 订阅）</dd>
+      <dt>--landing</dt><dd>落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2），快捷命令 <code>v nat</code></dd>
+      <dt>--landing-info</dt><dd>打印节点链接 / 中转机配置，等同 <code>v nat --info</code></dd>
+      <dt>--swap</dt><dd>Swap 虚拟内存</dd>
+    </dl>
+    <p class="tip">请用 <code>bash &lt;(curl …)</code> 运行，不要用 <code>curl … | bash</code>：脚本需要交互输入。旧的 nat-node.sh 已并入「落地机 / 直连节点」，在旧机器上运行即可一键迁移，客户端无需改动。</p>
+  </div>
+</dialog>
+
 <script>
-document.querySelectorAll('.cmd button').forEach(function (btn) {
-  btn.addEventListener('click', function () {
-    var pre = btn.parentNode.querySelector('pre');
-    var text = Array.prototype.filter.call(pre.childNodes, function (n) {
-      return !(n.nodeType === 1 && n.classList.contains('c'));
-    }).map(function (n) { return n.textContent; }).join('').trim();
+(function () {
+  var code = document.getElementById('cmd');
+  var copy = document.getElementById('copy');
+  var label = copy.querySelector('span');
+  var tabs = document.querySelectorAll('.tab');
+
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () {
+      tabs.forEach(function (o) { o.setAttribute('aria-selected', o === t ? 'true' : 'false'); });
+      code.textContent = t.dataset.cmd;
+    });
+  });
+
+  var timer;
+  copy.addEventListener('click', function () {
+    var text = code.textContent;
     var done = function () {
-      btn.textContent = '已复制';
-      btn.classList.add('ok');
-      setTimeout(function () { btn.textContent = '复制'; btn.classList.remove('ok'); }, 1500);
+      copy.classList.add('ok');
+      label.textContent = '已复制';
+      clearTimeout(timer);
+      timer = setTimeout(function () { copy.classList.remove('ok'); label.textContent = '复制'; }, 1600);
     };
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).then(done);
@@ -274,7 +441,12 @@ document.querySelectorAll('.cmd button').forEach(function (btn) {
       document.body.removeChild(ta);
     }
   });
-});
+
+  var dlg = document.getElementById('params');
+  document.querySelector('[data-open]').addEventListener('click', function () { dlg.showModal(); });
+  dlg.querySelector('[data-close]').addEventListener('click', function () { dlg.close(); });
+  dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+})();
 </script>
 </body>
 </html>
