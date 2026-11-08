@@ -58,8 +58,8 @@ v nat --info                                                                # �
   出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志，systemd DynamicUser 运行；
   内存 ≤1G 时用 GOMEMLIMIT 限制 Go 堆（0.25G 小鸡可用，四个入站全开空载约 58M）
 - NAT 节点（`nat-node.sh`，Alpine 3.2x LXC / OpenRC，128M 内存 + 1G 硬盘可用）：一个 sing-box 进程同时跑
-  VLESS-Reality、AnyTLS、Hysteria2（可任选），每个协议填「内网端口:公网端口」适配 NAT 端口映射，
-  Hy2 走 UDP 可与 VLESS 共用端口号；sing-box musl 静态版（sha256 校验），supervise-daemon 托管、
+  VLESS-Reality、AnyTLS、Hysteria2、SS-2022（可任选），每个协议填「内网端口:公网端口」适配 NAT 端口映射，
+  Hy2 走 UDP 可与 VLESS 共用端口号，SS-2022（2022-blake3-aes-128-gcm）同一端口走 TCP + UDP；sing-box musl 静态版（sha256 校验），supervise-daemon 托管、
   无特权用户运行、GOMEMLIMIT 限堆（实测堆约 13M），日志只记致命错误；AnyTLS / Hy2 用自签证书并给出指纹；
   部署后打印分享链接与 mihomo 配置并存到 /etc/nat-node/links.txt；支持重配、升级、重置密钥、卸载
 - Swap：按内存定推荐总量（<2G 为 2 倍、最多 2G，2-8G 与内存相同，>8G 为一半、4-8G），

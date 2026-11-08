@@ -231,7 +231,7 @@ footer a { color: inherit; }
 
 <section id="nat">
   <h2>nat-node.sh <span class="tag">Alpine 3.2x · OpenRC · 128M 内存</span></h2>
-  <p>低配 NAT 机一键节点：一个 sing-box 进程同时跑 VLESS-Reality、AnyTLS、Hysteria2（可任选）。POSIX sh，无需 bash / curl。</p>
+  <p>低配 NAT 机一键节点：一个 sing-box 进程同时跑 VLESS-Reality、AnyTLS、Hysteria2、SS-2022（可任选）。POSIX sh，无需 bash / curl。</p>
 
   <h3>运行</h3>
   <div class="cmd"><pre>wget -qO nat-node.sh https://sh.vauntlek.cc/nat-node.sh &amp;&amp; sh nat-node.sh
@@ -249,7 +249,7 @@ footer a { color: inherit; }
 
   <h3>功能</h3>
   <ul class="feat">
-    <li><b>NAT 端口映射</b>：每个协议单独填「内网端口:公网端口」；Hy2 走 UDP，可与 VLESS 共用端口号</li>
+    <li><b>NAT 端口映射</b>：每个协议单独填「内网端口:公网端口」；Hy2 走 UDP，可与 VLESS 共用端口号；SS-2022 同一端口 TCP + UDP</li>
     <li><b>省资源</b>：sing-box musl 静态版（sha256 校验），GOMEMLIMIT 限堆（实测约 13M），日志只记致命错误</li>
     <li><b>安全</b>：supervise-daemon 托管、崩溃自动拉起，无特权用户运行；AnyTLS / Hy2 自签证书并给出指纹</li>
     <li><b>输出</b>：部署后打印分享链接与 mihomo 配置，并存到 <code>/etc/nat-node/links.txt</code></li>

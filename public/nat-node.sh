@@ -1,5 +1,5 @@
 #!/bin/sh
-# nat-node.sh — 低配 NAT VPS 一键节点：VLESS-Reality / AnyTLS / Hysteria2（单个 sing-box 进程）
+# nat-node.sh — 低配 NAT VPS 一键节点：VLESS-Reality / AnyTLS / Hysteria2 / SS-2022（单个 sing-box 进程）
 # 适用：Alpine 3.2x（LXC / KVM，OpenRC），128M 内存、1G 硬盘即可
 #
 # 用法（Alpine 默认没有 bash / curl，用自带的 wget + sh）：
@@ -7,17 +7,17 @@
 #   之后输入 v 即可再次打开菜单（与 server-harden.sh 共用启动器）；v nat --info 只打印节点
 #
 # 设计要点：
-#   - 三个协议共用一个 sing-box 进程（官方静态二进制，sha256 校验），OpenRC supervise-daemon 托管，
+#   - 所有协议共用一个 sing-box 进程（官方静态二进制，sha256 校验），OpenRC supervise-daemon 托管，
 #     崩溃自动拉起；GOMEMLIMIT 限制 Go 堆，128M 机器上也不会被 OOM。
 #   - NAT 机端口稀缺且常有内外端口映射：每个协议单独填「内网端口:公网端口」；
-#     Hysteria2 走 UDP，可与 VLESS 共用同一个端口号。
+#     Hysteria2 走 UDP，可与 VLESS 共用同一个端口号；SS-2022 同一端口同时走 TCP + UDP。
 #   - VLESS 用 Reality（无需域名证书）；AnyTLS / Hysteria2 用 sing-box 自签证书，
 #     链接带 insecure=1，同时打印证书指纹供支持固定证书的客户端使用。
 #   - 以专用无特权用户运行；日志级别 fatal，扫描流量不会把 1G 硬盘写满。
 
 set -u
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 SCRIPT_URL=https://sh.vauntlek.cc/nat-node.sh
 SHORTCUT=/usr/local/bin/v
 OLD_SHORTCUT=/usr/local/bin/nat-node
@@ -37,6 +37,7 @@ INITD=/etc/init.d/$SVC
 LOG=/var/log/$SVC.log
 RUN_USER=natnode
 MEMLIMIT=64MiB
+SS_METHOD=2022-blake3-aes-128-gcm
 
 # ---------- 输出 ----------
 if [ -t 1 ]; then
@@ -98,6 +99,7 @@ load() {
   VL_ON=0 VL_PORT="" VL_PUB="" VL_UUID="" VL_SNI="" VL_PRIV="" VL_PBK="" VL_SID=""
   AT_ON=0 AT_PORT="" AT_PUB="" AT_PASS=""
   HY_ON=0 HY_PORT="" HY_PUB="" HY_PASS=""
+  SS_ON=0 SS_PORT="" SS_PUB="" SS_KEY=""
   ADDR="" CERT_CN="" NAME=""
   # shellcheck disable=SC1090
   [ -s "$CONF" ] && . "$CONF"
@@ -109,6 +111,7 @@ VL_ON=$VL_ON VL_PORT=$VL_PORT VL_PUB=$VL_PUB VL_UUID=$VL_UUID VL_SNI=$VL_SNI
 VL_PRIV=$VL_PRIV VL_PBK=$VL_PBK VL_SID=$VL_SID
 AT_ON=$AT_ON AT_PORT=$AT_PORT AT_PUB=$AT_PUB AT_PASS=$AT_PASS
 HY_ON=$HY_ON HY_PORT=$HY_PORT HY_PUB=$HY_PUB HY_PASS=$HY_PASS
+SS_ON=$SS_ON SS_PORT=$SS_PORT SS_PUB=$SS_PUB SS_KEY='$SS_KEY'
 ADDR='$ADDR' CERT_CN=$CERT_CN NAME='$NAME'
 EOF
   )
@@ -141,6 +144,13 @@ gen_config() {
      "users": [{"name": "user", "password": "'$HY_PASS'"}],
      "tls": {"enabled": true, "server_name": "'$CERT_CN'", "alpn": ["h3"],
              "certificate_path": "'$CERT'", "key_path": "'$KEY'"}}'
+    _sep=,
+  fi
+  if [ "$SS_ON" = 1 ]; then
+    # 不写 network：同一端口同时监听 TCP 与 UDP
+    _in="$_in$_sep"'
+    {"type": "shadowsocks", "tag": "ss-in", "listen": "'$_l'", "listen_port": '$SS_PORT',
+     "method": "'$SS_METHOD'", "password": "'$SS_KEY'"}'
   fi
   cat <<EOF
 {
@@ -168,7 +178,7 @@ gen_initd() {
 #!/sbin/openrc-run
 # 由 nat-node.sh 生成
 name="nat-node"
-description="sing-box VLESS-Reality / AnyTLS / Hysteria2 (nat-node.sh)"
+description="sing-box VLESS-Reality / AnyTLS / Hysteria2 / SS-2022 (nat-node.sh)"
 command="$BIN"
 command_args="run -c $JSON"
 command_user="$RUN_USER:$RUN_USER"
@@ -291,7 +301,7 @@ install_bin() {
 # ---------- 交互 ----------
 valid_port() { case $1 in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 
-# ask_port "名称" 协议(tcp|udp) 当前内 当前外 → P_IN P_PUB
+# ask_port "名称" 协议(tcp|udp|tcp+udp) 当前内 当前外 → P_IN P_PUB
 ask_port() {
   _def=$3; [ -n "$4" ] && [ "$4" != "$3" ] && _def="$3:$4"
   while :; do
@@ -299,10 +309,12 @@ ask_port() {
     P_IN=${REPLY%%:*} P_PUB=${REPLY#*:}
     valid_port "$P_IN" && valid_port "$P_PUB" || { err "端口无效"; continue; }
     if [ "$P_IN" != "$3" ] || ! running; then
-      _f=-ltn; [ "$2" = udp ] && _f=-lun
-      if netstat $_f 2>/dev/null | awk '{print $4}' | grep -q "[:.]$P_IN\$"; then
-        err "$2 端口 $P_IN 已被占用"; continue
-      fi
+      _busy=""
+      for _pr in $(echo "$2" | tr '+' ' '); do
+        _f=-ltn; [ "$_pr" = udp ] && _f=-lun
+        netstat $_f 2>/dev/null | awk '{print $4}' | grep -q "[:.]$P_IN\$" && _busy="$_busy $_pr"
+      done
+      [ -z "$_busy" ] || { err "${_busy# } 端口 $P_IN 已被占用"; continue; }
     fi
     return 0
   done
@@ -324,17 +336,20 @@ deploy() {
   [ -x "$BIN" ] || [ "${_fm:-0}" -ge 160 ] || { err "磁盘剩余 ${_fm}M，至少需要 160M"; return 1; }
   load
   cat <<'EOF'
-  三个协议共用一个 sing-box 进程。NAT 机请先在商家面板确认端口转发（内网端口 → 公网端口），
-  VLESS / AnyTLS 用 TCP，Hysteria2 用 UDP（可与 VLESS 共用同一个端口号）。
+  所有协议共用一个 sing-box 进程。NAT 机请先在商家面板确认端口转发（内网端口 → 公网端口），
+  VLESS / AnyTLS 用 TCP，Hysteria2 用 UDP（可与 VLESS 共用同一个端口号），
+  SS-2022 同一端口 TCP + UDP 都要转发（无伪装，适合中转机出站或不过墙的直连）。
   以下各项回车使用 [] 中的值。
 EOF
   _sel=""
   [ "$VL_ON" = 1 ] && _sel="${_sel}1"; [ "$AT_ON" = 1 ] && _sel="${_sel}2"; [ "$HY_ON" = 1 ] && _sel="${_sel}3"
-  ask "启用协议：1=VLESS-Reality 2=AnyTLS 3=Hysteria2，可多选" "${_sel:-123}"
+  [ "$SS_ON" = 1 ] && _sel="${_sel}4"
+  ask "启用协议：1=VLESS-Reality 2=AnyTLS 3=Hysteria2 4=SS-2022，可多选" "${_sel:-123}"
   case $REPLY in *1*) VL_ON=1 ;; *) VL_ON=0 ;; esac
   case $REPLY in *2*) AT_ON=1 ;; *) AT_ON=0 ;; esac
   case $REPLY in *3*) HY_ON=1 ;; *) HY_ON=0 ;; esac
-  [ $((VL_ON + AT_ON + HY_ON)) -gt 0 ] || { err "至少选一个协议"; return 1; }
+  case $REPLY in *4*) SS_ON=1 ;; *) SS_ON=0 ;; esac
+  [ $((VL_ON + AT_ON + HY_ON + SS_ON)) -gt 0 ] || { err "至少选一个协议"; return 1; }
 
   [ -x "$BIN" ] || install_bin || return 1
 
@@ -360,6 +375,14 @@ EOF
     HY_PORT=$P_IN HY_PUB=$P_PUB
     [ -n "$HY_PASS" ] || HY_PASS=$("$BIN" generate rand --hex 16)
   fi
+  if [ "$SS_ON" = 1 ]; then
+    ask_port "SS-2022 (TCP+UDP)" tcp+udp "${SS_PORT:-$(rand_port)}" "$SS_PUB"; SS_PORT=$P_IN SS_PUB=$P_PUB
+    if { [ "$VL_ON" = 1 ] && [ "$SS_PORT" = "$VL_PORT" ]; } || { [ "$AT_ON" = 1 ] && [ "$SS_PORT" = "$AT_PORT" ]; }; then
+      err "SS-2022 的 TCP 端口与 VLESS / AnyTLS 冲突"; return 1
+    fi
+    if [ "$HY_ON" = 1 ] && [ "$SS_PORT" = "$HY_PORT" ]; then err "SS-2022 的 UDP 端口与 Hysteria2 冲突"; return 1; fi
+    [ -n "$SS_KEY" ] || SS_KEY=$("$BIN" generate rand --base64 16)
+  fi
   if [ "$AT_ON" = 1 ] || [ "$HY_ON" = 1 ]; then
     [ -n "$CERT_CN" ] || CERT_CN=www.bing.com
   fi
@@ -375,6 +398,7 @@ EOF
   [ "$VL_ON" = 1 ] && info "VLESS-Reality  TCP $VL_PORT → 公网 $VL_PUB，目标 $VL_SNI"
   [ "$AT_ON" = 1 ] && info "AnyTLS         TCP $AT_PORT → 公网 $AT_PUB"
   [ "$HY_ON" = 1 ] && info "Hysteria2      UDP $HY_PORT → 公网 $HY_PUB"
+  [ "$SS_ON" = 1 ] && info "SS-2022        TCP+UDP $SS_PORT → 公网 $SS_PUB（$SS_METHOD）"
   info "节点地址 $ADDR"
   confirm "应用？" Y || return 0
 
@@ -405,6 +429,11 @@ show_info() {
     fi
     if [ "$HY_ON" = 1 ]; then
       echo "hysteria2://$HY_PASS@$_h:$HY_PUB/?sni=$CERT_CN&alpn=h3&insecure=1&pinSHA256=$_fp#$(urlenc "$NAME-hy2")"
+      echo
+    fi
+    if [ "$SS_ON" = 1 ]; then
+      # SIP002：2022 系列的 userinfo 用 URL 编码明文（不用 base64）
+      echo "ss://$SS_METHOD:$(urlenc "$SS_KEY")@$_h:$SS_PUB#$(urlenc "$NAME-ss")"
       echo
     fi
     title "mihomo / Clash Meta（proxies 段）"
@@ -449,6 +478,16 @@ EOF
     fingerprint: $_fp
 EOF
     fi
+    if [ "$SS_ON" = 1 ]; then cat <<EOF
+  - name: $NAME-ss
+    type: ss
+    server: $ADDR
+    port: $SS_PUB
+    cipher: $SS_METHOD
+    password: "$SS_KEY"
+    udp: true
+EOF
+    fi
     echo
     [ -n "$_fp" ] && echo "自签证书 SHA256：$_fp（客户端支持固定证书时填上，比单纯跳过验证安全）"
   } | tee "$LINKS"
@@ -463,6 +502,7 @@ status_line() {
     [ "$VL_ON" = 1 ] && _p="$_p VLESS:$VL_PUB"
     [ "$AT_ON" = 1 ] && _p="$_p AnyTLS:$AT_PUB"
     [ "$HY_ON" = 1 ] && _p="$_p Hy2:$HY_PUB/udp"
+    [ "$SS_ON" = 1 ] && _p="$_p SS:$SS_PUB"
     if running; then
       _pid=$(pidof sing-box 2>/dev/null | awk '{print $1}')
       _rss=$([ -n "$_pid" ] && awk '/^RssAnon/{printf "%dM", $2/1024}' "/proc/$_pid/status" 2>/dev/null)
@@ -495,6 +535,7 @@ reset_keys() {
   VL_SID=$("$BIN" generate rand --hex 8)
   AT_PASS=$("$BIN" generate rand --hex 16)
   HY_PASS=$("$BIN" generate rand --hex 16)
+  SS_KEY=$("$BIN" generate rand --base64 16)
   rm -f "$CERT" "$KEY"
   save
   apply && show_info
@@ -540,7 +581,7 @@ install_shortcut() {
 menu() {
   install_shortcut
   while :; do
-    title "NAT 节点 v$SCRIPT_VERSION（VLESS-Reality / AnyTLS / Hysteria2）"
+    title "NAT 节点 v$SCRIPT_VERSION（VLESS-Reality / AnyTLS / Hysteria2 / SS-2022）"
     status_line
     cat <<'EOF'
   1) 部署 / 重新配置（改端口、协议、地址）
