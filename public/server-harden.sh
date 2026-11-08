@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # server-harden.sh — 服务器 root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
-# 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续）
+# 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续），Alpine 3.18+（OpenRC）
+#   Alpine：首次运行自动 apk 安装 bash / coreutils / iproute2 等 GNU 工具；systemd 定时器改用 crond，
+#   日志改读 syslog（/var/log/messages），服务用 OpenRC supervise-daemon 托管；重装 Debian 13 不支持
 #
 # 用法（无需上传文件，直接从网上运行；不要用 curl | bash，交互输入会失效）：
-#   bash <(curl -fsSL <脚本地址>)                      交互菜单（首次运行后输入 v 即可再次打开，v 里也能选 NAT 节点）
+#   bash <(curl -fsSL <脚本地址>)                      交互菜单（首次运行后输入 v 即可再次打开；v nat 直达落地机 / 直连节点）
+#   Alpine 没有 bash / curl 时：apk add bash curl 后同上，或已装快捷命令时直接 v h
 #   bash <(curl -fsSL <脚本地址>) --status             仅输出安全状态
 #   bash <(curl -fsSL <脚本地址>) --rollback           回滚 SSH 配置
 #   bash <(curl -fsSL <脚本地址>) --reinstall          重装为 Debian 13
@@ -27,11 +30,15 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="1.12.0"
+# Alpine（musl + OpenRC + busybox）：服务、定时任务、日志、包管理走另一套实现
+IS_ALPINE=0
+[[ -f /etc/alpine-release ]] && IS_ALPINE=1
+
+readonly SCRIPT_VERSION="1.13.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/server-harden.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
-readonly LAUNCHER_VER=2
+readonly LAUNCHER_VER=3
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
 readonly SSHD_DROPIN=$SSHD_DIR/00-server-harden.conf
@@ -67,7 +74,7 @@ readonly ET_DIR=/etc/easytier
 readonly ET_TOML=$ET_DIR/config.toml
 readonly ET_CONF=$STATE_DIR/easytier.conf
 readonly ET_UNIT=easytier
-readonly ET_UNIT_FILE=/etc/systemd/system/easytier.service
+readonly ET_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/easytier || echo /etc/systemd/system/easytier.service)
 readonly ET_DEV=easytier
 readonly ET_RPC=127.0.0.1:15888
 readonly XUI_REPO=MHSanaei/3x-ui
@@ -75,9 +82,10 @@ readonly XUI_DIR=/usr/local/x-ui
 readonly XUI_BIN=$XUI_DIR/x-ui
 readonly XUI_DB=/etc/x-ui/x-ui.db
 readonly XUI_UNIT=x-ui
-readonly XUI_UNIT_FILE=/etc/systemd/system/x-ui.service
+readonly XUI_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/x-ui || echo /etc/systemd/system/x-ui.service)
 readonly XUI_CONF=$STATE_DIR/xui.conf
-readonly XUI_NGINX=/etc/nginx/conf.d/server-harden-xui.conf
+# Alpine 的 nginx.conf 只 include http.d/*.conf
+readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
 readonly XUI_ACME=/var/www/acme
 readonly LD_REPO=SagerNet/sing-box
 readonly LD_BIN=/usr/local/bin/sing-box-landing
@@ -86,13 +94,21 @@ readonly LD_DIR=/etc/landing
 readonly LD_JSON=$LD_DIR/config.json
 readonly LD_CONF=$STATE_DIR/landing.conf
 readonly LD_UNIT=landing
-readonly LD_UNIT_FILE=/etc/systemd/system/landing.service
+readonly LD_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/landing || echo /etc/systemd/system/landing.service)
+readonly LD_USER=landing   # Alpine：没有 DynamicUser，用固定的系统用户
 readonly LD_METHOD=2022-blake3-aes-128-gcm
 readonly RI_SUITE=trixie
 readonly RI_WORK=/boot/debian13-reinstall
 readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
 readonly RI_ENTRY=debian13-reinstall
 readonly RI_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
+readonly CRONTAB=/etc/crontabs/root          # Alpine busybox crond
+readonly AU_CONF=$STATE_DIR/autoupdate.conf  # Alpine 自动更新时间（cron 没有时区，按此换算）
+readonly AU_SCRIPT=/usr/local/sbin/server-harden-apk-upgrade
+readonly AU_LOG=/var/log/server-harden-apk.log
+readonly SSHRC=/etc/ssh/sshrc                # Alpine 的 sshd 不带 PAM，登录通知改用 sshrc
+readonly SSHRC_BEGIN="# BEGIN server-harden notify"
+readonly SSHRC_END="# END server-harden notify"
 
 TXN_BACKUP=""
 APT_UPDATED=0
@@ -129,24 +145,89 @@ check_os() {
   # shellcheck disable=SC1091
   . /etc/os-release
   OS_DESC="${PRETTY_NAME:-$ID}"
-  case "${ID:-}:${VERSION_ID:-}" in
-    debian:12|debian:13|ubuntu:24.04|ubuntu:26.04) ;;
-    *)
-      if [[ "${ID:-} ${ID_LIKE:-}" == *debian* || "${ID:-} ${ID_LIKE:-}" == *ubuntu* ]]; then
-        warn "当前系统 $OS_DESC 未经测试，功能大概率可用"
-        confirm "继续？" N || exit 1
-      else
-        err "仅支持 Debian / Ubuntu 系（当前：$OS_DESC）"; exit 1
-      fi ;;
-  esac
-  command -v sshd >/dev/null || [[ -x /usr/sbin/sshd ]] || {
-    err "未安装 openssh-server"; exit 1; }
-  mkdir -p "$BACKUP_DIR" /run/sshd
+  if ((IS_ALPINE)); then
+    has_openrc || { err "Alpine 需要 OpenRC（apk add openrc）"; exit 1; }
+    alpine_base || exit 1
+  else
+    case "${ID:-}:${VERSION_ID:-}" in
+      debian:12|debian:13|ubuntu:24.04|ubuntu:26.04) ;;
+      *)
+        if [[ "${ID:-} ${ID_LIKE:-}" == *debian* || "${ID:-} ${ID_LIKE:-}" == *ubuntu* ]]; then
+          warn "当前系统 $OS_DESC 未经测试，功能大概率可用"
+          confirm "继续？" N || exit 1
+        else
+          err "仅支持 Debian / Ubuntu 系与 Alpine（当前：$OS_DESC）"; exit 1
+        fi ;;
+    esac
+  fi
+  if ! command -v sshd >/dev/null && [[ ! -x /usr/sbin/sshd ]]; then
+    if ((IS_ALPINE)); then
+      err "未安装 OpenSSH 服务端（本脚本只管理 OpenSSH）。若当前用 dropbear，请在控制台执行："
+      echo "      apk add openssh && rc-update add sshd default && rc-service sshd start"
+      echo "      确认 OpenSSH 能登录后再：rc-update del dropbear; rc-service dropbear stop"
+    else
+      err "未安装 openssh-server"
+    fi
+    exit 1
+  fi
+  mkdir -p "$BACKUP_DIR" /run/sshd /usr/local/sbin /usr/local/bin
   chmod 700 "$STATE_DIR"
 }
 
-apt_install() {
+# Alpine 自带 busybox 工具功能不全（date -d、df -x、ps --sort、ss 等），首次运行补齐 GNU 版本
+readonly ALPINE_BASE=(bash coreutils findutils grep sed iproute2 procps util-linux curl ca-certificates
+  tzdata openssl)
+alpine_base() {
+  local p need=()
+  for p in "${ALPINE_BASE[@]}"; do apk info -e "$p" &>/dev/null || need+=("$p"); done
+  ((${#need[@]})) || return 0
+  info "Alpine：安装基础工具 ${need[*]} ..."
+  apk add --no-cache -q "${need[@]}" >/dev/null ||
+    { err "apk 安装失败（检查 /etc/apk/repositories 与网络）"; return 1; }
+  hash -r
+}
+
+# Alpine 的 community 仓库（ufw、certbot 等在里面）在很多 VPS 镜像里默认注释掉
+apk_enable_community() {
+  local f=/etc/apk/repositories main
+  grep -Eq '^[[:space:]]*[^#].*/community[[:space:]]*$' "$f" 2>/dev/null && return 0
+  if grep -Eq '^[[:space:]]*#.*/v[0-9.]+/community[[:space:]]*$|^[[:space:]]*#.*/edge/community[[:space:]]*$' "$f"; then
+    main=$(grep -E '^[[:space:]]*[^#].*/main[[:space:]]*$' "$f" | head -n1 | grep -o '/v[0-9.]*/\|/edge/')
+    # 只取消注释与 main 同版本的那一行
+    sed -i -E "s|^[[:space:]]*#[[:space:]]*(.*${main:-/v}.*community[[:space:]]*)$|\1|" "$f"
+  fi
+  if ! grep -Eq '^[[:space:]]*[^#].*/community[[:space:]]*$' "$f"; then
+    main=$(grep -E '^[[:space:]]*[^#].*/main[[:space:]]*$' "$f" | head -n1)
+    [[ -n $main ]] || return 1
+    echo "${main%/main}/community" >>"$f"
+  fi
+  info "已启用 Alpine community 仓库"
+  APT_UPDATED=0
+}
+
+# pkg_install 包名...：按 Debian 包名写，Alpine 上自动换名 / 跳过不需要的
+pkg_install() {
   local pkgs=() p
+  if ((IS_ALPINE)); then
+    for p in "$@"; do
+      case $p in
+        python3-systemd|unattended-upgrades) continue ;;
+        sqlite3) p=sqlite ;;
+        systemd-timesyncd) p=chrony ;;
+      esac
+      apk info -e "$p" &>/dev/null || pkgs+=("$p")
+    done
+    ((${#pkgs[@]})) || return 0
+    if ((!APT_UPDATED)); then
+      apk_enable_community
+      apk update -q &>/dev/null || { err "apk update 失败"; return 1; }
+      APT_UPDATED=1
+    fi
+    info "安装：${pkgs[*]}"
+    apk add -q "${pkgs[@]}" >/dev/null || { err "安装 ${pkgs[*]} 失败"; return 1; }
+    hash -r
+    return 0
+  fi
   for p in "$@"; do dpkg -s "$p" &>/dev/null || pkgs+=("$p"); done
   ((${#pkgs[@]})) || return 0
   if ((!APT_UPDATED)); then
@@ -160,6 +241,158 @@ apt_install() {
 }
 
 has_systemd() { [[ -d /run/systemd/system ]]; }
+has_openrc() { command -v openrc-run >/dev/null 2>&1 || [[ -x /sbin/openrc-run ]]; }
+# 能托管常驻服务（systemd 或 Alpine OpenRC）
+has_init() { has_systemd || { ((IS_ALPINE)) && has_openrc; }; }
+
+# 容器虚拟化（LXC / OpenVZ / Docker）
+in_container() {
+  if command -v systemd-detect-virt >/dev/null; then systemd-detect-virt -cq 2>/dev/null; return; fi
+  [[ -f /.dockerenv || -f /run/.containerenv ]] && return 0
+  [[ -d /proc/vz && ! -d /proc/bc ]] && return 0
+  tr '\0' '\n' </proc/1/environ 2>/dev/null | grep -q '^container='
+}
+
+# ---------- 服务（systemd / OpenRC 通用） ----------
+# 服务名同 systemd 单元名（不带 .service）；OpenRC 的 ssh 服务叫 sshd
+ssh_svc() { if ((IS_ALPINE)); then echo sshd; else echo ssh; fi; }
+svc_active() {
+  if has_systemd; then systemctl is-active --quiet "$1" 2>/dev/null
+  elif has_openrc; then rc-service --exists "$1" 2>/dev/null && rc-service "$1" status &>/dev/null
+  else return 1; fi
+}
+# 状态文字：active / inactive / failed（OpenRC 的 crashed 记为 failed）
+svc_state() {
+  if has_systemd; then systemctl is-active "$1" 2>/dev/null; return 0; fi
+  rc-service --exists "$1" 2>/dev/null || { echo inactive; return 0; }
+  rc-service "$1" status &>/dev/null
+  case $? in 0) echo active ;; 32) echo failed ;; *) echo inactive ;; esac
+}
+svc_enabled() {
+  if has_systemd; then systemctl is-enabled --quiet "$1" 2>/dev/null
+  else rc-update show 2>/dev/null | awk -F'|' -v s="$1" '{gsub(/[ \t]/, "", $1)} $1 == s {f = 1} END {exit !f}'; fi
+}
+svc_daemon_reload() { has_systemd && systemctl daemon-reload; return 0; }
+svc_enable() {
+  if has_systemd; then systemctl enable "$1" &>/dev/null; else rc-update add "$1" "${2:-default}" &>/dev/null; fi
+}
+svc_restart() {
+  if has_systemd; then systemctl restart "$1"
+  else rc-service "$1" restart &>/dev/null || rc-service "$1" start &>/dev/null; fi
+}
+svc_start() { if has_systemd; then systemctl start "$1"; else rc-service "$1" start &>/dev/null; fi; }
+svc_stop() { if has_systemd; then systemctl stop "$1"; else rc-service "$1" stop &>/dev/null; fi; }
+svc_reload() {
+  if has_systemd; then systemctl reload "$1" &>/dev/null || systemctl restart "$1" &>/dev/null
+  else rc-service "$1" reload &>/dev/null || rc-service "$1" restart &>/dev/null; fi
+}
+svc_disable_now() {
+  if has_systemd; then systemctl disable --now "$@" &>/dev/null; return 0; fi
+  local u
+  for u in "$@"; do
+    rc-service --exists "$u" 2>/dev/null || continue
+    rc-service "$u" stop &>/dev/null
+    rc-update del "$u" &>/dev/null
+  done
+  return 0
+}
+# 启用并（重新）启动
+svc_enable_restart() { svc_daemon_reload; svc_enable "$1"; svc_restart "$1"; }
+# svc_logs 服务 行数：OpenRC 服务读本脚本写的 output_log，其它读 syslog 里的同名标识
+svc_logs() {
+  if has_systemd; then journalctl -u "$1" -n "$2" --no-pager -q 2>/dev/null; return; fi
+  local f
+  case $1 in
+    fail2ban) f=/var/log/fail2ban.log ;;
+    nginx) f=/var/log/nginx/error.log ;;
+    *) f=/var/log/$1.log ;;
+  esac
+  if [[ -s $f ]]; then tail -n "$2" "$f"
+  else cat $(syslog_files) 2>/dev/null | grep -E "[ /]$1(\[[0-9]+\])?: " | tail -n "$2"; fi
+}
+svc_pid() {
+  if has_systemd; then systemctl show -p MainPID --value "$1" 2>/dev/null
+  else pidof -s "${2:-$1}" 2>/dev/null; fi
+}
+
+# ---------- cron（Alpine：代替 systemd 定时器） ----------
+# 每条任务一行，行尾带 "# server-harden:<标签>" 标记，按标签替换 / 删除
+cron_set() {  # 标签 "分 时 日 月 周 命令"（空则删除）
+  local tag=$1 line=${2:-}
+  touch "$CRONTAB"
+  sed -i "\|# server-harden:$tag\$|d" "$CRONTAB"
+  [[ -n $line ]] && echo "$line  # server-harden:$tag" >>"$CRONTAB"
+  if [[ -n $line ]]; then
+    rc-service --exists crond 2>/dev/null || pkg_install busybox-openrc
+    svc_enable crond
+    svc_active crond || svc_start crond
+  fi
+  # busybox crond 每分钟检查 /etc/crontabs 的修改时间自动重载（它不处理 HUP，发信号会直接退出）
+  return 0
+}
+cron_has() { grep -q "# server-harden:$1\$" "$CRONTAB" 2>/dev/null; }
+
+# cron_daily_at HH:MM 时区 命令：busybox crond 不认 CRON_TZ，按系统时区每小时在对应分钟触发，
+# 由 $CRON_AT 判断目标时区的小时再放行（夏令时切换也准确）；crontab 里不写 %
+readonly CRON_AT=/usr/local/sbin/server-harden-at
+cron_daily_at() {
+  local at=$1 tz=$2 cmd=$3 h m off_sys off_tz msys
+  h=${at%%:*} m=$((10#${at#*:}))
+  # 目标时区与系统时区的分钟偏移差（印度等半小时时区）
+  off_sys=$(date +%z) off_tz=$(TZ=$tz date +%z)
+  off_sys=$(( ${off_sys:0:1}1 * (10#${off_sys:1:2} * 60 + 10#${off_sys:3:2}) ))
+  off_tz=$(( ${off_tz:0:1}1 * (10#${off_tz:1:2} * 60 + 10#${off_tz:3:2}) ))
+  msys=$(( ((m - off_tz + off_sys) % 60 + 60) % 60 ))
+  cat >"$CRON_AT" <<'EOF2'
+#!/bin/sh
+# 由 server-harden.sh 生成：server-harden-at HH 时区 命令...，只在目标时区的 HH 点执行
+h=$1 tz=$2
+shift 2
+[ "$(TZ=$tz date +%H)" = "$h" ] && exec "$@"
+exit 0
+EOF2
+  chmod 755 "$CRON_AT"
+  echo "$msys * * * * $CRON_AT $h $tz $cmd"
+}
+
+# ---------- 日志（journald / syslog 通用） ----------
+syslog_files() {
+  local f
+  for f in /var/log/auth.log.1 /var/log/auth.log /var/log/messages.0 /var/log/messages; do
+    [[ -s $f ]] && echo "$f"
+  done
+}
+# 本机有可读的 sshd 日志
+ssh_log_ok() { has_systemd || [[ -n $(syslog_files) ]]; }
+
+# ssh_log 秒数：近 N 秒的 sshd 日志，每行 "YYYY-MM-DDTHH:MM:SS 消息"（本地时间）
+ssh_log() {
+  local since
+  since=$(($(date +%s) - $1))
+  if has_systemd; then
+    # OpenSSH 9.8+ 认证日志来自 sshd-session，按标识符取比按单元名可靠
+    journalctl -t sshd -t sshd-session --since "@$since" -o short-iso --no-pager -q 2>/dev/null |
+      awk '{ts = substr($1, 1, 19); $1 = $2 = $3 = ""; sub(/^ +/, ""); print ts, $0}'
+    return
+  fi
+  local files
+  files=$(syslog_files)
+  [[ -n $files ]] || return 0
+  # syslog 时间戳没有年份：月份大于当前月的算去年
+  # shellcheck disable=SC2086
+  cat $files 2>/dev/null | awk -v since="$(date -d "@$since" +%FT%T)" -v y="$(date +%Y)" -v cm="$(date +%-m)" '
+    BEGIN {split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", M, " "); for (i = 1; i <= 12; i++) mon[M[i]] = i}
+    !($1 in mon) {next}
+    {
+      for (i = 4; i <= 6 && i <= NF; i++) if ($i ~ /^sshd(-session)?(\[[0-9]+\])?:$/) break
+      if (i > 6 || i > NF) next
+      mo = mon[$1]; yy = (mo > cm) ? y - 1 : y
+      ts = sprintf("%04d-%02d-%02dT%s", yy, mo, $2, $3)
+      if (ts < since) next
+      msg = ""; for (j = i + 1; j <= NF; j++) msg = msg (j > i + 1 ? " " : "") $j
+      print ts, msg
+    }'
+}
 
 # 出口 IPv4（默认路由的源地址；NAT 机器上是内网地址）
 local_ip4() { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}'; }
@@ -170,9 +403,6 @@ sshd_bin() { command -v sshd 2>/dev/null || echo /usr/sbin/sshd; }
 # 有效配置（小写键）
 sshd_get() { "$(sshd_bin)" -T 2>/dev/null | awk -v k="${1,,}" '$1==k{$1="";sub(/^ /,"");print;exit}'; }
 ssh_ports() { "$(sshd_bin)" -T 2>/dev/null | awk '$1=="port"{print $2}' | sort -un; }
-
-# OpenSSH 9.8+ 认证日志来自 sshd-session，按标识符取比按单元名可靠
-ssh_journal() { journalctl -t sshd -t sshd-session --no-pager -q "$@" 2>/dev/null; }
 
 ensure_include() {
   mkdir -p "$SSHD_DIR"
@@ -228,9 +458,17 @@ restore_files() {
 restart_ssh() {
   if has_systemd; then
     systemctl restart ssh && sleep 1 && systemctl is-active --quiet ssh
+  elif has_openrc; then
+    rc-service sshd restart &>/dev/null && sleep 1 && rc-service sshd status &>/dev/null
   else
     service ssh restart
   fi
+}
+# 回滚任务里用的重启命令（在 sh 里执行）
+restart_ssh_cmd() {
+  if has_systemd; then echo "systemctl restart ssh"
+  elif has_openrc; then echo "rc-service sshd restart"
+  else echo "service ssh restart"; fi
 }
 
 txn_begin() { [[ -n $TXN_BACKUP ]] || TXN_BACKUP=$(snapshot); }
@@ -275,6 +513,15 @@ txn_apply() {
   confirm_or_rollback "$backup"
 }
 
+# 无 systemd 时的回滚任务：脱离会话的后台 sleep，断线也照常执行；确认后 kill 掉
+readonly ROLLBACK_PID=$STATE_DIR/rollback.pid
+rollback_bg_stop() {
+  local pid
+  pid=$(cat "$ROLLBACK_PID" 2>/dev/null)
+  [[ -n $pid ]] && kill "$pid" 2>/dev/null
+  rm -f "$ROLLBACK_PID"
+}
+
 confirm_or_rollback() {
   local backup=$1 timer=0 ans port
   port=$(ssh_ports | head -n1)
@@ -286,6 +533,11 @@ confirm_or_rollback() {
         /bin/bash -c "rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && systemctl restart ssh"; then
       timer=1
     fi
+  elif command -v setsid >/dev/null; then
+    rollback_bg_stop
+    setsid sh -c "sleep $ROLLBACK_SECS; rm -f '$ROLLBACK_PID'; rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && $(restart_ssh_cmd)" \
+      </dev/null &>/dev/null &
+    echo $! >"$ROLLBACK_PID" && timer=2
   fi
   echo
   warn "${C_W}不要关闭当前会话！${C_0}请另开一个终端测试登录："
@@ -293,16 +545,18 @@ confirm_or_rollback() {
   if ((timer)); then
     warn "已设置 ${ROLLBACK_SECS}s 后自动回滚（当前会话断开也会照常回滚）"
   else
-    warn "无法创建 systemd 定时器，超时未确认将由本脚本立即回滚"
+    warn "无法创建后台回滚任务，超时未确认将由本脚本立即回滚"
   fi
   read -rt $((ROLLBACK_SECS - 5)) -p "新终端登录成功后输入 yes 保留配置: " ans || ans=""
   if [[ $ans == yes ]]; then
-    ((timer)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
+    ((timer == 1)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
+    ((timer == 2)) && rollback_bg_stop
     ok "已确认，配置保留。备份：$backup"
     return 0
   fi
   echo
-  ((timer)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
+  ((timer == 1)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
+  ((timer == 2)) && rollback_bg_stop
   restore_files "$backup" && restart_ssh
   warn "未确认，已回滚到修改前的 SSH 配置"
   return 1
@@ -369,7 +623,7 @@ fw_remove_port() {
 f2b_sync_port() {
   [[ -f $F2B_JAIL ]] || return 0
   sed -i -E "s|^port[[:space:]]*=.*|port     = $(ssh_ports | paste -sd,)|" "$F2B_JAIL"
-  systemctl reload fail2ban &>/dev/null || systemctl restart fail2ban &>/dev/null
+  svc_reload fail2ban
   ok "Fail2ban 已同步 SSH 端口"
 }
 
@@ -470,7 +724,7 @@ add_pubkeys() {
       [[ $u =~ ^[A-Za-z0-9-]{1,39}$ ]] || { err "用户名不合法"; return 1; }
       if command -v curl >/dev/null; then keys=$(curl -fsSL --max-time 15 "https://github.com/$u.keys")
       elif command -v wget >/dev/null; then keys=$(wget -qO- --timeout=15 "https://github.com/$u.keys")
-      else apt_install curl && keys=$(curl -fsSL --max-time 15 "https://github.com/$u.keys"); fi
+      else pkg_install curl && keys=$(curl -fsSL --max-time 15 "https://github.com/$u.keys"); fi
       [[ -n ${keys:-} ]] || { err "获取失败或该用户没有公钥"; return 1; }
       n=$(append_keys <<<"$keys") ;;
     *) return 1 ;;
@@ -559,7 +813,7 @@ stage_ssh_hardening() {
   set_opt PermitEmptyPasswords no
   set_opt PermitUserEnvironment no
   set_opt LogLevel VERBOSE
-  set_opt DebianBanner no
+  ((IS_ALPINE)) || set_opt DebianBanner no   # Debian 补丁专有选项，其它 OpenSSH 不认
   set_opt UseDNS no
   # 去掉 SHA1 MAC、64 位 UMAC 与 2048 位 DH；"-" 前缀为在默认列表上剔除，兼容各版本 OpenSSH
   set_opt MACs -umac-64-etm@openssh.com,umac-64@openssh.com,hmac-sha1-etm@openssh.com,hmac-sha1
@@ -583,7 +837,7 @@ ssh_hardening() {
   cat <<'EOF'
   将设置：MaxAuthTries 4、LoginGraceTime 30s、MaxStartups 10:30:60、
           空闲 10 分钟断开（ClientAlive 300×2）、禁用 X11 转发、禁止空密码、
-          LogLevel VERBOSE（记录登录所用公钥指纹）、隐藏 Debian 版本号、UseDNS no、
+          LogLevel VERBOSE（记录登录所用公钥指纹）、隐藏 Debian 版本号（Debian 系）、UseDNS no、
           剔除 SHA1 MAC / 小 DH 组、删除 <3072 位 DH 模数
   提示：本地 ssh-agent 里超过 4 把钥匙可能报 Too many authentication failures，
         可在客户端用 IdentitiesOnly=yes + IdentityFile 指定
@@ -625,10 +879,33 @@ change_root_password() {
 }
 
 # ---------- 8. Fail2ban ----------
+# 没有 journald 时 sshd 日志靠 syslog（Alpine 默认 busybox syslogd 写 /var/log/messages）
+ensure_syslog() {
+  if pidof syslogd rsyslogd syslog-ng &>/dev/null; then
+    [[ -n $(syslog_files) ]] && return 0
+    sleep 1; [[ -n $(syslog_files) ]] && return 0
+    err "syslog 在运行但没有 /var/log/messages 或 auth.log，无法读取 sshd 日志"; return 1
+  fi
+  if ((IS_ALPINE)) && rc-service --exists syslog 2>/dev/null; then
+    info "启用 syslog（sshd 日志写入 /var/log/messages）"
+    svc_enable syslog boot
+    svc_start syslog
+    sleep 1
+    pidof syslogd &>/dev/null && return 0
+  fi
+  err "没有运行中的 syslog，sshd 日志无处可读（Alpine：rc-update add syslog boot && rc-service syslog start）"
+  return 1
+}
+
 setup_fail2ban() {
   title "Fail2ban 防爆破"
-  apt_install fail2ban python3-systemd nftables || return 1
-  local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry
+  pkg_install fail2ban python3-systemd nftables || return 1
+  local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry backend logf=""
+  if ! has_systemd; then
+    ensure_syslog || return 1
+    logf=$(syslog_files | grep -E 'auth\.log$|messages$' | tail -n1)
+    logf=${logf:-/var/log/messages}
+  fi
   ports=$(ssh_ports | paste -sd,)
   cip=${SSH_CLIENT:-}; cip=${cip%% *}
   if [[ -n $cip ]] && confirm "把当前登录 IP 加入白名单（永不封禁）？家宽动态 IP 不建议" N; then
@@ -651,20 +928,25 @@ bantime.maxtime = 1w
 
 [sshd]
 enabled  = true
-backend  = systemd
-# Debian/Ubuntu 的单元名是 ssh.service，上游默认匹配 sshd.service 会漏抓
-journalmatch = _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service
+$(if [[ -z $logf ]]; then
+  echo "backend  = systemd"
+  echo "# Debian/Ubuntu 的单元名是 ssh.service，上游默认匹配 sshd.service 会漏抓"
+  echo "journalmatch = _SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service"
+else
+  echo "backend  = auto"
+  echo "logpath  = $logf"
+fi)
 port     = $ports
 maxretry = $maxretry
 findtime = 10m
 bantime  = $bantime
 EOF
-  systemctl enable fail2ban &>/dev/null
-  if systemctl restart fail2ban && sleep 2 && fail2ban-client status sshd &>/dev/null; then
-    ok "Fail2ban 已运行，监控端口 $ports"
+  svc_enable fail2ban
+  if svc_restart fail2ban && sleep 2 && fail2ban-client status sshd &>/dev/null; then
+    ok "Fail2ban 已运行，监控端口 $ports${logf:+（读取 $logf）}"
     fail2ban-client status sshd | sed 's/^/    /'
   else
-    err "Fail2ban 启动失败，查看：journalctl -u fail2ban -n 30"
+    err "Fail2ban 启动失败，查看：$(has_systemd && echo "journalctl -u fail2ban -n 30" || echo "tail -n 30 /var/log/fail2ban.log")"
   fi
 }
 
@@ -676,7 +958,7 @@ client_ip() { local c=${SSH_CLIENT:-}; echo "${c%% *}"; }
 # ---------- 9. Fail2ban 管理 ----------
 f2b_manage() {
   title "Fail2ban 管理"
-  if ! { has_systemd && systemctl is-active --quiet fail2ban; }; then
+  if ! svc_active fail2ban; then
     warn "Fail2ban 未运行，请先用菜单安装"; return 1
   fi
   fail2ban-client status sshd 2>/dev/null | sed 's/^/    /'
@@ -700,7 +982,7 @@ f2b_manage() {
       if [[ -s /var/log/fail2ban.log ]]; then
         grep -hE '\] (Ban|Unban) ' /var/log/fail2ban.log* 2>/dev/null | sort | tail -n 20
       else
-        journalctl -u fail2ban --no-pager -q 2>/dev/null | grep -E '\] (Ban|Unban) ' | tail -n 20
+        svc_logs fail2ban 2000 | grep -E '\] (Ban|Unban) ' | tail -n 20
       fi | sed 's/^/    /' ;;
     4) ssh_fail_sources | head -n 10 | sed 's/^/    /' ;;
   esac
@@ -708,7 +990,7 @@ f2b_manage() {
 
 # 近 24 小时 SSH 失败来源，输出 "次数 IP"（每次尝试通常只计一行，近似值）
 ssh_fail_sources() {
-  ssh_journal --since "24 hours ago" |
+  ssh_log 86400 |
     awk '/Invalid user / || /Connection closed by authenticating user / ||
          (/Failed password for / && !/for invalid user/) {
            for(i=2;i<=NF;i++) if($i=="port"){print $(i-1);break}}' |
@@ -726,7 +1008,7 @@ valid_port_spec() {
 setup_ufw() {
   title "UFW 防火墙"
   if firewalld_active; then err "检测到 firewalld 正在运行，请勿同时使用 UFW"; return 1; fi
-  apt_install ufw || return 1
+  pkg_install ufw || return 1
   local p extra ok_ports=()
   info "默认策略：拒绝所有入站，允许所有出站；自动放行 SSH 端口：$(ssh_ports | paste -sd' ')"
   read -rp "额外放行端口（空格分隔，如 80 443 443/udp 10000:10100/tcp，回车跳过）: " extra
@@ -737,6 +1019,8 @@ setup_ufw() {
   for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null; done
   for p in "${ok_ports[@]}"; do ufw allow "$p" >/dev/null && ok "放行 $p"; done
   ufw --force enable >/dev/null && ok "UFW 已启用"
+  # Alpine：ufw.conf 的 ENABLED=yes 只在 ufw 服务开机运行时生效
+  ((IS_ALPINE)) && svc_enable ufw boot
   ufw status verbose | sed 's/^/    /'
   if command -v docker >/dev/null && ! docker_ufw_enabled; then
     warn "检测到 Docker：Docker 发布的端口默认绕过 UFW，对公网全开"
@@ -873,7 +1157,7 @@ EOF
     err "Docker 使用 nftables 防火墙后端，没有 DOCKER-USER 链，本方案不适用"; return 1
   fi
   confirm "应用修复？" Y || return
-  apt_install ufw || return 1
+  pkg_install ufw || return 1
   local f ts
   ts=$(date +%Y%m%d-%H%M%S)
   for f in after.rules after6.rules; do
@@ -888,7 +1172,7 @@ EOF
       ufw reload >/dev/null; return 1
     fi
     if command -v docker >/dev/null && ! iptables -S FORWARD 2>/dev/null | grep -- '-j DOCKER-USER' >/dev/null; then
-      warn "FORWARD 链里没有跳转到 DOCKER-USER，请重启 Docker 后再检查：systemctl restart docker"
+      warn "FORWARD 链里没有跳转到 DOCKER-USER，请重启 Docker 后再检查：$(has_systemd && echo systemctl restart docker || echo rc-service docker restart)"
     fi
     ok "已修复（原文件备份在 $STATE_DIR）"
   else
@@ -933,8 +1217,27 @@ uu_timer_at() {
   [[ -f $1 ]] || return 0
   awk -F'[ =]+' '/^OnCalendar=\*-\*-\*/{sub(/:00$/, "", $3); print $3, $4}' "$1"
 }
-uu_current_at() { uu_timer_at "$UU_UPGRADE_DROPIN"; }
-uu_reboot_at() { uu_timer_at "/etc/systemd/system/$UU_REBOOT_UNIT.timer"; }
+uu_current_at() {
+  if ((IS_ALPINE)); then cron_has apk-upgrade && au_conf_get AU_AT; else uu_timer_at "$UU_UPGRADE_DROPIN"; fi
+}
+uu_reboot_at() {
+  if ((IS_ALPINE)); then cron_has apk-reboot && au_conf_get AU_RB; else uu_timer_at "/etc/systemd/system/$UU_REBOOT_UNIT.timer"; fi
+}
+# Alpine：AU_CONF 里存 "HH:MM 时区"
+au_conf_get() { [[ -s $AU_CONF ]] && awk -F= -v k="$1" '$1 == k {print $2}' "$AU_CONF"; }
+auto_updates_on() {
+  if ((IS_ALPINE)); then cron_has apk-upgrade
+  else [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]] && grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades; fi
+}
+
+# 系统时区名
+sys_tz() {
+  local t
+  t=$(timedatectl show -p Timezone --value 2>/dev/null)
+  [[ -n $t ]] || t=$(cat /etc/timezone 2>/dev/null)
+  [[ -n $t ]] || { t=$(readlink /etc/localtime 2>/dev/null); [[ $t == *zoneinfo/* ]] && t=${t#*zoneinfo/} || t=""; }
+  echo "${t:-UTC}"
+}
 
 # ask_hhmm 提示 默认值：读入 HH:MM 到 REPLY_HHMM
 ask_hhmm() {
@@ -948,22 +1251,21 @@ ask_hhmm() {
 
 setup_auto_updates() {
   title "自动安全更新"
-  apt_install unattended-upgrades || return 1
+  pkg_install unattended-upgrades || return 1
   local cur at tz v h m rb
   cur=$(uu_current_at)
   at=${cur%% *} tz=${cur#* }
   [[ -n $cur ]] || { at=17:00 tz=""; }
   if [[ -z $tz ]]; then
     [[ -f $NOTIFY_CONF ]] && { notify_load; tz=$(notify_tz1); }
-    [[ -n $tz && $tz != UTC ]] || tz=$(timedatectl show -p Timezone --value 2>/dev/null)
-    tz=${tz:-UTC}
+    [[ -n $tz && $tz != UTC ]] || tz=$(sys_tz)
   fi
   ask_hhmm "每天几点安装安全更新（HH:MM）" "$at" || return 1
   at=$REPLY_HHMM
   echo "  时区示例：America/Los_Angeles、Asia/Shanghai、UTC"
   read -rp "按哪个时区 [$tz]: " v
   v=${v:-$tz}
-  [[ -d /usr/share/zoneinfo ]] || apt_install tzdata || return 1
+  [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata || return 1
   [[ $v =~ ^[A-Za-z0-9_+/-]+$ && -f /usr/share/zoneinfo/$v ]] || { err "未知时区：$v"; return 1; }
   tz=$v
   h=$((10#${at%%:*})) m=${at#*:}
@@ -974,6 +1276,7 @@ setup_auto_updates() {
   else
     rb=""
   fi
+  if ((IS_ALPINE)); then au_apply_alpine "$at" "$tz" "$rb"; return; fi
 
   cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF2'
 APT::Periodic::Update-Package-Lists "1";
@@ -1045,7 +1348,56 @@ EOF2
   [[ -n $next && $next != n/a ]] && info "下次执行：$next（系统时间）"
 }
 
+# Alpine 稳定分支只推安全与修复更新，apk upgrade 即相当于 Debian 的安全更新。
+# crond 每天定时执行 $AU_SCRIPT；内核包更新后 /lib/modules 下没有当前内核目录，据此标记需要重启。
+au_apply_alpine() {
+  local at=$1 tz=$2 rb=$3
+  cat >"$AU_SCRIPT" <<EOF2
+#!/bin/sh
+# 由 server-harden.sh 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
+#   $AU_SCRIPT          更新
+#   $AU_SCRIPT reboot   有待重启标记时重启
+LOG=$AU_LOG
+if [ "\${1:-}" = reboot ]; then
+  [ -f /run/reboot-required ] || exit 0
+  echo "== \$(date '+%F %T') 自动重启" >>"\$LOG"
+  exec reboot
+fi
+[ -f "\$LOG" ] && [ "\$(wc -c <"\$LOG")" -gt 1048576 ] && tail -n 2000 "\$LOG" >"\$LOG.tmp" && mv -f "\$LOG.tmp" "\$LOG"
+{
+  echo "== \$(date '+%F %T')"
+  apk update -q && apk upgrade --no-progress
+  r=\$(uname -r)
+  # 容器里通常没有 /lib/modules，不判断
+  if [ -n "\$(ls /lib/modules 2>/dev/null)" ] && [ ! -d "/lib/modules/\$r" ]; then
+    echo "内核已更新（当前运行 \$r），需要重启"
+    touch /run/reboot-required
+    echo linux >/run/reboot-required.pkgs
+  fi
+} >>"\$LOG" 2>&1
+EOF2
+  chmod 700 "$AU_SCRIPT"
+  printf 'AU_AT=%s %s\nAU_RB=%s\n' "$at" "$tz" "${rb:+$rb $tz}" >"$AU_CONF"
+  cron_set apk-upgrade "$(cron_daily_at "$at" "$tz" "$AU_SCRIPT")"
+  if [[ -n $rb ]]; then
+    cron_set apk-reboot "$(cron_daily_at "$rb" "$tz" "$AU_SCRIPT reboot")"
+  else
+    cron_set apk-reboot ""
+  fi
+  ok "已开启自动更新：每天 $at（$tz）apk upgrade（日志：$AU_LOG）"
+  if [[ -n $rb ]]; then ok "内核更新需要重启时：每天 $rb（$tz）自动重启"
+  else info "需要重启时不自动重启，请自行安排（状态页会提示）"; fi
+  info "Alpine 不会在升级后自动重启服务，sshd / nginx 等更新后建议择机 rc-service <服务> restart"
+}
+
 # ---------- 14. sysctl ----------
+# Alpine 开机由 OpenRC 的 sysctl 服务加载 /etc/sysctl.d，部分镜像（尤其 LXC）没加进 boot 运行级别
+sysctl_persist() {
+  ((IS_ALPINE)) || return 0
+  rc-service --exists sysctl 2>/dev/null && ! svc_enabled sysctl && svc_enable sysctl boot
+  return 0
+}
+
 setup_sysctl() {
   title "内核网络参数加固"
   cat <<'EOF'
@@ -1087,6 +1439,7 @@ EOF
     warn "部分参数未生效（OpenVZ/LXC 等容器虚拟化常见，可忽略）："
     sed 's/^/    /' <<<"$out"
   fi
+  sysctl_persist
   ok "已写入 $SYSCTL_FILE"
 }
 
@@ -1126,7 +1479,9 @@ tg_send() {
 notify_helper() {
   echo '#!/bin/bash'
   echo '# 由 server-harden.sh 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
-  printf 'CONF=%q\nSTATE=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE"
+  printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE"
+  # 与主脚本共用：日志读取、服务状态
+  declare -f has_systemd syslog_files ssh_log svc_logs
   cat <<'NOTIFY_EOF'
 set -u
 umask 077
@@ -1227,6 +1582,18 @@ login_bg() {
 svc_list() {
   local -a units=()
   local u
+  if ! has_systemd; then
+    # OpenRC：加入了运行级别的算已启用；status 返回 0 运行、32 崩溃
+    local enabled
+    enabled=" $(rc-update show 2>/dev/null | awk -F'|' '{gsub(/[ \t]/, "", $1); printf "%s ", $1}')"
+    for u in landing x-ui easytier nginx fail2ban docker ${TG_UNITS:-}; do
+      u=${u%.service}
+      [[ $enabled == *" $u "* ]] || continue
+      rc-service "$u" status &>/dev/null
+      case $? in 0) echo "$u|active" ;; 32) echo "$u|failed" ;; *) echo "$u|inactive" ;; esac
+    done
+    return 0
+  fi
   for u in landing x-ui easytier nginx fail2ban docker ${TG_UNITS:-}; do units+=("${u%.service}.service"); done
   systemctl show -p Id -p ActiveState -p UnitFileState "${units[@]}" 2>/dev/null |
     awk -F= '/^Id=/ {id = $2} /^ActiveState=/ {a = $2} /^UnitFileState=/ {f = $2}
@@ -1247,7 +1614,7 @@ $u 已恢复运行（中断约 $(fmt_dur $((NOW - S[svcd_$u])))）
     else
       S[svcn_$u]=$((${S[svcn_$u]:-0} + 1))
       if ((S[svcn_$u] >= 2)) && [[ -z ${S[svcd_$u]:-} ]]; then
-        logs=$(journalctl -u "$u" -n 5 -o cat -q --no-pager 2>/dev/null | cut -c1-200)
+        logs=$(if has_systemd; then journalctl -u "$u" -n 5 -o cat -q --no-pager 2>/dev/null; else svc_logs "$u" 5; fi | cut -c1-200)
         send "🔴 服务异常 · $(host)
 $u 状态：$act（连续 2 次检测）
 最近日志：
@@ -1435,7 +1802,7 @@ daily() {
   fi
 
   # SSH：近 24 小时失败 / 成功
-  j=$(journalctl -t sshd -t sshd-session --since "-24h" -o cat -q 2>/dev/null)
+  j=$(ssh_log 86400 | cut -d' ' -f2-)
   fails=$(awk '/Invalid user / || /Connection closed by authenticating user / ||
                (/Failed password for / && !/for invalid user/) {
                  for (i = 2; i <= NF; i++) if ($i == "port") {print $(i - 1); break}}' <<<"$j")
@@ -1447,7 +1814,7 @@ daily() {
 SSH 24 小时：失败 $nf 次（$nfi 个 IP），成功登录 $nok 次${okips:+（$okips）}"
 
   # Fail2ban：当前封禁，及两次摘要之间新增（Total banned 在 fail2ban 重启后归零）
-  if systemctl is-active --quiet fail2ban 2>/dev/null; then
+  if fail2ban-client ping &>/dev/null; then
     read -r cur tot < <(fail2ban-client status sshd 2>/dev/null |
       awk -F: '/Currently banned/ {c = $2 + 0} /Total banned/ {t = $2 + 0} END {print c + 0, t + 0}')
     if [[ -n ${S[d_f2b]:-} ]]; then
@@ -1460,13 +1827,21 @@ Fail2ban 当前封禁 $cur 个"
   fi
 
   # 更新：待装（安全更新）、是否需重启、近 24 小时自动更新装了什么
-  apt=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep '^Inst ')
-  upd=$(grep -c . <<<"$apt"); sec=$(grep -ci 'security' <<<"$apt")
-  uu=$(awk -v s="$(date -d "@$((NOW - 86400))" '+%F %T')" 'substr($0, 1, 19) >= s && /Packages that will be upgraded:/ {
-         sub(/.*upgraded: /, ""); print}' /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | tr ' ' '\n' | sort -u | grep .)
+  if ((IS_ALPINE)); then
+    # 待装：本地索引里比已装版本新的包（索引由每天的自动更新刷新）；自动更新日志按 "== 时间" 分段
+    upd=$(apk version -l '<' 2>/dev/null | tail -n +2 | grep -c .)
+    uu=$(awk -v s="$(date -d "@$((NOW - 86400))" '+%F %T')" '/^== / {t = $2 " " $3; next}
+           t >= s && / Upgrading / {for (i = 1; i <= NF; i++) if ($i == "Upgrading") {print $(i + 1); break}}' \
+           /var/log/server-harden-apk.log 2>/dev/null | sort -u | grep .)
+  else
+    apt=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep '^Inst ')
+    upd=$(grep -c . <<<"$apt"); sec=$(grep -ci 'security' <<<"$apt")
+    uu=$(awk -v s="$(date -d "@$((NOW - 86400))" '+%F %T')" 'substr($0, 1, 19) >= s && /Packages that will be upgraded:/ {
+           sub(/.*upgraded: /, ""); print}' /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | tr ' ' '\n' | sort -u | grep .)
+  fi
   nuu=$(grep -c . <<<"$uu")
   msg+="
-更新 待装 $upd 个（安全 $sec 个）$( ((nuu)) && echo "，自动更新装了 $nuu 个：$(head -n 6 <<<"$uu" | paste -sd' ')$( ((nuu > 6)) && echo " 等")")"
+更新 待装 $upd 个$( ((IS_ALPINE)) || echo "（安全 $sec 个）")$( ((nuu)) && echo "，自动更新装了 $nuu 个：$(head -n 6 <<<"$uu" | paste -sd' ')$( ((nuu > 6)) && echo " 等")")"
   [[ -f /var/run/reboot-required ]] && msg+="
 ⚠️ 有更新需要重启生效$( [[ -s /var/run/reboot-required.pkgs ]] && echo "（$(sort -u /var/run/reboot-required.pkgs | head -n 3 | paste -sd' ')）")"
 
@@ -1537,6 +1912,15 @@ main() {
     login)
       # pam_exec 同步等待：立即转入后台，登录不受影响
       [[ ${PAM_TYPE:-} == open_session ]] || exit 0
+      setsid "$0" login-bg </dev/null &>/dev/null &
+      exit 0 ;;
+    login-rc)
+      # /etc/ssh/sshrc 调用（没有 PAM 的 sshd，如 Alpine）：ExposeAuthInfo 给出的认证信息文件
+      # 会话结束即删除，先读出来再转后台；换成与 pam_exec 相同的变量
+      local c=${SSH_CONNECTION:-}
+      PAM_RHOST=${c%% *} PAM_USER=${USER:-$(id -un)} PAM_TTY=${SSH_TTY:-}
+      SSH_AUTH_INFO_0=$(cat "${SSH_USER_AUTH:-/dev/null}" 2>/dev/null)
+      export PAM_RHOST PAM_USER PAM_TTY SSH_AUTH_INFO_0
       setsid "$0" login-bg </dev/null &>/dev/null &
       exit 0 ;;
   esac
@@ -1631,14 +2015,88 @@ WantedBy=multi-user.target
 EOF
 }
 
-# 按配置写入脚本、PAM、systemd 单元
+# OpenRC 开机通知：start 在开机时发送，stop 在关机时记下正常关机
+notify_initd() {
+  cat <<EOF
+#!/sbin/openrc-run
+# 由 server-harden.sh 生成
+description="server-harden Telegram 开机通知"
+
+depend() {
+  need net
+  after firewall
+}
+
+start() {
+  ebegin "server-harden 开机通知"
+  $NOTIFY_SCRIPT boot
+  eend 0
+}
+
+stop() {
+  $NOTIFY_SCRIPT shutdown
+  return 0
+}
+EOF
+}
+
+# 没有 PAM 的 sshd：/etc/ssh/sshrc 每次登录执行（以登录用户身份，输出会进会话，必须静默）
+notify_sshrc_set() {
+  touch "$SSHRC"
+  sed -i "/^$SSHRC_BEGIN\$/,/^$SSHRC_END\$/d" "$SSHRC"
+  if [[ ${1:-0} == 1 ]]; then
+    printf '%s\n[ -x %s ] && %s login-rc </dev/null >/dev/null 2>&1\n%s\n' \
+      "$SSHRC_BEGIN" "$NOTIFY_SCRIPT" "$NOTIFY_SCRIPT" "$SSHRC_END" >>"$SSHRC"
+  fi
+  # 只剩空文件时删掉，恢复 sshd 默认的 xauth 处理
+  [[ -s $SSHRC ]] || rm -f "$SSHRC"
+  # ExposeAuthInfo 让 sshrc 拿到所用公钥（SSH_USER_AUTH）
+  if [[ ${1:-0} == 1 && $(sshd_get exposeauthinfo) != yes ]]; then
+    txn_begin; set_opt ExposeAuthInfo yes; txn_apply 0
+  fi
+}
+
+# sshd 是否经 PAM 认证（Alpine 默认的 openssh 不带 PAM）
+sshd_uses_pam() { [[ -f $PAM_SSHD && $(sshd_get usepam) == yes ]]; }
+
+# 按配置写入脚本、PAM / sshrc、systemd 单元 / OpenRC 服务 + cron
 notify_apply() {
   mkdir -p "$NOTIFY_STATE" && chmod 700 "$NOTIFY_STATE"
   notify_helper >"$NOTIFY_SCRIPT.new" && chmod 700 "$NOTIFY_SCRIPT.new" && mv -f "$NOTIFY_SCRIPT.new" "$NOTIFY_SCRIPT"
   rm -f "$NOTIFY_SCRIPT_OLD"
-  sed -i -e "\|$NOTIFY_SCRIPT_OLD|d" -e "\|$NOTIFY_SCRIPT |d" "$PAM_SSHD"
-  [[ $TG_LOGIN == 1 ]] && echo "session optional pam_exec.so quiet $NOTIFY_SCRIPT login" >>"$PAM_SSHD"
-  has_systemd || return 0
+  [[ -f $PAM_SSHD ]] && sed -i -e "\|$NOTIFY_SCRIPT_OLD|d" -e "\|$NOTIFY_SCRIPT |d" "$PAM_SSHD"
+  if sshd_uses_pam; then
+    [[ $TG_LOGIN == 1 ]] && echo "session optional pam_exec.so quiet $NOTIFY_SCRIPT login" >>"$PAM_SSHD"
+    [[ -f $SSHRC ]] && notify_sshrc_set 0
+  else
+    notify_sshrc_set "$TG_LOGIN"
+  fi
+  if ! has_systemd; then
+    has_openrc || return 0
+    # 只开每日摘要时，5 分钟任务只负责累计流量
+    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 ]]; then
+      cron_set notify-check "*/5 * * * * nice -n 19 $NOTIFY_SCRIPT check >/dev/null 2>&1"
+    else
+      cron_set notify-check ""
+    fi
+    if [[ $TG_DAILY == 1 ]]; then
+      cron_set notify-daily "$(cron_daily_at "$TG_DAILY_AT" "$(notify_tz1)" "$NOTIFY_SCRIPT daily") >/dev/null 2>&1"
+    else
+      cron_set notify-daily ""
+    fi
+    if [[ $TG_BOOT == 1 ]]; then
+      notify_initd >"/etc/init.d/$NOTIFY_BOOT_UNIT" && chmod 755 "/etc/init.d/$NOTIFY_BOOT_UNIT"
+      svc_enable "$NOTIFY_BOOT_UNIT"
+      if ! svc_active "$NOTIFY_BOOT_UNIT"; then
+        touch "$NOTIFY_STATE/boot-skip"   # 现在启动服务不是开机，不发送
+        svc_start "$NOTIFY_BOOT_UNIT"
+      fi
+    else
+      svc_disable_now "$NOTIFY_BOOT_UNIT"
+      rm -f "/etc/init.d/$NOTIFY_BOOT_UNIT" "$NOTIFY_STATE/shutdown" "$NOTIFY_STATE/boot-skip"
+    fi
+    return 0
+  fi
   notify_units
   systemctl daemon-reload
   # 只开每日摘要时，5 分钟定时器只负责累计流量
@@ -1665,7 +2123,13 @@ notify_apply() {
 }
 
 notify_remove() {
-  sed -i -e "\|$NOTIFY_SCRIPT_OLD|d" -e "\|$NOTIFY_SCRIPT |d" "$PAM_SSHD"
+  [[ -f $PAM_SSHD ]] && sed -i -e "\|$NOTIFY_SCRIPT_OLD|d" -e "\|$NOTIFY_SCRIPT |d" "$PAM_SSHD"
+  [[ -f $SSHRC ]] && notify_sshrc_set 0
+  if ! has_systemd && has_openrc; then
+    cron_set notify-check ""; cron_set notify-daily ""
+    svc_disable_now "$NOTIFY_BOOT_UNIT"
+    rm -f "/etc/init.d/$NOTIFY_BOOT_UNIT"
+  fi
   if has_systemd; then
     systemctl disable --now "$NOTIFY_MON_UNIT.timer" "$NOTIFY_DAILY_UNIT.timer" "$NOTIFY_BOOT_UNIT" &>/dev/null
     rm -f "/etc/systemd/system/$NOTIFY_MON_UNIT".{service,timer} "/etc/systemd/system/$NOTIFY_DAILY_UNIT".{service,timer} \
@@ -1685,14 +2149,14 @@ notify_time_preview() {
 }
 
 notify_ask_tz() {
-  local cur=${TG_TZ:-$(timedatectl show -p Timezone --value 2>/dev/null)} v z out=()
+  local cur=${TG_TZ:-$(sys_tz)} v z out=()
   cat <<'EOF'
   推送里的时间按以下时区显示，可填多个（空格分隔），每个时区一行：
     1) America/Los_Angeles   2) Asia/Shanghai   3) UTC   也可直接填时区名，如 Europe/London
 EOF
   read -rp "显示时区 [${cur:-UTC}]: " v
   if [[ -z $v ]]; then TG_TZ=${cur:-UTC}; return 0; fi
-  [[ -d /usr/share/zoneinfo ]] || apt_install tzdata || return 1
+  [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata || return 1
   for z in $v; do
     case $z in 1) z=America/Los_Angeles ;; 2) z=Asia/Shanghai ;; 3) z=UTC ;; esac
     [[ $z =~ ^[A-Za-z0-9_+/-]+$ && -f /usr/share/zoneinfo/$z ]] || { err "未知时区：$z"; return 1; }
@@ -1703,7 +2167,7 @@ EOF
 
 notify_ask_bot() {
   local token chat
-  apt_install curl || return 1
+  pkg_install curl || return 1
   cat <<'EOF'
   需要：@BotFather 创建机器人拿到 token；先给机器人发一条消息，
         再访问 https://api.telegram.org/bot<token>/getUpdates 找到 chat.id
@@ -1830,7 +2294,7 @@ notify_menu() {
         TG_LOGIN=1
         if confirm "常用 IP（最近 50 个登录来源）登录时静音推送？新 IP 与密码登录始终响铃" Y; then
           TG_QUIET_KNOWN=1; else TG_QUIET_KNOWN=0; fi
-        [[ $(sshd_get usepam) == yes ]] || warn "sshd 未启用 UsePAM，登录通知不会触发"
+        sshd_uses_pam || info "sshd 未用 PAM，登录通知改由 $SSHRC 触发（注意：root 的 ~/.ssh/rc 存在时 sshd 不执行它）"
       else
         TG_LOGIN=0
       fi ;;
@@ -1857,6 +2321,7 @@ enable_bbr_sysctl() {
     /etc/sysctl.conf 2>/dev/null
   modprobe tcp_bbr &>/dev/null
   sysctl -p "$BBR_FILE" &>/dev/null
+  sysctl_persist
 }
 
 bbr_menu() {
@@ -1868,7 +2333,7 @@ bbr_menu() {
   read -rp "选择（回车返回）: " c
   case $c in
     1)
-      systemd-detect-virt -cq 2>/dev/null && warn "容器虚拟化可能无法修改拥塞控制"
+      in_container && warn "容器虚拟化可能无法修改拥塞控制"
       enable_bbr_sysctl
       [[ $(cc_now) == bbr ]] && ok "已开启 BBR" || err "开启失败，当前为 $(cc_now)" ;;
     2)
@@ -1886,12 +2351,14 @@ bbr_menu() {
 v6_stack() { [[ -e /proc/sys/net/ipv6 ]]; }
 v6_disabled() { [[ $(sysctl -n net.ipv6.conf.all.disable_ipv6 2>/dev/null) == 1 ]]; }
 v6_global_addrs() { ip -6 -o addr show scope global 2>/dev/null | awk '{print $2": "$4}'; }
-gai_v4_first() { grep -qF "$GAI_BEGIN" /etc/gai.conf 2>/dev/null; }
+gai_v4_first() { ((!IS_ALPINE)) && grep -qF "$GAI_BEGIN" /etc/gai.conf 2>/dev/null; }
 
 # 实际解析顺序：getaddrinfo 排序后的第一个地址族
 gai_first_family() {
   local a
   a=$(getent ahosts www.cloudflare.com 2>/dev/null | awk 'NR==1{print $1}')
+  # musl 的 getent 没有 ahosts
+  [[ -n $a ]] || a=$(getent hosts www.cloudflare.com 2>/dev/null | awk 'NR==1{print $1}')
   [[ -z $a ]] && echo "解析失败" || { [[ $a == *:* ]] && echo IPv6 || echo IPv4; }
 }
 
@@ -1925,6 +2392,7 @@ gai_unset_v4_first() {
 v6_disable() {
   printf '# 由 server-harden.sh 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
   sysctl -p "$IPV6_FILE" &>/dev/null
+  sysctl_persist
 }
 
 v6_enable() {
@@ -1948,7 +2416,8 @@ ipv6_status() {
     [[ -n $addrs ]] && { ok "IPv6：已启用，公网地址："; sed 's/^/      /' <<<"$addrs"; } ||
       info "IPv6：已启用，但没有公网 IPv6 地址"
   fi
-  gai_v4_first && ok "地址优先级：IPv4 优先（/etc/gai.conf）" || info "地址优先级：系统默认（有 IPv6 时优先 IPv6）"
+  if ((IS_ALPINE)); then info "地址优先级：musl 内置规则（不支持 /etc/gai.conf，无法调整）"
+  else gai_v4_first && ok "地址优先级：IPv4 优先（/etc/gai.conf）" || info "地址优先级：系统默认（有 IPv6 时优先 IPv6）"; fi
   info "实际解析首选：$(gai_first_family)"
   if command -v curl >/dev/null; then
     p4=$(net_probe 4); p6=$(v6_stack && ! v6_disabled && net_probe 6)
@@ -1966,6 +2435,11 @@ ipv6_menu() {
   echo "  4) 启用 IPv6"
   local c cip
   read -rp "选择（回车返回）: " c
+  if [[ $c == [12] ]] && ((IS_ALPINE)); then
+    err "Alpine 的 musl libc 不读 /etc/gai.conf，系统级 IPv4 优先无法设置"
+    info "可选：只需要 IPv4 出站时用 3) 禁用 IPv6；或在各程序里单独设置（如 sing-box 的 domain_strategy）"
+    return 1
+  fi
   case $c in
     1)
       gai_set_v4_first
@@ -1989,7 +2463,7 @@ EOT
       v6_disable
       v6_disabled && ok "已禁用 IPv6（持久化：$IPV6_FILE）" || err "禁用失败（容器虚拟化可能不允许修改）" ;;
     4)
-      v6_stack || { err "IPv6 协议栈不存在：需去掉内核启动参数 ipv6.disable=1（/etc/default/grub）后 update-grub 并重启"; return 1; }
+      v6_stack || { err "IPv6 协议栈不存在：需去掉内核启动参数 ipv6.disable=1（$( ((IS_ALPINE)) && echo "/etc/update-extlinux.conf 或 /etc/default/grub" || echo "/etc/default/grub 后 update-grub")）并重启"; return 1; }
       v6_enable
       if v6_disabled; then
         err "启用失败（容器虚拟化可能不允许修改）"; return 1
@@ -2012,7 +2486,7 @@ EOT
 # 只有网络名和密钥都相同的节点能连接，本机不会被其它网络当作公共中继。
 et_installed() { [[ -x $ET_CORE && -x $ET_CLI ]]; }
 et_version() { "$ET_CORE" --version 2>/dev/null | awk '{print $2}'; }
-et_active() { has_systemd && systemctl is-active --quiet "$ET_UNIT" 2>/dev/null; }
+et_active() { svc_active "$ET_UNIT"; }
 et_ipv6_ok() { [[ -e /proc/net/if_inet6 && $(sysctl -n net.ipv6.conf.all.disable_ipv6 2>/dev/null) == 0 ]]; }
 et_cli() { "$ET_CLI" -p "$ET_RPC" "$@"; }
 
@@ -2070,6 +2544,36 @@ et_toml() {
 }
 
 et_unit() {
+  if ((IS_ALPINE)); then
+    cat <<EOF
+#!/sbin/openrc-run
+# 由 server-harden.sh 生成
+name="easytier"
+description="EasyTier (server-harden)"
+command="$ET_CORE"
+command_args="-c $ET_TOML --rpc-portal $ET_RPC"
+directory="$ET_DIR"
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=0
+rc_ulimit="-n 1048576"
+output_log="/var/log/$ET_UNIT.log"
+error_log="/var/log/$ET_UNIT.log"
+
+depend() {
+  need net
+  after firewall
+}
+
+start_pre() {
+  modprobe tun 2>/dev/null
+  checkpath -f -m 0600 "/var/log/$ET_UNIT.log"
+  # 日志超过 5M 时清空（只在启动时检查）
+  [ \$(wc -c <"/var/log/$ET_UNIT.log") -lt 5242880 ] || : >"/var/log/$ET_UNIT.log"
+}
+EOF
+    return
+  fi
   cat <<EOF
 # 由 server-harden.sh 生成
 [Unit]
@@ -2099,15 +2603,14 @@ et_apply() {
   fi
   mv -f "$ET_TOML.new" "$ET_TOML"
   et_unit >"$ET_UNIT_FILE"
-  systemctl daemon-reload
-  systemctl enable "$ET_UNIT" &>/dev/null
-  systemctl restart "$ET_UNIT"
+  ((IS_ALPINE)) && chmod 755 "$ET_UNIT_FILE"
+  svc_enable_restart "$ET_UNIT"
   sleep 2
   if et_active; then
     ok "EasyTier 已启动"
   else
     err "启动失败，最近日志："
-    journalctl -u "$ET_UNIT" -n 20 --no-pager -q 2>/dev/null | sed 's/^/    /'
+    svc_logs "$ET_UNIT" 20 | sed 's/^/    /'
     return 1
   fi
 }
@@ -2161,10 +2664,10 @@ et_fw_untrust() {
 
 et_install() {
   title "安装 / 升级 EasyTier"
-  has_systemd || { err "需要 systemd"; return 1; }
+  has_init || { err "需要 systemd 或 OpenRC"; return 1; }
   local arch rel tag asset url sha tmp dir
   arch=$(et_arch) || { err "不支持的架构：$(uname -m)"; return 1; }
-  apt_install curl unzip jq || return 1
+  pkg_install curl unzip jq || return 1
   rel=$(curl -fsSL --max-time 20 "https://api.github.com/repos/$ET_REPO/releases/latest") ||
     { err "获取最新版本失败（GitHub API）"; return 1; }
   tag=$(jq -r .tag_name <<<"$rel")
@@ -2172,6 +2675,10 @@ et_install() {
   url=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .browser_download_url' <<<"$rel")
   sha=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest // empty' <<<"$rel")
   [[ -n $url ]] || { err "$tag 中没有 $asset"; return 1; }
+  if ((IS_ALPINE)) && [[ ! -c /dev/net/tun ]]; then
+    modprobe tun 2>/dev/null
+    grep -qx tun /etc/modules 2>/dev/null || echo tun >>/etc/modules   # 开机加载
+  fi
   if et_installed; then
     info "当前版本 $(et_version)，最新 $tag"
     [[ $(et_version) == "${tag#v}-"* ]] && { confirm "已是最新版，仍要重新安装？" N || return 0; }
@@ -2358,9 +2865,9 @@ et_uninstall() {
   confirm "停止服务并删除 EasyTier 程序、配置与防火墙规则？" N || return
   et_load
   if [[ -f $ET_UNIT_FILE ]] && grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
-    systemctl disable --now "$ET_UNIT" &>/dev/null
-    rm -f "$ET_UNIT_FILE"
-    systemctl daemon-reload
+    svc_disable_now "$ET_UNIT"
+    rm -f "$ET_UNIT_FILE" "/var/log/$ET_UNIT.log"
+    svc_daemon_reload
   fi
   [[ -s $ET_CONF ]] && et_fw_close "$ET_PORT"
   et_fw_untrust
@@ -2395,8 +2902,8 @@ easytier_menu() {
     3) et_peers ;;
     4) et_status ;;
     5) et_ready && et_join_info ;;
-    6) et_ready && systemctl restart "$ET_UNIT" && sleep 2 && et_active && ok "已重启" ;;
-    7) journalctl -u "$ET_UNIT" -n 50 --no-pager -q 2>/dev/null ;;
+    6) et_ready && svc_restart "$ET_UNIT" && sleep 2 && et_active && ok "已重启" ;;
+    7) svc_logs "$ET_UNIT" 50 ;;
     8) et_uninstall ;;
   esac
 }
@@ -2410,7 +2917,7 @@ easytier_menu() {
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
-xui_active() { has_systemd && systemctl is-active --quiet "$XUI_UNIT" 2>/dev/null; }
+xui_active() { svc_active "$XUI_UNIT"; }
 xui_ours() { [[ ! -f $XUI_UNIT_FILE ]] || grep -F 'server-harden' "$XUI_UNIT_FILE" >/dev/null; }
 xui_cert() { echo "/etc/letsencrypt/live/$XUI_DOMAIN"; }
 xui_site() { echo "/var/www/$XUI_DOMAIN"; }
@@ -2456,12 +2963,21 @@ rand_free_port() {
   done
 }
 
+# 域名的全部 A / AAAA 地址；musl 的 getent 没有 ahosts，退回 busybox nslookup
+resolve_addrs() {
+  local out
+  out=$(getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u)
+  [[ -n $out ]] || out=$(nslookup "$1" 2>/dev/null |
+    awk '/^Name:/ {f = 1; next} f && /^Address/ {sub(/^Address( [0-9]+)?: */, ""); sub(/ .*/, ""); print}' | sort -u)
+  [[ -n $out ]] && echo "$out"
+}
+
 valid_domain() { [[ $1 =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]; }
 
 # 域名应解析到本机；NAT 机器或在别处转发时可以确认后继续
 xui_check_dns() {
   local addrs mine a
-  addrs=$(getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u)
+  addrs=$(resolve_addrs "$1")
   [[ -n $addrs ]] || { err "$1 没有解析记录，请先添加 A / AAAA 记录指向本机"; return 1; }
   mine=$(ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')
   for a in $addrs; do grep -qxF "$a" <<<"$mine" && return 0; done
@@ -2690,6 +3206,10 @@ xui_nginx_apply() {
   [[ -f $XUI_NGINX ]] && old=$(cat "$XUI_NGINX")
   # Debian 自带的 default 站点也占 80 default_server，删掉（只删符号链接，原文件保留）
   [[ -L /etc/nginx/sites-enabled/default ]] && rm -f /etc/nginx/sites-enabled/default
+  # Alpine 自带的 http.d/default.conf 同理，改名停用
+  if [[ -f /etc/nginx/http.d/default.conf ]] && grep -q 'default_server' /etc/nginx/http.d/default.conf; then
+    mv -f /etc/nginx/http.d/default.conf /etc/nginx/http.d/default.conf.server-harden-off
+  fi
   mkdir -p "$XUI_ACME" /etc/nginx/server-harden.d
   xui_nginx_conf >"$XUI_NGINX"
   if ! nginx -t &>/dev/null; then
@@ -2698,20 +3218,27 @@ xui_nginx_apply() {
     if [[ -n $old ]]; then printf '%s\n' "$old" >"$XUI_NGINX"; else rm -f "$XUI_NGINX"; fi
     return 1
   fi
-  systemctl enable nginx &>/dev/null
-  if systemctl is-active --quiet nginx; then systemctl reload nginx; else systemctl restart nginx; fi ||
+  svc_enable nginx
+  if svc_active nginx; then svc_reload nginx; else svc_restart nginx; fi ||
     { err "nginx 启动失败"; return 1; }
 }
 
+# certbot 在 Debian 上自带 certbot.timer；Alpine 没有，用 cron 每天两次 renew
+xui_certbot_renew_cron() {
+  ((IS_ALPINE)) || return 0
+  cron_set certbot-renew "$((RANDOM % 60)) 3,15 * * * certbot renew -q >/dev/null 2>&1"
+}
+
 xui_issue_cert() {
-  [[ -s $(xui_cert)/fullchain.pem ]] && { ok "已有 $XUI_DOMAIN 的证书，certbot 会自动续期"; return 0; }
+  [[ -s $(xui_cert)/fullchain.pem ]] && { xui_certbot_renew_cron; ok "已有 $XUI_DOMAIN 的证书，certbot 会自动续期"; return 0; }
   info "用 certbot 申请 $XUI_DOMAIN 的证书（HTTP-01，需公网 80 端口可达）..."
-  # Let's Encrypt 已停发到期提醒邮件，不注册邮箱；续期由 certbot.timer 完成，续期后 reload nginx
+  # Let's Encrypt 已停发到期提醒邮件，不注册邮箱；续期由 certbot.timer（Alpine 为 cron）完成，续期后 reload nginx
   certbot certonly --webroot -w "$XUI_ACME" -d "$XUI_DOMAIN" --cert-name "$XUI_DOMAIN" \
     --non-interactive --agree-tos --register-unsafely-without-email \
-    --deploy-hook "systemctl reload nginx" 2>&1 | sed 's/^/    /'
+    --deploy-hook "$(has_systemd && echo "systemctl reload nginx" || echo "rc-service nginx reload")" 2>&1 | sed 's/^/    /'
   [[ -s $(xui_cert)/fullchain.pem ]] ||
     { err "证书申请失败：检查域名解析、云厂商安全组是否放行 80，以及上面的 certbot 输出"; return 1; }
+  xui_certbot_renew_cron
   ok "证书已签发"
 }
 
@@ -2745,24 +3272,66 @@ xui_install_bin() {
     warn "GitHub 未提供该文件的校验值"
     confirm "仍然安装？" N || { rm -rf "$tmp"; return 1; }
   fi
-  if ! tar -xzf "$tmp/x.tgz" -C "$tmp" || ! "$tmp/x-ui/x-ui" -v &>/dev/null; then
-    err "解压失败或二进制无法运行"; rm -rf "$tmp"; return 1
+  if ! tar -xzf "$tmp/x.tgz" -C "$tmp"; then
+    err "解压失败"; rm -rf "$tmp"; return 1
   fi
   chmod +x "$tmp/x-ui/x-ui" "$tmp/x-ui/bin/"xray-* 2>/dev/null
+  # Alpine：二进制若动态链接 glibc，装 gcompat 兼容层再试
+  if ! "$tmp/x-ui/x-ui" -v &>/dev/null && ((IS_ALPINE)); then
+    info "x-ui 无法直接在 musl 上运行，安装 gcompat 兼容层后重试"
+    pkg_install gcompat
+  fi
+  if ! "$tmp/x-ui/x-ui" -v &>/dev/null; then
+    err "二进制无法运行"; rm -rf "$tmp"; return 1
+  fi
 
   # 数据在 /etc/x-ui，程序目录整体替换即可（bin/config.json 启动时重新生成）
-  xui_active && systemctl stop "$XUI_UNIT"
+  xui_active && svc_stop "$XUI_UNIT"
   rm -rf "$XUI_DIR.old"
   [[ -d $XUI_DIR ]] && mv "$XUI_DIR" "$XUI_DIR.old"
   mv "$tmp/x-ui" "$XUI_DIR"
   rm -rf "$tmp" "$XUI_DIR.old"
-  # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
-  { echo "# 由 server-harden.sh 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
-  systemctl daemon-reload
-  systemctl enable "$XUI_UNIT" &>/dev/null
+  if ((IS_ALPINE)); then
+    xui_initd >"$XUI_UNIT_FILE" && chmod 755 "$XUI_UNIT_FILE"
+  else
+    # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
+    { echo "# 由 server-harden.sh 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
+  fi
+  svc_daemon_reload
+  svc_enable "$XUI_UNIT"
   mkdir -p /etc/x-ui /var/log/x-ui
   [[ -s $XUI_DB ]] && "$XUI_BIN" migrate &>/dev/null
   ok "已安装 3x-ui $(xui_version)"
+}
+
+# Alpine：OpenRC 服务（对应上游 x-ui.service 的启动方式）
+xui_initd() {
+  cat <<EOF
+#!/sbin/openrc-run
+# 由 server-harden.sh 安装（3x-ui）
+name="x-ui"
+description="3x-ui panel (server-harden)"
+command="$XUI_BIN"
+directory="$XUI_DIR"
+supervisor=supervise-daemon
+supervise_daemon_args="--env XRAY_VMESS_AEAD_FORCED=false"
+respawn_delay=5
+respawn_max=0
+rc_ulimit="-n 1048576"
+output_log="/var/log/x-ui/x-ui.log"
+error_log="/var/log/x-ui/x-ui.log"
+
+depend() {
+  need net
+  after firewall nginx
+}
+
+start_pre() {
+  checkpath -d -m 0755 /var/log/x-ui
+  checkpath -f -m 0600 /var/log/x-ui/x-ui.log
+  [ \$(wc -c </var/log/x-ui/x-ui.log) -lt 5242880 ] || : >/var/log/x-ui/x-ui.log
+}
+EOF
 }
 
 xui_db_set() {  # key value
@@ -2782,7 +3351,7 @@ xui_apply_settings() {
     xui_save
     [[ -s $(xui_cert)/fullchain.pem ]] && { xui_nginx_apply || return 1; }
   fi
-  xui_active && systemctl stop "$XUI_UNIT"
+  xui_active && svc_stop "$XUI_UNIT"
   "$XUI_BIN" setting -port "$XUI_PANEL_PORT" -webBasePath / -listenIP 127.0.0.1 >/dev/null ||
     { err "写入面板设置失败"; return 1; }
   xui_db_set subEnable true
@@ -2798,13 +3367,13 @@ xui_apply_settings() {
   xui_db_set subClashURI "https://$XUI_DOMAIN$XUI_CLASH_PATH"
   xui_db_set subClashAutoDetect true
   xui_db_set subClashUserAgentRegex ""
-  systemctl restart "$XUI_UNIT"
+  svc_restart "$XUI_UNIT"
   sleep 2
   if xui_active; then
     ok "3x-ui 已启动"
   else
     err "3x-ui 启动失败，最近日志："
-    journalctl -u "$XUI_UNIT" -n 20 --no-pager -q 2>/dev/null | sed 's/^/    /'
+    svc_logs "$XUI_UNIT" 20 | sed 's/^/    /'
     return 1
   fi
 }
@@ -2815,7 +3384,7 @@ xui_reset_login() {
   p=$(rand_str 20 'A-Za-z0-9')
   "$XUI_BIN" setting -username "$u" -password "$p" -resetTwoFactor >/dev/null ||
     { err "设置用户名密码失败"; return 1; }
-  xui_active && systemctl restart "$XUI_UNIT"
+  xui_active && svc_restart "$XUI_UNIT"
   title "面板登录（只显示这一次，请保存）"
   echo "  用户名：$u"
   echo "  密码：  $p"
@@ -2840,10 +3409,10 @@ xui_token_drop() {
 
 xui_token_get() {
   local out i
-  xui_active && systemctl stop "$XUI_UNIT"
+  xui_active && svc_stop "$XUI_UNIT"
   out=$("$XUI_BIN" setting -getApiToken -tokenName "$XUI_TOKEN_NAME" -tokenScope admin 2>&1)
   XUI_TOKEN=$(sed -n 's/^apiToken: *//p' <<<"$out" | tail -1)
-  systemctl start "$XUI_UNIT"
+  svc_start "$XUI_UNIT"
   [[ -n $XUI_TOKEN ]] || { err "生成临时 API token 失败：$out"; return 1; }
   for ((i = 0; i < 30; i++)); do
     xui_api GET /server/status &>/dev/null && return 0
@@ -2936,7 +3505,7 @@ xui_traffic_desc() {
 
 xui_deploy() {
   title "部署 Nginx + 3x-ui"
-  has_systemd || { err "需要 systemd"; return 1; }
+  has_init || { err "需要 systemd 或 OpenRC"; return 1; }
   xui_ours || { err "$XUI_UNIT_FILE 不是本脚本创建的，请先卸载原有的 3x-ui"; return 1; }
   if [[ -f /etc/nginx/sites-enabled/default && ! -L /etc/nginx/sites-enabled/default ]]; then
     warn "/etc/nginx/sites-enabled/default 是手工文件，若它占用 80 default_server，nginx 校验会失败"
@@ -3019,7 +3588,7 @@ EOF
   [[ -z $has_inbound ]] && info "节点「$XUI_REMARK」，客户端 $XUI_CLIENT，流量 $(xui_traffic_desc)"
   confirm "开始部署？" Y || return
 
-  apt_install nginx certbot sqlite3 curl jq tar openssl ca-certificates || return 1
+  pkg_install nginx certbot sqlite3 curl jq tar openssl ca-certificates || return 1
   fw_allow_port 80 HTTP
   fw_allow_port 443 Xray
   warn "如有云厂商安全组，请放行 TCP 80、443"
@@ -3079,15 +3648,15 @@ xui_status() {
   title "Nginx + 3x-ui 状态"
   xui_ready || return 1
   xui_load
-  printf "  %-10s %s\n" nginx "$(systemctl is-active nginx 2>/dev/null)" \
-    3x-ui "$(systemctl is-active "$XUI_UNIT" 2>/dev/null)（$(xui_version)）"
+  printf "  %-10s %s\n" nginx "$(svc_state nginx)" \
+    3x-ui "$(svc_state "$XUI_UNIT")（$(xui_version)）"
   local end
   end=$(openssl x509 -enddate -noout -in "$(xui_cert)/fullchain.pem" 2>/dev/null | cut -d= -f2)
   printf "  %-10s %s\n" 证书到期 "${end:-无}"
   echo "${C_W}监听端口${C_0}"
   ss -Htlnp 2>/dev/null | awk -v p=":(80|443|$XUI_TLS_PORT|$XUI_PANEL_PORT|$XUI_SUB_PORT)\$" '$4 ~ p {print "    " $4, $6}'
   echo "${C_W}3x-ui 最近日志${C_0}"
-  journalctl -u "$XUI_UNIT" -n 15 --no-pager -q 2>/dev/null | sed 's/^/    /'
+  svc_logs "$XUI_UNIT" 15 | sed 's/^/    /'
 }
 
 xui_uninstall() {
@@ -3096,18 +3665,19 @@ xui_uninstall() {
   xui_ours || { err "$XUI_UNIT_FILE 不是本脚本创建的，未处理"; return 1; }
   confirm "停止并删除 3x-ui 程序与本脚本的 nginx 配置？" N || return
   xui_load
-  systemctl disable --now "$XUI_UNIT" &>/dev/null
+  svc_disable_now "$XUI_UNIT"
   rm -f "$XUI_UNIT_FILE"
-  systemctl daemon-reload
+  svc_daemon_reload
   rm -rf "$XUI_DIR"
   if [[ -f $XUI_DB ]] && confirm "同时删除面板数据库 /etc/x-ui（入站、客户端全部丢失）？" N; then
     rm -rf /etc/x-ui /var/log/x-ui
   fi
   rm -f "$XUI_NGINX"
-  systemctl is-active --quiet nginx && systemctl reload nginx
+  svc_active nginx && svc_reload nginx
   if [[ -n $XUI_DOMAIN ]] && confirm "删除证书与伪装站目录 $(xui_site)？" N; then
     certbot delete --non-interactive --cert-name "$XUI_DOMAIN" &>/dev/null
     rm -rf "$(xui_site)"
+    ((IS_ALPINE)) && [[ -z $(ls /etc/letsencrypt/live 2>/dev/null | grep -v README) ]] && cron_set certbot-renew ""
   fi
   confirm "从防火墙删除 80、443 端口放行？" N && { fw_remove_port 80; fw_remove_port 443; }
   rm -f "$XUI_CONF"
@@ -3118,7 +3688,7 @@ xui_menu() {
   title "Nginx + 3x-ui（Reality 伪装站 + 订阅）"
   xui_load
   if xui_installed; then
-    info "3x-ui $(xui_version)，服务$(xui_active && echo 运行中 || echo 未运行)；nginx $(systemctl is-active nginx 2>/dev/null)"
+    info "3x-ui $(xui_version)，服务$(xui_active && echo 运行中 || echo 未运行)；nginx $(svc_state nginx)"
     [[ -n $XUI_DOMAIN ]] && info "域名 $XUI_DOMAIN，面板 127.0.0.1:$XUI_PANEL_PORT"
   else
     info "未部署"
@@ -3135,7 +3705,7 @@ xui_menu() {
   case $c in
     1) xui_deploy ;;
     2) xui_ready && xui_info ;;
-    3) xui_ready && apt_install curl jq tar && xui_install_bin && xui_apply_settings ;;
+    3) xui_ready && pkg_install curl jq tar && xui_install_bin && xui_apply_settings ;;
     4) xui_ready && xui_reset_login ;;
     5) xui_ready && xui_gen_site "$(xui_site)" ;;
     6) xui_status ;;
@@ -3157,8 +3727,12 @@ xui_menu() {
 readonly LD_CERT=$LD_DIR/cert.pem
 readonly LD_CERT_KEY=$LD_DIR/key.pem
 readonly LD_LINKS=$LD_DIR/links.txt
+readonly LD_SYSCTL=/etc/sysctl.d/93-server-harden-landing.conf
+# 旧 nat-node.sh 的部署（已并入本菜单，可一键迁移）
+readonly NN_DIR=/etc/nat-node
+readonly NN_INITD=/etc/init.d/nat-node
 LD_OLD_PORTS=""
-readonly LD_VARS=(LD_SS LD_PORT LD_KEY LD_ALLOW LD_V6
+readonly LD_VARS=(LD_SS LD_PORT LD_SS_PUB LD_KEY LD_ALLOW LD_V6
   LD_VL LD_VL_PORT LD_VL_PUB LD_VL_UUID LD_VL_SNI LD_VL_PRIV LD_VL_PBK LD_VL_SID
   LD_AT LD_AT_PORT LD_AT_PUB LD_AT_PASS
   LD_HY LD_HY_PORT LD_HY_PUB LD_HY_PASS
@@ -3166,10 +3740,12 @@ readonly LD_VARS=(LD_SS LD_PORT LD_KEY LD_ALLOW LD_V6
 
 ld_installed() { [[ -x $LD_BIN ]]; }
 ld_version() { "${1:-$LD_BIN}" version 2>/dev/null | awk 'NR==1{print $3}'; }
-ld_active() { has_systemd && systemctl is-active --quiet "$LD_UNIT" 2>/dev/null; }
+ld_active() { svc_active "$LD_UNIT"; }
 ld_test() { "$1" check -c "$2" &>/dev/null; }
 ld_any() { ((LD_SS + LD_VL + LD_AT + LD_HY > 0)); }
-ld_direct() { ((LD_VL + LD_AT + LD_HY > 0)); }
+# SS 不限来源时也给客户端直连用（NAT 小鸡）；限了中转机 IP 就只作落地出口
+ld_ss_client() { ((LD_SS)) && [[ -z $LD_ALLOW ]]; }
+ld_direct() { ((LD_VL + LD_AT + LD_HY > 0)) || ld_ss_client; }
 ld_tls() { ((LD_AT + LD_HY > 0)); }
 
 ld_arch() {
@@ -3225,7 +3801,7 @@ ld_ports_list() {
 }
 ld_summary() {
   local s=() out
-  ((LD_SS)) && s+=("SS-2022 $LD_PORT")
+  ((LD_SS)) && s+=("SS-2022 $(ld_pp "$LD_PORT" "$LD_SS_PUB")")
   ((LD_VL)) && s+=("VLESS-Reality $(ld_pp "$LD_VL_PORT" "$LD_VL_PUB")")
   ((LD_AT)) && s+=("AnyTLS $(ld_pp "$LD_AT_PORT" "$LD_AT_PUB")")
   ((LD_HY)) && s+=("Hysteria2 $(ld_pp "$LD_HY_PORT" "$LD_HY_PUB")/udp")
@@ -3237,12 +3813,17 @@ ld_summary() {
 ld_install_bin() {
   local want=${1:-} arch rel tag asset url sha tmp new cur=""
   arch=$(ld_arch) || { err "sing-box 不支持该架构：$(uname -m)"; return 1; }
-  apt_install curl jq || return 1
+  pkg_install curl jq || return 1
   rel=$(curl -fsSL --max-time 20 "https://api.github.com/repos/$LD_REPO/releases/${want:+tags/}${want:-latest}")
   [[ -n $rel ]] || { err "获取版本信息失败（GitHub API）"; return 1; }
   tag=$(jq -r .tag_name <<<"$rel")
-  asset="sing-box-${tag#v}-linux-$arch.tar.gz"
-  url=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .browser_download_url' <<<"$rel")
+  # Alpine 用 musl 静态版（1.14 起普通版依赖 glibc）；旧版本没有 musl 包时退回普通版
+  local cand=("sing-box-${tag#v}-linux-$arch.tar.gz")
+  ((IS_ALPINE)) && cand=("sing-box-${tag#v}-linux-$arch-musl.tar.gz" "${cand[@]}")
+  for asset in "${cand[@]}"; do
+    url=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .browser_download_url' <<<"$rel")
+    [[ -n $url ]] && break
+  done
   sha=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest // empty' <<<"$rel")
   [[ -n $url ]] || { err "$tag 中没有 $asset"; return 1; }
   if ld_installed; then
@@ -3250,11 +3831,11 @@ ld_install_bin() {
     info "当前 sing-box $cur，目标 $tag"
     [[ $cur == "${tag#v}" ]] && { confirm "已是该版本，仍要重新安装？" N || return 0; }
   fi
-  if (($(df -Pm / | awk 'NR==2{print $4}') < 100)); then
-    err "根分区剩余空间不足 100M"; return 1
+  # 安装包约 32M、二进制约 90M：临时目录放 /var/tmp（小内存机器的 /tmp 可能在内存里），只解出 sing-box
+  tmp=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d)
+  if (($(df -Pm "$tmp" | awk 'NR==2{print $4}') < 160)); then
+    err "临时目录所在分区剩余空间不足 160M"; rm -rf "$tmp"; return 1
   fi
-
-  tmp=$(mktemp -d)
   info "下载 sing-box $tag ..."
   if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/pkg" "$url"; then
     err "下载失败"; rm -rf "$tmp"; return 1
@@ -3268,16 +3849,19 @@ ld_install_bin() {
     warn "GitHub 未提供该文件的校验值（较早的版本常见）"
     confirm "仍然安装？" N || { rm -rf "$tmp"; return 1; }
   fi
-  new=$tmp/sing-box-${tag#v}-linux-$arch/sing-box
-  tar -xzf "$tmp/pkg" -C "$tmp" 2>/dev/null
-  [[ -x $new ]] && "$new" version &>/dev/null || { err "解压失败或二进制无法运行"; rm -rf "$tmp"; return 1; }
+  new=$tmp/sing-box
+  tar -xzOf "$tmp/pkg" "${asset%.tar.gz}/sing-box" >"$new" 2>/dev/null
+  rm -f "$tmp/pkg"
+  chmod 755 "$new"
+  "$new" version &>/dev/null || { err "解压失败或二进制无法运行"; rm -rf "$tmp"; return 1; }
 
   # 已有配置时先用新二进制校验，不兼容就不替换
   if [[ -s $LD_JSON ]] && ! ld_test "$new" "$LD_JSON"; then
     err "sing-box $tag 无法加载当前配置（版本过旧或配置格式已变），未替换，仍为 ${cur:-旧版}"
     rm -rf "$tmp"; return 1
   fi
-  install -m 755 "$new" "$LD_BIN.new" && mv -f "$LD_BIN.new" "$LD_BIN"
+  # 同一分区内 mv 是原子替换，不多占一份空间；替换运行中的二进制也不会 Text file busy
+  mv -f "$new" "$LD_BIN" || { err "安装失败"; rm -rf "$tmp"; return 1; }
   rm -rf "$tmp"
   ok "已安装 sing-box $(ld_version)"
 }
@@ -3286,7 +3870,7 @@ ld_install_bin() {
 ld_pick_version() {
   ld_ready || return 1
   local tags v
-  apt_install curl jq || return 1
+  pkg_install curl jq || return 1
   mapfile -t tags < <(curl -fsSL --max-time 20 "https://api.github.com/repos/$LD_REPO/releases?per_page=40" |
     jq -r '.[] | select(.prerelease | not) | .tag_name' | head -n 10)
   ((${#tags[@]})) || { err "获取版本列表失败（GitHub API）"; return 1; }
@@ -3324,7 +3908,7 @@ ld_listen() { if [[ -s /proc/net/if_inet6 ]]; then echo "::"; else echo "0.0.0.0
 ld_config() {
   local cert="" key=""
   if ld_tls; then cert=$(<"$LD_CERT") && key=$(<"$LD_CERT_KEY") || return 1; fi
-  jq -n --argjson v6 "$LD_V6" --arg l "$(ld_listen)" \
+  jq -n --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
     --argjson ss "$LD_SS" --arg port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" \
     --argjson vl "$LD_VL" --arg vlp "$LD_VL_PORT" --arg uuid "$LD_VL_UUID" --arg sni "$LD_VL_SNI" \
     --arg priv "$LD_VL_PRIV" --arg sid "$LD_VL_SID" \
@@ -3333,10 +3917,10 @@ ld_config() {
     --arg cn "$LD_CN" --arg cert "$cert" --arg ckey "$key" '
     (if $v6 == 1 then "prefer_ipv4" else "ipv4_only" end) as $strategy |
     {enabled: true, server_name: $cn, certificate: $cert, key: $ckey} as $tls | {
-    log: {level: "warn"},
+    log: {level: $loglevel},
     dns: {servers: [{type: "local", tag: "local"}], strategy: $strategy},
     inbounds: (
-      (if $ss == 1 then [{type: "shadowsocks", tag: "ss-in", listen: "0.0.0.0", listen_port: ($port | tonumber),
+      (if $ss == 1 then [{type: "shadowsocks", tag: "ss-in", listen: $l, listen_port: ($port | tonumber),
                           method: $method, password: $key}] else [] end) +
       (if $vl == 1 then [{type: "vless", tag: "vless-in", listen: $l, listen_port: ($vlp | tonumber),
                           users: [{uuid: $uuid, flow: "xtls-rprx-vision"}],
@@ -3361,18 +3945,77 @@ ld_config() {
   }'
 }
 
-# 小内存机器限制 Go 堆（软限制，超过只是更频繁 GC）
+# 按内存调优（128M 的 NAT 小鸡也能跑，实测四个入站全开空载约 58M）：
+#   GOMEMLIMIT 软限制 Go 堆（超过只是更频繁 GC）；≤512M 再用 GOGC=50 压低堆峰值
+#   ≤256M 日志只记致命错误（扫描流量多，小硬盘也不怕写满），其它记 warn
+#   Hysteria2 开启且内存 ≥256M 时调大 UDP 收发缓冲（quic-go 建议 7.5M），否则用系统默认
 ld_memlimit() {
   local m
   m=$(mem_mb)
-  if ((m <= 512)); then echo 64MiB
+  if ((m <= 256)); then echo 48MiB
+  elif ((m <= 512)); then echo 64MiB
   elif ((m <= 1024)); then echo 128MiB
   fi
 }
+ld_gogc() { (($(mem_mb) <= 512)) && echo 50; }
+ld_loglevel() { if (($(mem_mb) <= 256)); then echo fatal; else echo warn; fi; }
+ld_tune_desc() {
+  local lim gc
+  lim=$(ld_memlimit) gc=$(ld_gogc)
+  [[ -n $lim ]] || return 0
+  echo "内存 $(mem_mb)M：Go 堆上限 $lim${gc:+，GOGC=$gc}，日志 $(ld_loglevel)"
+}
+ld_udp_buf() {
+  if ((LD_HY)) && (($(mem_mb) >= 256)); then
+    printf '# 由 server-harden.sh 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
+    sysctl -p "$LD_SYSCTL" &>/dev/null
+    sysctl_persist
+  elif [[ -f $LD_SYSCTL ]]; then
+    rm -f "$LD_SYSCTL"
+    sysctl -qw net.core.rmem_max=212992 net.core.wmem_max=212992 &>/dev/null
+  fi
+  return 0
+}
 
 ld_unit() {
-  local lim
-  lim=$(ld_memlimit)
+  local lim gc env=""
+  lim=$(ld_memlimit) gc=$(ld_gogc)
+  env="${lim:+--env GOMEMLIMIT=$lim}${gc:+ --env GOGC=$gc}"
+  env=${env# }
+  # 引号要写在变量里：heredoc 中 ${x:+"..."} 的引号会被吃掉
+  [[ -n $env ]] && env="supervise_daemon_args=\"$env\""
+  if ((IS_ALPINE)); then
+    cat <<EOF
+#!/sbin/openrc-run
+# 由 server-harden.sh 生成
+name="$LD_UNIT"
+description="Landing / direct proxy sing-box (server-harden)"
+command="$LD_BIN"
+command_args="run -c $LD_JSON"
+command_user="$LD_USER:$LD_USER"
+supervisor=supervise-daemon
+$env
+respawn_delay=5
+respawn_max=0
+capabilities="^cap_net_bind_service"
+rc_ulimit="-n 1048576"
+output_log="/var/log/$LD_UNIT.log"
+error_log="/var/log/$LD_UNIT.log"
+
+depend() {
+  need net
+  after firewall
+}
+
+start_pre() {
+  checkpath -f -m 0640 -o $LD_USER:$LD_USER "/var/log/$LD_UNIT.log"
+  # 日志级别 warn，仍防止无限增长
+  [ \$(wc -c <"/var/log/$LD_UNIT.log") -lt 1048576 ] || : >"/var/log/$LD_UNIT.log"
+  "$LD_BIN" check -c "$LD_JSON"
+}
+EOF
+    return
+  fi
   cat <<EOF
 # 由 server-harden.sh 生成
 [Unit]
@@ -3385,6 +4028,7 @@ DynamicUser=yes
 LoadCredential=config.json:$LD_JSON
 ExecStart=$LD_BIN run -c \${CREDENTIALS_DIRECTORY}/config.json
 ${lim:+Environment=GOMEMLIMIT=$lim
+}${gc:+Environment=GOGC=$gc
 }AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
@@ -3413,16 +4057,23 @@ ld_apply() {
     rm -f "$LD_JSON.new"; return 1
   fi
   mv -f "$LD_JSON.new" "$LD_JSON"
+  if ((IS_ALPINE)); then
+    # 没有 DynamicUser / LoadCredential：固定系统用户运行，配置对它只读
+    id "$LD_USER" &>/dev/null || {
+      addgroup -S "$LD_USER" 2>/dev/null
+      adduser -S -D -H -h /var/empty -s /sbin/nologin -G "$LD_USER" "$LD_USER" 2>/dev/null; }
+    chown "root:$LD_USER" "$LD_DIR" "$LD_JSON" && chmod 750 "$LD_DIR" && chmod 640 "$LD_JSON"
+  fi
   ld_unit >"$LD_UNIT_FILE"
-  systemctl daemon-reload
-  systemctl enable "$LD_UNIT" &>/dev/null
-  systemctl restart "$LD_UNIT"
+  ((IS_ALPINE)) && chmod 755 "$LD_UNIT_FILE"
+  ld_udp_buf
+  svc_enable_restart "$LD_UNIT"
   sleep 2
   if ld_active; then
     ok "sing-box $(ld_version) 已启动：$(ld_summary)"
   else
     err "启动失败，最近日志："
-    journalctl -u "$LD_UNIT" -n 20 --no-pager -q 2>/dev/null | sed 's/^/    /'
+    svc_logs "$LD_UNIT" 20 | sed 's/^/    /'
     return 1
   fi
 }
@@ -3474,11 +4125,19 @@ ld_fw_all() {
 
 ld_ensure_ntp() {
   [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] && { ok "系统时间已同步"; return 0; }
-  if systemd-detect-virt -cq 2>/dev/null; then
+  if in_container; then
     warn "容器虚拟化无法自行校时，请确认宿主机时间准确（SS-2022 要求误差 30 秒内）"; return 0
   fi
+  if ((IS_ALPINE)); then
+    pidof chronyd ntpd &>/dev/null && { ok "NTP 时间同步服务运行中"; return 0; }
+    pkg_install chrony || return 1
+    svc_enable chronyd
+    svc_start chronyd
+    ok "已开启 chrony 时间同步（SS-2022 要求两端时间误差在 30 秒内）"
+    return 0
+  fi
   if ! systemctl is-active --quiet chrony 2>/dev/null; then
-    apt_install systemd-timesyncd || return 1
+    pkg_install systemd-timesyncd || return 1
     timedatectl set-ntp true 2>/dev/null
   fi
   ok "已开启 NTP 时间同步（SS-2022 要求两端时间误差在 30 秒内）"
@@ -3508,7 +4167,11 @@ ld_port_conflict() {
 
 ld_deploy() {
   title "落地机 / 直连节点：部署 / 重新配置"
-  has_systemd || { err "需要 systemd"; return 1; }
+  has_init || { err "需要 systemd 或 OpenRC"; return 1; }
+  if nn_detected && ! [[ -s $LD_CONF ]]; then
+    warn "检测到旧 nat-node.sh 的节点（端口可能冲突）"
+    confirm "直接迁移它（密钥不变）而不是新建？" Y && { ld_import_natnode; return; }
+  fi
   if [[ -f $LD_UNIT_FILE ]] && ! grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
     err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
   fi
@@ -3518,7 +4181,7 @@ ld_deploy() {
   LD_OLD_PORTS=" $(ld_ports_list)"
   cat <<'EOF'
   一个 sing-box 进程，入站可任选：
-    1) SS-2022（TCP + UDP）：落地出口，给中转机 3x-ui 的出站连接，只放行中转机 IP
+    1) SS-2022（TCP + UDP）：落地出口给中转机 3x-ui 出站连接（可只放行中转机 IP），或不限来源直连
     2) VLESS-Reality（TCP） 3) AnyTLS（TCP） 4) Hysteria2（UDP）：客户端直连
   NAT 机请先在商家面板确认端口转发（内网端口 → 公网端口）；Hysteria2 走 UDP，可与 VLESS 共用端口号。
   以下各项回车保留 [] 中的当前值。
@@ -3538,13 +4201,11 @@ EOF
 
   if ((LD_SS)); then
     echo; info "SS-2022（$LD_METHOD）"
-    [[ -n $LD_PORT ]] || LD_PORT=$(rand_free_port)
-    read -rp "监听端口 [$LD_PORT]: " v
-    v=${v:-$LD_PORT}
-    ld_valid_port "$v" || { err "端口无效"; return 1; }
-    ld_port_busy tcp "$v" && { err "端口 $v 已被占用"; return 1; }
-    LD_PORT=$v
+    ld_ask_port "SS-2022（TCP + UDP）" tcp "${LD_PORT:-$(rand_free_port)}" "$LD_SS_PUB" || return 1
+    ld_port_busy udp "$P_IN" && { err "udp 端口 $P_IN 已被占用"; return 1; }
+    LD_PORT=$P_IN LD_SS_PUB=$P_PUB
     echo "中转机 IP：本机防火墙只对这些来源放行该端口（安全组之外再加一层，可写网段）"
+    echo "         不限来源时 SS 也可给客户端直连（会输出 ss:// 链接）"
     read -rp "中转机 IP，空格分隔（- 清空=不限来源）[${LD_ALLOW:-不限}]: " v
     if [[ $v == - ]]; then LD_ALLOW=""
     elif [[ -n $v ]]; then
@@ -3602,7 +4263,7 @@ EOF
   info "入站：$(ld_summary)"
   ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
   ld_direct && info "节点地址 $LD_ADDR"
-  info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；内存 $(mem_mb)M，限制 Go 堆 $(ld_memlimit)")"
+  info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   confirm "应用？" Y || return
 
   ld_save
@@ -3617,7 +4278,7 @@ EOF
   elif ((LD_SS)) && [[ -n $LD_ALLOW ]]; then
     warn "未启用 UFW / firewalld，SS-2022 的来源限制只能依靠云厂商安全组"
   fi
-  ((LD_SS)) && warn "云厂商安全组需放行 TCP + UDP $LD_PORT（只对中转机 IP）"
+  ((LD_SS)) && warn "云厂商安全组需放行 TCP + UDP $LD_PORT$([[ -n $LD_ALLOW ]] && echo "（只对中转机 IP）")"
   ld_direct && warn "NAT 机需在商家面板把公网端口转发到上面的内网端口；普通 VPS 在安全组放行：$(ld_ports_list)"
   ((LD_SS)) && ld_ensure_ntp
   ld_show_info
@@ -3635,16 +4296,16 @@ ld_show_info() {
 }
 
 ld_relay_info() {
-  local ip name link
-  ip=$(net_probe 4); ip=${ip:-$(local_ip4)}
+  local ip name link port=${LD_SS_PUB:-$LD_PORT}
+  ip=${LD_ADDR:-$(net_probe 4)}; ip=${ip:-$(local_ip4)}
   name="landing-$(hostname -s)"
-  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$ip:$LD_PORT#$name"
+  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$ip:$port#$name"
   title "中转机（3x-ui）配置"
-  echo "  地址 $ip  端口 $LD_PORT  加密 $LD_METHOD"
+  echo "  地址 $ip  端口 $port  加密 $LD_METHOD"
   echo "  密钥 $LD_KEY"
   echo
   echo "  ${C_W}1. 添加出站${C_0}：面板 → Xray 设置 → 出站 → 添加出站 → JSON，粘贴："
-  jq -n --arg tag "$name" --arg ip "$ip" --argjson port "$LD_PORT" --arg m "$LD_METHOD" --arg k "$LD_KEY" \
+  jq -n --arg tag "$name" --arg ip "$ip" --argjson port "$port" --arg m "$LD_METHOD" --arg k "$LD_KEY" \
     '{tag: $tag, protocol: "shadowsocks", settings: {servers: [{address: $ip, port: $port, method: $m, password: $k}]}}' |
     sed 's/^/    /'
   echo "     （也可以在同一处用链接导入：$link）"
@@ -3667,6 +4328,8 @@ ld_client_info() {
     ((LD_VL)) && printf '%s\n\n' "vless://$LD_VL_UUID@$h:${LD_VL_PUB:-$LD_VL_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$LD_VL_SNI&fp=chrome&pbk=$LD_VL_PBK&sid=$LD_VL_SID&type=tcp#$(ld_urlenc "$LD_NAME-vless")"
     ((LD_AT)) && printf '%s\n\n' "anytls://$LD_AT_PASS@$h:${LD_AT_PUB:-$LD_AT_PORT}/?sni=$LD_CN&insecure=1#$(ld_urlenc "$LD_NAME-anytls")"
     ((LD_HY)) && printf '%s\n\n' "hysteria2://$LD_HY_PASS@$h:${LD_HY_PUB:-$LD_HY_PORT}/?sni=$LD_CN&alpn=h3&insecure=1&pinSHA256=$fp#$(ld_urlenc "$LD_NAME-hy2")"
+    # SIP002：2022 系列的 userinfo 用 URL 编码明文（不用 base64）
+    ld_ss_client && printf '%s\n\n' "ss://$LD_METHOD:$(ld_urlenc "$LD_KEY")@$h:${LD_SS_PUB:-$LD_PORT}#$(ld_urlenc "$LD_NAME-ss")"
     title "mihomo / Clash Meta（proxies 段）"
     ((LD_VL)) && cat <<EOF
   - name: $LD_NAME-vless
@@ -3706,6 +4369,15 @@ EOF
     skip-cert-verify: true
     fingerprint: $fp
 EOF
+    ld_ss_client && cat <<EOF
+  - name: $LD_NAME-ss
+    type: ss
+    server: $LD_ADDR
+    port: ${LD_SS_PUB:-$LD_PORT}
+    cipher: $LD_METHOD
+    password: "$LD_KEY"
+    udp: true
+EOF
     echo
     [[ -n $fp ]] && echo "自签证书 SHA256：$fp（客户端支持固定证书时填上，比单纯跳过验证安全）"
   } | (umask 077; tee "$LD_LINKS")
@@ -3731,14 +4403,15 @@ ld_status() {
   ld_load
   if ld_installed && [[ -s $LD_CONF ]] && ld_any; then
     local pid rss=""
-    pid=$(systemctl show -p MainPID --value "$LD_UNIT" 2>/dev/null)
+    pid=$(svc_pid "$LD_UNIT" "${LD_BIN##*/}")
     [[ -n $pid && $pid != 0 ]] && rss=$(awk '/^VmRSS/{printf "%dM", $2 / 1024}' "/proc/$pid/status" 2>/dev/null)
     info "sing-box $(ld_version)，服务$(ld_active && echo 运行中 || echo 未运行)${rss:+，内存 $rss}"
     info "入站：$(ld_summary)"
     ((LD_SS)) && info "SS-2022 来源 ${LD_ALLOW:-不限}，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
-    info "出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")"
+    info "出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   else
     info "未部署"
+    nn_detected && warn "检测到旧 nat-node.sh 的节点，可用 9) 迁移到本菜单（密钥与证书不变，客户端无需改动）"
   fi
 }
 
@@ -3748,13 +4421,63 @@ ld_uninstall() {
   confirm "停止服务并删除 sing-box 程序、配置、证书与防火墙规则？" N || return
   ld_load
   if [[ -f $LD_UNIT_FILE ]] && grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
-    systemctl disable --now "$LD_UNIT" &>/dev/null
-    rm -f "$LD_UNIT_FILE"
-    systemctl daemon-reload
+    svc_disable_now "$LD_UNIT"
+    rm -f "$LD_UNIT_FILE" "/var/log/$LD_UNIT.log"
+    svc_daemon_reload
   fi
   ld_fw_all delete
   rm -rf "$LD_BIN" "$LD_LEGACY_XRAY" "$LD_DIR" "$LD_CONF"
+  [[ -f $LD_SYSCTL ]] && { rm -f "$LD_SYSCTL"; sysctl -qw net.core.rmem_max=212992 net.core.wmem_max=212992 &>/dev/null; }
   ok "已卸载"
+}
+
+# ---- 从旧 nat-node.sh 迁移 ----
+nn_detected() { [[ -s $NN_DIR/node.conf ]] && grep -q 'nat-node.sh' "$NN_INITD" 2>/dev/null; }
+
+ld_import_natnode() {
+  title "从 nat-node.sh 迁移"
+  nn_detected || { info "没有检测到 nat-node.sh 的部署"; return 0; }
+  if ld_installed && [[ -s $LD_CONF ]] && ld_load && ld_any; then
+    err "本机已部署落地机 / 直连节点，为避免覆盖，请先卸载其中一个"; return 1
+  fi
+  local conv
+  # 在子 shell 里读旧配置（POSIX sh 语法），转成本菜单的变量；SS 方法两边相同
+  conv=$( # shellcheck disable=SC1091
+    VL_ON=0 AT_ON=0 HY_ON=0 SS_ON=0
+    . "$NN_DIR/node.conf" 2>/dev/null || exit 1
+    printf 'LD_SS=%q LD_PORT=%q LD_SS_PUB=%q LD_KEY=%q LD_ALLOW="" LD_V6=1\n' "${SS_ON:-0}" "${SS_PORT:-}" "${SS_PUB:-}" "${SS_KEY:-}"
+    printf 'LD_VL=%q LD_VL_PORT=%q LD_VL_PUB=%q LD_VL_UUID=%q LD_VL_SNI=%q LD_VL_PRIV=%q LD_VL_PBK=%q LD_VL_SID=%q\n' \
+      "${VL_ON:-0}" "${VL_PORT:-}" "${VL_PUB:-}" "${VL_UUID:-}" "${VL_SNI:-}" "${VL_PRIV:-}" "${VL_PBK:-}" "${VL_SID:-}"
+    printf 'LD_AT=%q LD_AT_PORT=%q LD_AT_PUB=%q LD_AT_PASS=%q\n' "${AT_ON:-0}" "${AT_PORT:-}" "${AT_PUB:-}" "${AT_PASS:-}"
+    printf 'LD_HY=%q LD_HY_PORT=%q LD_HY_PUB=%q LD_HY_PASS=%q\n' "${HY_ON:-0}" "${HY_PORT:-}" "${HY_PUB:-}" "${HY_PASS:-}"
+    printf 'LD_ADDR=%q LD_CN=%q LD_NAME=%q\n' "${ADDR:-}" "${CERT_CN:-}" "${NAME:-}"
+  ) || { err "读取 $NN_DIR/node.conf 失败"; return 1; }
+  ld_load /dev/null
+  eval "$conv"
+  ld_any || { err "旧配置里没有启用任何协议"; return 1; }
+  info "旧节点：$(ld_summary)"
+  info "迁移后密钥、端口、证书不变（出站仍允许 IPv6，与旧版一致），客户端无需改动"
+  confirm "停止 nat-node 并迁移？" Y || return 0
+  ld_installed || ld_install_bin || return 1
+  mkdir -p "$LD_DIR" && chmod 700 "$LD_DIR"
+  if [[ -s $NN_DIR/cert.pem && -s $NN_DIR/key.pem ]]; then
+    (umask 077; cp -f "$NN_DIR/cert.pem" "$LD_CERT"; cp -f "$NN_DIR/key.pem" "$LD_CERT_KEY")
+  fi
+  ld_save
+  svc_stop nat-node
+  if ! ld_apply; then
+    err "迁移失败，已恢复 nat-node 服务"
+    svc_start nat-node
+    rm -f "$LD_CONF"
+    return 1
+  fi
+  svc_disable_now nat-node
+  rm -rf "$NN_INITD" "$NN_DIR" /var/log/nat-node.log "$STATE_DIR/nat-node.sh" /usr/local/bin/nat-node
+  # 旧 sing-box 二进制只有 nat-node 用
+  [[ -x /usr/local/bin/sing-box ]] && ! pgrep -x sing-box >/dev/null && rm -f /usr/local/bin/sing-box
+  deluser natnode &>/dev/null; delgroup natnode &>/dev/null
+  ok "已迁移，nat-node 已移除"
+  ld_show_info
 }
 
 landing_menu() {
@@ -3768,6 +4491,7 @@ landing_menu() {
   echo "  6) 重启服务"
   echo "  7) 最近日志"
   echo "  8) 卸载"
+  nn_detected && echo "  9) 从旧 nat-node.sh 迁移"
   local c
   read -rp "选择（回车返回）: " c
   case $c in
@@ -3776,9 +4500,10 @@ landing_menu() {
     3) ld_rotate_key ;;
     4) ld_ready && ld_install_bin && ld_apply ;;
     5) ld_pick_version ;;
-    6) ld_ready && systemctl restart "$LD_UNIT" && sleep 2 && ld_active && ok "已重启" ;;
-    7) journalctl -u "$LD_UNIT" -n 50 --no-pager -q 2>/dev/null ;;
+    6) ld_ready && svc_restart "$LD_UNIT" && sleep 2 && ld_active && ok "已重启" ;;
+    7) svc_logs "$LD_UNIT" 50 ;;
     8) ld_uninstall ;;
+    9) ld_import_natnode ;;
   esac
 }
 
@@ -3794,26 +4519,33 @@ security_status() {
   [[ -s $AUTH_KEYS ]] && ssh-keygen -lf "$AUTH_KEYS" 2>/dev/null | sed 's/^/      - /'
 
   echo "${C_W}账户${C_0}"
-  local uid0 empty sudoers
-  sudoers=$(getent group sudo | cut -d: -f4)
-  [[ -n $sudoers ]] && warn "  sudo 组成员：$sudoers（本机仅用 root，确认是否预期）" || ok "  sudo 组无成员"
+  local uid0 empty sudoers g rootpw
+  # Alpine 的 wheel 组默认就有 root，只看其它成员
+  local others=""
+  for g in sudo wheel; do
+    sudoers=$(getent group "$g" | cut -d: -f4 | tr ',' '\n' | grep -vx root | paste -sd, -)
+    [[ -n $sudoers ]] && { warn "  $g 组成员：$sudoers（本机仅用 root，确认是否预期）"; others=1; }
+  done
+  [[ -n $others ]] || ok "  sudo / wheel 组无 root 以外的成员"
   uid0=$(awk -F: '$3==0 && $1!="root"{print $1}' /etc/passwd | paste -sd' ')
   empty=$(awk -F: '$2==""{print $1}' /etc/shadow | paste -sd' ')
   [[ -n $uid0 ]] && warn "  除 root 外的 UID 0 账户：$uid0" || ok "  无其它 UID 0 账户"
   [[ -n $empty ]] && warn "  空密码账户：$empty" || ok "  无空密码账户"
-  [[ $(passwd -S root 2>/dev/null | awk '{print $2}') == P ]] && ok "  root 已设置密码" || warn "  root 未设置密码或已锁定"
+  # 直接看 shadow（busybox passwd 没有 -S）：$ 开头为可用的密码哈希
+  rootpw=$(awk -F: '$1 == "root" {print $2}' /etc/shadow 2>/dev/null)
+  [[ $rootpw == \$* ]] && ok "  root 已设置密码" || warn "  root 未设置密码或已锁定"
 
   echo "${C_W}防护${C_0}"
-  if has_systemd && systemctl is-active --quiet fail2ban 2>/dev/null; then
+  if svc_active fail2ban; then
     ok "  Fail2ban 运行中，sshd 当前封禁 $(fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/{gsub(/[ \t]/,"",$2);print $2}') 个 IP"
   else warn "  Fail2ban 未运行"; fi
   if ufw_active; then ok "  UFW 已启用"
   elif firewalld_active; then ok "  firewalld 已启用"
   else warn "  未检测到 UFW / firewalld"; fi
-  if [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]] && grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades; then
+  if auto_updates_on; then
     local uu_at; uu_at=$(uu_current_at)
     local uu_rb; uu_rb=$(uu_reboot_at)
-    ok "  自动安全更新已开启（${uu_at:+每天 $uu_at}${uu_at:-apt 默认时间}，${uu_rb:+需要时 $uu_rb 自动重启}${uu_rb:-不自动重启}）"
+    ok "  自动$( ((IS_ALPINE)) && echo 更新 || echo 安全更新)已开启（$([[ -n $uu_at ]] && echo "每天 $uu_at" || echo "apt 默认时间")，$([[ -n $uu_rb ]] && echo "需要时 $uu_rb 自动重启" || echo "不自动重启")）"
   else warn "  自动安全更新未开启"; fi
   [[ -f $SYSCTL_FILE ]] && ok "  sysctl 加固已应用" || warn "  sysctl 未加固"
   if command -v docker >/dev/null; then
@@ -3831,6 +4563,9 @@ security_status() {
   else warn "  未配置 Swap（内存 $(mem_mb) MB，菜单 27 可自动设置）"; fi
   if ! v6_stack || v6_disabled; then info "  IPv6 已禁用"
   else info "  IPv6 已启用，$(gai_v4_first && echo "IPv4 优先" || echo "默认优先级")"; fi
+  if ((IS_ALPINE)) && grep -q '# server-harden:' "$CRONTAB" 2>/dev/null && ! pidof crond &>/dev/null; then
+    warn "  crond 未运行，Telegram 告警 / 每日摘要 / 自动更新不会执行（rc-service crond start）"
+  fi
   if et_installed; then
     et_load
     et_active && ok "  EasyTier 运行中（网络 $ET_NAME，private_mode）" || warn "  EasyTier 已安装但未运行"
@@ -3840,14 +4575,16 @@ security_status() {
     ld_active && ok "  落地机 / 直连节点 sing-box 运行中（$(ld_summary)）" || warn "  落地机 / 直连节点已安装但未运行"
   fi
 
-  if has_systemd; then
+  if ssh_log_ok; then
     local fails
     fails=$(ssh_fail_sources | awk '{s+=$1; n++} END{printf "%d 次，来自 %d 个 IP", s, n}')
     info "  近 24 小时 SSH 失败尝试：$fails"
-    echo "${C_W}最近 5 次成功登录（7 天内）${C_0}"
-    ssh_journal --since "7 days ago" -o short-iso | grep 'Accepted ' | tail -n 5 |
+    echo "${C_W}最近 5 次成功登录（7 天内$(has_systemd || echo "，syslog 轮转后更早的看不到")）${C_0}"
+    ssh_log $((7 * 86400)) | grep ' Accepted ' | tail -n 5 |
       awk '{for(i=1;i<=NF;i++){if($i=="Accepted")m=$(i+1); if($i=="for")u=$(i+1); if($i=="from")ip=$(i+1)}
             printf "    %s  %-10s %-10s %s\n", substr($1,1,19), u, m, ip}'
+  else
+    info "  没有 journald / syslog，无法统计 SSH 登录（Alpine：rc-update add syslog boot && rc-service syslog start）"
   fi
   echo "${C_W}监听端口${C_0}"
   ss -Htulnp 2>/dev/null | awk '{split($5,a,":"); printf "    %-4s %-28s %s\n", $1, $5, $7}' | sort -u
@@ -3913,7 +4650,7 @@ EOF
   fi
   confirm "开启自动安全更新？" Y && setup_auto_updates
   confirm "内核网络参数加固？" Y && setup_sysctl
-  if ! systemd-detect-virt -cq 2>/dev/null && ! swapon --show --noheadings 2>/dev/null | grep . >/dev/null; then
+  if ! in_container && ! swapon --show --noheadings 2>/dev/null | grep . >/dev/null; then
     confirm "没有 Swap，按内存与硬盘自动创建？" Y && swap_auto
   fi
   confirm "修改 root 密码？" Y && change_root_password
@@ -3940,7 +4677,8 @@ ri_preflight() {
   [[ $EUID -eq 0 ]] || ri_die "请以 root 运行"
   # shellcheck disable=SC1091
   OS_ID=$(. /etc/os-release 2>/dev/null && echo "${ID:-}")
-  [[ $OS_ID == debian || $OS_ID == ubuntu ]] || ri_die "当前系统需为 Debian / Ubuntu（用于生成 GRUB 启动项）"
+  [[ $OS_ID == debian || $OS_ID == ubuntu ]] ||
+    ri_die "当前系统需为 Debian / Ubuntu（依赖 update-grub / grub-reboot 与 debian-archive-keyring）；Alpine 请用商家面板重装"
   ARCH=$(dpkg --print-architecture)
   [[ $ARCH == amd64 || $ARCH == arm64 ]] || ri_die "不支持的架构：$ARCH"
   if systemd-detect-virt -cq 2>/dev/null || [[ -d /proc/vz && ! -d /proc/bc ]]; then
@@ -4352,8 +5090,8 @@ EOF
 )
 
 # ---------- 26. 快捷命令 v ----------
-# /usr/local/bin/v 是共用启动器（v.sh，POSIX sh）：可选择服务器加固或 NAT 节点，每次运行拉取最新版，
-# 网络不通时用本地缓存。nat-node.sh 也会安装同一个启动器。
+# /usr/local/bin/v 是启动器（v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
+# v nat 直达落地机 / 直连节点。
 launcher_ok() { grep -Fx "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" >/dev/null 2>&1; }
 launcher_ours() { grep -E 'server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
 
@@ -4364,7 +5102,7 @@ ensure_shortcut() {
   if [[ -e $SHORTCUT ]] && ! launcher_ours; then
     warn "$SHORTCUT 已被其它程序占用，未安装快捷命令"; return 1
   fi
-  command -v curl >/dev/null || apt_install curl || return 1
+  command -v curl >/dev/null || pkg_install curl || return 1
   local tmp fresh=1
   [[ -e $SHORTCUT ]] && fresh=0
   tmp=$(mktemp)
@@ -4373,7 +5111,7 @@ ensure_shortcut() {
   else
     rm -f "$tmp"; warn "快捷命令下载失败（$LAUNCHER_URL），下次进入菜单再试"; return 1
   fi
-  ((fresh)) && ok "已安装快捷命令：以后在终端输入 ${C_W}v${C_0} 即可打开菜单（服务器加固 / NAT 节点，自动使用最新版）"
+  ((fresh)) && ok "已安装快捷命令：以后在终端输入 ${C_W}v${C_0} 即可打开菜单（自动使用最新版；v nat 直达落地机 / 直连节点）"
   return 0
 }
 
@@ -4483,6 +5221,8 @@ swap_create() {  # MB
     fi
   fi
   echo "$SWAP_FILE none swap sw 0 0  # server-harden" >>/etc/fstab
+  # Alpine：fstab 里的 swap 由 OpenRC 的 swap 服务在开机时挂载
+  ((IS_ALPINE)) && rc-service --exists swap 2>/dev/null && ! svc_enabled swap && svc_enable swap boot
   ok "已启用 ${mb} MB swap，开机自动挂载"
 }
 
@@ -4491,6 +5231,7 @@ swap_set_swappiness() {
   local v=$1
   printf '# 由 server-harden.sh 生成\nvm.swappiness = %s\nvm.vfs_cache_pressure = 50\n' "$v" >"$SWAP_SYSCTL"
   sysctl -p "$SWAP_SYSCTL" &>/dev/null && ok "vm.swappiness = $v"
+  sysctl_persist
 }
 
 swap_auto() {
@@ -4531,8 +5272,8 @@ swap_custom() {
 
 swap_menu() {
   title "Swap 虚拟内存"
-  if systemd-detect-virt -cq 2>/dev/null; then
-    warn "容器虚拟化（$(systemd-detect-virt -c)）通常不能自建 swap，由宿主机决定"
+  if in_container; then
+    warn "容器虚拟化（$(systemd-detect-virt -c 2>/dev/null || echo LXC / OpenVZ)）通常不能自建 swap，由宿主机决定"
   fi
   swap_show
   echo "  1) 自动设置（按内存与硬盘空间计算大小）"
@@ -4574,21 +5315,21 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
   10) UFW 防火墙（初始化）
   11) UFW 规则管理（端口、IP 白/黑名单）
   12) Docker 端口绕过 UFW 修复 / 开放容器端口
-  13) 自动安全更新
+  13) 自动安全更新$( ((IS_ALPINE)) && echo "（apk upgrade）")
   14) 内核网络参数加固
   15) Telegram 通知（SSH 登录 / 异常告警 / 开机 / 每日摘要）
  ${C_B}网络${C_0}
   16) BBR 拥塞控制
-  17) IPv4 优先 / IPv6 管理
+  17) IPv4 优先 / IPv6 管理$( ((IS_ALPINE)) && echo "（musl 不支持 IPv4 优先，可禁用 IPv6）")
   18) EasyTier 私有组网 / 中继
   19) Nginx + 3x-ui（Reality 伪装站 + 订阅）
-  20) 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2，支持 NAT 端口映射）
+  20) 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2，支持 NAT 端口映射，按内存调优）
  ${C_B}其它${C_0}
   21) 安全状态检查
   22) 一键加固向导
   23) 回滚 SSH 配置
  ${C_B}系统${C_0}
-  24) 重装为 Debian 13（清空系统盘）
+  24) 重装为 Debian 13（清空系统盘）$( ((IS_ALPINE)) && echo "（仅 Debian / Ubuntu）")
   25) 撤销已准备的重装
   26) 快捷命令 v（重新安装 / 移除）
   27) Swap 虚拟内存（按内存与硬盘自动定大小）
@@ -4642,11 +5383,12 @@ main() {
     --ipv6) ipv6_menu ;;
     --easytier) easytier_menu ;;
     --xui) xui_menu ;;
-    --landing) landing_menu ;;
+    --landing) ensure_shortcut; landing_menu ;;
+    --landing-info) ensure_shortcut; ld_ready && ld_show_info ;;
     --swap) swap_menu ;;
     -h|--help)
       cat <<'EOF'
-用法：bash server-harden.sh [选项]
+用法：bash server-harden.sh [选项]（Debian / Ubuntu / Alpine）
   （无参数）           交互菜单
   --status             仅输出安全状态
   --rollback           回滚 SSH 配置
@@ -4656,6 +5398,7 @@ main() {
   --easytier           EasyTier 私有组网 / 中继管理
   --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
   --landing            落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
+  --landing-info       打印节点链接 / 中转机配置
   --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 EOF
       ;;

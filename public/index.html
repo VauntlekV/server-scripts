@@ -185,7 +185,7 @@ footer a { color: inherit; }
   <p>服务器加固、一键重装、组网与节点部署脚本。直接从网上运行，无需上传文件。</p>
   <nav>
     <a href="#harden">server-harden.sh</a>
-    <a href="#nat">nat-node.sh</a>
+    <a href="#alpine">Alpine</a>
   </nav>
 </header>
 
@@ -194,12 +194,12 @@ footer a { color: inherit; }
 </div>
 
 <section id="harden">
-  <h2>server-harden.sh <span class="tag">Debian 12 / 13 · Ubuntu 24.04 / 26.04</span></h2>
+  <h2>server-harden.sh <span class="tag">Debian 12 / 13 · Ubuntu 24.04 / 26.04 · Alpine 3.18+</span></h2>
   <p>root 安全加固、Telegram 通知、IPv6 管理、EasyTier 组网、Nginx + 3x-ui、落地机 / 直连节点，以及一键重装 Debian 13。</p>
 
   <h3>运行</h3>
   <div class="cmd"><pre>bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
-<span class="c"># 首次运行后输入 v 即可再次打开菜单（v 里可选服务器加固 / NAT 节点）</span></pre><button type="button">复制</button></div>
+<span class="c"># 首次运行后输入 v 即可再次打开菜单；v nat 直达落地机 / 直连节点</span></pre><button type="button">复制</button></div>
 
   <h3>直达参数</h3>
   <table>
@@ -211,6 +211,7 @@ footer a { color: inherit; }
     <tr><td>--easytier</td><td>EasyTier 私有组网 / 中继</td></tr>
     <tr><td>--xui</td><td>Nginx + 3x-ui（Reality 伪装站 + 订阅）</td></tr>
     <tr><td>--landing</td><td>落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）</td></tr>
+    <tr><td>--landing-info</td><td>打印节点链接 / 中转机配置（等同 v nat --info）</td></tr>
     <tr><td>--swap</td><td>Swap 虚拟内存（按内存与硬盘自动定大小）</td></tr>
   </table>
   <div class="cmd"><pre>bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh) --status</pre><button type="button">复制</button></div>
@@ -224,42 +225,29 @@ footer a { color: inherit; }
     <li><b>EasyTier</b>：GitHub Release 安装（sha256 校验），组网节点或纯中继，systemd 托管，始终开启 private_mode</li>
     <li><b>Nginx + 3x-ui</b>：443 留给 Xray Reality，nginx 只听本地作回落并托管随机伪装站；certbot webroot 签证书；只填域名、节点名和流量，自动建好 VLESS + Reality 入站与客户端并输出订阅链接；面板只听 127.0.0.1，经 <code>ssh -L</code> 访问</li>
     <li><b>Swap</b>：按内存与根分区可用空间自动计算大小，已有 swap 计入总量；只管理本脚本创建的 /swapfile，可调整或删除</li>
-    <li><b>落地机 / 直连节点</b>：一个 sing-box 进程，入站任选：SS-2022 给中转机（只放行中转机 IP，打印 3x-ui 出站 JSON），VLESS-Reality / AnyTLS / Hysteria2 给客户端直连（支持 NAT「内网端口:公网端口」，打印分享链接与 mihomo 配置）；屏蔽 BT / SMTP / 内网，DynamicUser 运行，小内存自动限制 Go 堆</li>
+    <li><b>落地机 / 直连节点</b>：一个 sing-box 进程，入站任选：SS-2022 给中转机（可只放行中转机 IP，打印 3x-ui 出站 JSON）或不限来源直连，VLESS-Reality / AnyTLS / Hysteria2 给客户端直连；每个协议支持 NAT「内网端口:公网端口」，打印分享链接与 mihomo 配置；屏蔽 BT / SMTP / 内网，无特权用户运行；按内存调优（GOMEMLIMIT / GOGC / 日志级别 / UDP 缓冲），128M 内存的 NAT 小鸡也能跑；可从旧 nat-node.sh 一键迁移</li>
     <li><b>重装 Debian 13</b>：官方 netboot 安装器，签名校验，仅下次启动生效，可撤销</li>
   </ul>
 </section>
 
-<section id="nat">
-  <h2>nat-node.sh <span class="tag">Alpine 3.2x · OpenRC · 128M 内存</span></h2>
-  <p>低配 NAT 机一键节点：一个 sing-box 进程同时跑 VLESS-Reality、AnyTLS、Hysteria2、SS-2022（可任选）。POSIX sh，无需 bash / curl。</p>
-
-  <h3>运行</h3>
-  <div class="cmd"><pre>wget -qO nat-node.sh https://sh.vauntlek.cc/nat-node.sh &amp;&amp; sh nat-node.sh
-<span class="c"># 之后输入 v 即可再次打开菜单（Alpine 上回车默认进 NAT 节点）</span></pre><button type="button">复制</button></div>
-
-  <h3>直达参数</h3>
-  <table>
-    <tr><td>--info</td><td>再次打印节点分享链接与 mihomo 配置</td></tr>
-    <tr><td>--status</td><td>运行状态</td></tr>
-    <tr><td>--deploy</td><td>部署 / 重新配置</td></tr>
-    <tr><td>--upgrade</td><td>升级 sing-box</td></tr>
-    <tr><td>--uninstall</td><td>卸载</td></tr>
-  </table>
-  <div class="cmd"><pre>v nat --info</pre><button type="button">复制</button></div>
-
-  <h3>功能</h3>
+<section id="alpine">
+  <h2>Alpine <span class="tag">OpenRC · LXC / KVM · 128M 内存可用</span></h2>
+  <p>Alpine 默认没有 bash / curl，先装上再运行；首次运行会自动补齐 coreutils、iproute2 等 GNU 工具。原 nat-node.sh 已并入「落地机 / 直连节点」。</p>
+  <div class="cmd"><pre>apk add bash curl &amp;&amp; bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
+<span class="c"># 之后输入 v 打开菜单，v nat 直达节点，v nat --info 打印节点链接</span></pre><button type="button">复制</button></div>
   <ul class="feat">
-    <li><b>NAT 端口映射</b>：每个协议单独填「内网端口:公网端口」；Hy2 走 UDP，可与 VLESS 共用端口号；SS-2022 同一端口 TCP + UDP</li>
-    <li><b>省资源</b>：sing-box musl 静态版（sha256 校验），GOMEMLIMIT 限堆（实测约 13M），日志只记致命错误</li>
-    <li><b>安全</b>：supervise-daemon 托管、崩溃自动拉起，无特权用户运行；AnyTLS / Hy2 自签证书并给出指纹</li>
-    <li><b>输出</b>：部署后打印分享链接与 mihomo 配置，并存到 <code>/etc/nat-node/links.txt</code></li>
+    <li><b>服务与定时</b>：OpenRC supervise-daemon 托管，崩溃自动拉起；systemd 定时器换成 busybox crond，按目标时区换算触发时间</li>
+    <li><b>日志</b>：读 syslog（/var/log/messages），没开时自动开启；Fail2ban、SSH 统计、每日摘要都基于它</li>
+    <li><b>更新</b>：每天定时 apk upgrade，内核更新后标记需重启，可定时自动重启</li>
+    <li><b>登录通知</b>：Alpine 的 sshd 不带 PAM，改用 /etc/ssh/sshrc + ExposeAuthInfo，同样显示所用公钥</li>
+    <li><b>不支持</b>：IPv4 优先（musl 不读 gai.conf）、从 Alpine 发起重装 Debian 13</li>
+    <li><b>旧 nat-node</b>：nat-node.sh 已删除；在旧机器上运行上面的命令，检测到旧部署时可在落地机菜单一键迁移，密钥与证书不变</li>
   </ul>
 </section>
 
 <footer>
   脚本以纯文本发布，运行前可直接查看源码：
-  <a href="/server-harden.sh">server-harden.sh</a> ·
-  <a href="/nat-node.sh">nat-node.sh</a>
+  <a href="/server-harden.sh">server-harden.sh</a>
 </footer>
 
 </div>
