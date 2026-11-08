@@ -76,7 +76,10 @@ apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)
 
 ## 结构
 
-- `public/index.html` — 首页（使用说明，根路径直接返回）
+- `public/index.html` — 首页（根路径直接返回）：一屏展示安装命令（Debian / Ubuntu、Alpine 切换 + 复制）、菜单示意和六项功能；
+  直达参数、`curl | bash` 提醒、nat-node 迁移说明放在「高级参数」弹窗里。无构建步骤，纯 HTML/CSS/JS；
+  字体从 Google Fonts 非阻塞加载，加载不到时回落系统字体
+- `public/favicon.svg` — 网站图标
 - `public/server-harden.sh` — 脚本本体
 - `public/v.sh` — 快捷命令 `v` 启动器（每次运行拉取最新版，断网用 /root/.server-harden 下的缓存）
 - `public/_headers` — 以纯文本返回 `.sh`

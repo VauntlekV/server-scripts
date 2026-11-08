@@ -6,392 +6,384 @@
 <title>server-harden · 一行命令安顿新服务器</title>
 <meta name="description" content="一行命令完成服务器安全加固、Telegram 通知、节点部署与私有组网">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3efe7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151412" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- 非阻塞加载：字体加载不到（比如国内网络）时直接用系统字体，不卡渲染 -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&family=JetBrains+Mono:wght@400;600&display=swap" media="print" onload="this.media='all'">
 <style>
 :root {
-  --bg: #f5f6fb;
-  --surface: rgba(255, 255, 255, .72);
-  --surface-solid: #ffffff;
-  --text: #171a2b;
-  --muted: #646a82;
-  --border: rgba(23, 26, 43, .08);
-  --accent: #5b5bf0;
-  --accent-2: #12b5a6;
-  --accent-soft: rgba(91, 91, 240, .1);
-  --blob-1: #c9c8ff;
-  --blob-2: #b5f0e6;
-  --blob-3: #ffd9ec;
-  --code-bg: #14162a;
-  --code-text: #eef0ff;
-  --code-dim: #8b90b5;
-  --shadow: 0 1px 2px rgba(23, 26, 43, .04), 0 12px 32px -12px rgba(23, 26, 43, .14);
-  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --bg: #f3efe7;
+  --paper: #fbf9f4;
+  --ink: #1d1b17;
+  --soft: #5f5a50;
+  --faint: #8f897c;
+  --rule: #ddd6c8;
+  --accent: #c4512a;
+  --accent-ink: #a8401c;
+  --accent-wash: #f3dfd2;
+  --term: #1d1c19;
+  --term-bar: #2a2925;
+  --term-text: #ece6da;
+  --term-dim: #8a8478;
+  --term-head: #f0b866;
+  --term-key: #8fc7a8;
+  --term-acc: #ff8a5c;
+  --shadow: 0 1px 0 rgba(29, 27, 23, .04), 0 30px 60px -30px rgba(60, 40, 20, .35);
+  --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
   --sans: system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d0f1a;
-    --surface: rgba(28, 31, 50, .66);
-    --surface-solid: #1a1d2e;
-    --text: #eceefa;
-    --muted: #9599b3;
-    --border: rgba(255, 255, 255, .08);
-    --accent: #8f8fff;
-    --accent-2: #3fd9c8;
-    --accent-soft: rgba(143, 143, 255, .14);
-    --blob-1: #2c2a78;
-    --blob-2: #0d4a45;
-    --blob-3: #4a1d3c;
-    --code-bg: #07080f;
-    --code-text: #e7e9fb;
-    --code-dim: #6f7497;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 16px 40px -16px rgba(0, 0, 0, .6);
+    --bg: #151412;
+    --paper: #1d1c19;
+    --ink: #eee8dc;
+    --soft: #aaa293;
+    --faint: #7a7468;
+    --rule: #33302a;
+    --accent: #f07a4d;
+    --accent-ink: #ff9a70;
+    --accent-wash: #3a2219;
+    --term: #0f0e0c;
+    --term-bar: #1c1b18;
+    --shadow: 0 1px 0 rgba(0, 0, 0, .2), 0 30px 60px -30px rgba(0, 0, 0, .8);
   }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
-  min-height: 100vh;
-  min-height: 100dvh;
   background: var(--bg);
-  color: var(--text);
-  font: 15px/1.6 var(--sans);
+  color: var(--ink);
+  font: 15px/1.65 var(--sans);
   overflow-x: hidden;
+  /* 细微纸张颗粒 */
+  background-image: radial-gradient(rgba(120, 100, 70, .07) 1px, transparent 1px);
+  background-size: 22px 22px;
 }
-body::before, body::after {
-  content: "";
-  position: fixed;
-  z-index: -1;
-  border-radius: 50%;
-  filter: blur(90px);
-  opacity: .75;
-  pointer-events: none;
-}
-body::before {
-  width: 46vw; height: 46vw;
-  top: -14vw; left: -10vw;
-  background: radial-gradient(circle at 30% 30%, var(--blob-1), transparent 70%);
-}
-body::after {
-  width: 52vw; height: 52vw;
-  bottom: -22vw; right: -14vw;
-  background: radial-gradient(circle at 60% 40%, var(--blob-2), transparent 65%),
-              radial-gradient(circle at 20% 80%, var(--blob-3), transparent 60%);
-}
+a { color: inherit; }
+::selection { background: var(--accent); color: #fff; }
 
 .page {
-  max-width: 1160px;
+  max-width: 1180px;
   margin: 0 auto;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: 28px 24px 22px;
+  padding: 0 32px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
 }
 
-/* top bar */
-.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -.01em; }
-.logo {
-  width: 30px; height: 30px; border-radius: 9px;
-  display: grid; place-items: center;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff;
-  box-shadow: 0 6px 16px -6px var(--accent);
+/* ── 顶栏 ── */
+.top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 24px 0 0;
 }
-.bar-links { display: flex; gap: 6px; }
-.ghost {
-  font: inherit; font-size: 13.5px;
-  color: var(--muted);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  padding: 6px 12px;
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font: 600 15px var(--mono); letter-spacing: -.01em; }
+.brand img { width: 26px; height: 26px; display: block; }
+.top nav { display: flex; gap: 22px; font-size: 14px; }
+.link {
+  font: inherit; color: var(--soft);
+  background: none; border: 0; padding: 4px 0; cursor: pointer;
   text-decoration: none;
-  cursor: pointer;
-  transition: color .15s, background .15s, border-color .15s;
+  border-bottom: 1px solid transparent;
+  transition: color .15s, border-color .15s;
 }
-.ghost:hover { color: var(--text); background: var(--surface); border-color: var(--border); }
+.link:hover { color: var(--ink); border-color: var(--ink); }
 
-/* main grid */
-main {
+/* ── 主体 ── */
+.hero {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
-  gap: 44px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 480px);
+  gap: 56px;
   align-items: center;
+  padding: 28px 0;
 }
-main > * { min-width: 0; }
+.hero > * { min-width: 0; }
 
-.eyebrow {
-  display: inline-flex; align-items: center; gap: 8px;
-  font-size: 13px; color: var(--accent);
-  background: var(--accent-soft);
-  padding: 5px 12px; border-radius: 999px;
+.kicker {
+  display: flex; align-items: center; gap: 12px;
+  font: 600 12px var(--mono); letter-spacing: .14em; text-transform: uppercase;
+  color: var(--accent);
 }
-.eyebrow i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-2); box-shadow: 0 0 0 3px rgba(18, 181, 166, .2); }
+.kicker::before { content: ""; width: 28px; height: 1.5px; background: currentColor; }
+
 h1 {
-  margin: 18px 0 14px;
-  font-size: clamp(32px, 4.2vw, 50px);
-  line-height: 1.15;
-  letter-spacing: -.025em;
-  font-weight: 700;
+  margin: 20px 0 18px;
+  font: 900 clamp(36px, 4.4vw, 54px)/1.2 var(--serif);
+  letter-spacing: .01em;
 }
-h1 em {
-  font-style: normal;
-  background: linear-gradient(100deg, var(--accent), var(--accent-2));
-  -webkit-background-clip: text; background-clip: text;
-  color: transparent;
+h1 .mark {
+  position: relative;
+  white-space: nowrap;
+  z-index: 0;
 }
-.lead { margin: 0; font-size: 16.5px; color: var(--muted); max-width: 30em; }
+h1 .mark::after {
+  content: "";
+  position: absolute; z-index: -1;
+  left: -.06em; right: -.06em; bottom: .06em; height: .32em;
+  background: var(--accent-wash);
+  border-radius: 2px;
+  transform: skew(-8deg);
+}
+.lead { margin: 0; max-width: 27em; font-size: 16.5px; color: var(--soft); }
 
-/* command card */
-.run {
-  margin-top: 28px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 18px;
-  padding: 14px;
-  box-shadow: var(--shadow);
-  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+/* 安装命令 */
+.install { margin-top: 32px; max-width: 560px; }
+.seg { display: flex; gap: 20px; margin-bottom: 10px; font-size: 13.5px; }
+.seg button {
+  font: inherit; color: var(--faint);
+  background: none; border: 0; padding: 2px 0; cursor: pointer;
+  border-bottom: 1.5px solid transparent;
 }
-.tabs { display: flex; gap: 4px; margin-bottom: 12px; }
-.tab {
-  font: inherit; font-size: 13.5px;
-  color: var(--muted);
-  background: transparent;
-  border: 0; border-radius: 9px;
-  padding: 6px 12px;
-  cursor: pointer;
-}
-.tab[aria-selected="true"] { color: var(--text); background: var(--surface-solid); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
+.seg button:hover { color: var(--soft); }
+.seg button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-color: var(--accent); }
 .cmd {
-  display: flex; align-items: center; gap: 10px;
-  background: var(--code-bg);
-  color: var(--code-text);
-  border-radius: 12px;
-  padding: 6px 6px 6px 16px;
+  display: flex; align-items: stretch;
+  background: var(--term);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 14px 30px -18px rgba(40, 25, 10, .6);
+  outline: 1px solid rgba(255, 255, 255, .06);
 }
 .cmd code {
   flex: 1; min-width: 0;
-  font: 13px/1.6 var(--mono);
+  padding: 14px 0 14px 18px;
+  font: 13px/1.5 var(--mono);
+  color: var(--term-text);
   white-space: nowrap; overflow-x: auto;
-  padding: 8px 0;
   scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
-  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
 }
 .cmd code::-webkit-scrollbar { display: none; }
-.cmd code::before { content: "$ "; color: var(--code-dim); }
+.cmd code::before { content: "# "; color: var(--term-acc); }
 .copy {
   flex: none;
-  display: inline-flex; align-items: center; gap: 6px;
-  font: inherit; font-size: 13px;
+  display: flex; align-items: center; gap: 7px;
+  padding: 0 18px;
+  font: 600 13px var(--sans);
   color: #fff;
-  background: linear-gradient(135deg, var(--accent), #7a5cf0);
-  border: 0; border-radius: 9px;
-  padding: 8px 14px;
-  cursor: pointer;
-  transition: transform .15s, filter .15s;
+  background: var(--accent);
+  border: 0; cursor: pointer;
+  transition: background .15s;
 }
-.copy:hover { filter: brightness(1.1); }
-.copy:active { transform: scale(.97); }
-.copy.ok { background: linear-gradient(135deg, #10a37f, var(--accent-2)); }
-.hints { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 4px 2px; font-size: 13px; color: var(--muted); }
-.hints span { display: inline-flex; align-items: center; gap: 6px; }
-.hints svg { color: var(--accent-2); flex: none; }
-.hints kbd {
-  font: 12px var(--mono);
-  padding: 1px 6px; border-radius: 5px;
-  background: var(--accent-soft); color: var(--accent);
+.copy:hover { background: var(--accent-ink); }
+.copy.ok { background: #3f8f68; }
+.note { margin: 12px 0 0; font-size: 13px; color: var(--faint); }
+.note kbd {
+  font: 600 12px var(--mono);
+  color: var(--ink);
+  padding: 0 6px; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px;
+  background: var(--paper);
 }
 
-.os { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
-.os span {
-  font-size: 12.5px; color: var(--muted);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  padding: 4px 11px; border-radius: 999px;
-}
-
-/* features */
-.features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.feat {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 18px;
+/* 终端示意 */
+.term {
+  background: var(--term);
+  border-radius: 14px;
   box-shadow: var(--shadow);
-  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
-  transition: transform .2s, border-color .2s;
+  overflow: hidden;
+  transform: rotate(.6deg);
+  outline: 1px solid rgba(255, 255, 255, .04);
 }
-.feat:hover { transform: translateY(-2px); border-color: var(--accent-soft); }
-.ico {
-  width: 36px; height: 36px; border-radius: 10px;
-  display: grid; place-items: center;
-  margin-bottom: 12px;
-  color: var(--c);
-  background: color-mix(in srgb, var(--c) 14%, transparent);
+.term-bar {
+  display: flex; align-items: center; gap: 7px;
+  padding: 11px 14px;
+  background: var(--term-bar);
 }
-.feat h3 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
-.feat p { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+.term-bar i { width: 11px; height: 11px; border-radius: 50%; background: #4a4740; }
+.term-bar i:nth-child(1) { background: #e0664a; }
+.term-bar i:nth-child(2) { background: #e6b04f; }
+.term-bar i:nth-child(3) { background: #6bb27e; }
+.term-bar span { margin-left: auto; margin-right: auto; padding-right: 47px; font: 12px var(--mono); color: var(--term-dim); }
+.term pre {
+  margin: 0;
+  padding: 16px 20px 20px;
+  font: 13px/1.72 var(--mono);
+  color: var(--term-text);
+  white-space: pre;
+  overflow: hidden;
+}
+.term .d { color: var(--term-dim); }
+.term .h { color: var(--term-head); font-weight: 600; }
+.term .k { color: var(--term-key); }
+.term .a { color: var(--term-acc); }
+.term .hl { background: rgba(255, 138, 92, .14); color: #ffd2bd; border-radius: 3px; }
+.cursor { display: inline-block; width: .6em; height: 1.1em; vertical-align: -.2em; background: var(--term-text); animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* ── 功能索引 ── */
+.features {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-top: 1px solid var(--ink);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.features li { padding: 18px 20px 4px 0; }
+.features li + li { padding-left: 20px; border-left: 1px solid var(--rule); }
+.features .n { font: 600 12px var(--mono); color: var(--accent); letter-spacing: .06em; }
+.features h3 { margin: 6px 0 4px; font: 600 17px/1.3 var(--serif); }
+.features p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--soft); }
 
 footer {
-  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
-  font-size: 12.5px; color: var(--muted);
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 20px;
+  padding: 22px 0 24px;
+  font-size: 12.5px; color: var(--faint);
 }
-footer a { color: inherit; text-underline-offset: 3px; }
-footer a:hover { color: var(--text); }
+footer a { text-underline-offset: 3px; }
+footer a:hover { color: var(--ink); }
 
-/* dialog */
+/* ── 弹窗 ── */
 dialog {
-  width: min(560px, calc(100vw - 32px));
+  width: min(600px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
-  border: 1px solid var(--border);
-  border-radius: 20px;
   padding: 0;
-  background: var(--surface-solid);
-  color: var(--text);
-  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .45);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 40px 90px -30px rgba(30, 20, 10, .55);
 }
-dialog::backdrop { background: rgba(10, 12, 25, .45); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
-.dlg-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 4px; }
-.dlg-head h2 { margin: 0; font-size: 17px; }
-.dlg-body { padding: 4px 20px 20px; }
-.dlg-body > p { margin: 6px 0 14px; font-size: 13.5px; color: var(--muted); }
-.params { display: grid; grid-template-columns: auto 1fr; gap: 0 16px; margin: 0; font-size: 13.5px; }
-.params dt, .params dd { margin: 0; padding: 8px 0; border-top: 1px solid var(--border); }
-.params dt { font: 13px/1.55 var(--mono); color: var(--accent); white-space: nowrap; }
-.params dd { color: var(--muted); }
-.params dt:first-of-type, .params dt:first-of-type + dd { border-top: 0; }
-.dlg-body .tip {
-  margin: 14px 0 0; padding: 10px 12px;
-  font-size: 13px; color: var(--muted);
-  background: var(--accent-soft); border-radius: 10px;
-}
-.dlg-body code { font: 12.5px var(--mono); color: var(--text); }
+dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+.dlg { padding: 26px 28px 28px; }
+.dlg header { display: flex; justify-content: space-between; align-items: baseline; }
+.dlg h2 { margin: 0; font: 900 24px var(--serif); }
+.dlg > p { margin: 8px 0 18px; font-size: 13.5px; color: var(--soft); }
+.params { display: grid; grid-template-columns: auto 1fr; gap: 0 20px; margin: 0; font-size: 13.5px; border-top: 1px solid var(--ink); }
+.params dt, .params dd { margin: 0; padding: 9px 0; border-bottom: 1px solid var(--rule); }
+.params dt { font: 600 12.5px/1.6 var(--mono); color: var(--accent-ink); white-space: nowrap; }
+.params dd { color: var(--soft); }
+.dlg code { font: 12px var(--mono); color: var(--ink); background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+.dlg .tip { margin: 18px 0 0; padding-left: 14px; border-left: 2px solid var(--accent); font-size: 13px; color: var(--soft); }
 
-/* responsive */
-@media (max-width: 960px) {
-  main { grid-template-columns: 1fr; gap: 32px; align-items: start; }
-  .page { padding-top: 20px; }
-  .hero { padding-top: 12px; }
+/* ── 响应式 ── */
+@media (max-width: 1100px) {
+  .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 440px); gap: 40px; }
+  .term pre { font-size: 12px; }
+  .features { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .features li:nth-child(4) { padding-left: 0; border-left: 0; }
+  .features li:nth-child(n+4) { border-top: 1px solid var(--rule); }
+}
+@media (max-width: 860px) {
+  .page { padding: 0 20px; }
+  .hero { grid-template-columns: 1fr; gap: 36px; padding: 36px 0 40px; }
+  .term { transform: none; }
 }
 @media (max-width: 560px) {
-  .page { padding: 16px 16px 20px; }
-  .features { grid-template-columns: 1fr; gap: 10px; }
-  .feat { display: grid; grid-template-columns: auto 1fr; gap: 0 14px; padding: 14px; }
-  .ico { margin: 2px 0 0; grid-row: span 2; }
+  .page { padding: 0 16px; }
+  .top { padding-top: 18px; }
+  .top nav .hide-sm { display: none; }
+  .hero { padding: 28px 0 32px; }
   .lead { font-size: 15px; }
   .copy span { display: none; }
+  .term pre { font-size: 11.5px; padding: 14px 16px 16px; }
+  .features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .features li, .features li + li { padding: 14px 12px 12px 0; border-left: 0; }
+  .features li:nth-child(even) { padding-left: 14px; border-left: 1px solid var(--rule); }
+  .features li:nth-child(n+3) { border-top: 1px solid var(--rule); }
   .params { grid-template-columns: 1fr; }
-  .params dd { border-top: 0; padding-top: 0; }
-  .bar-links .hide-sm { display: none; }
+  .params dt { border-bottom: 0; padding-bottom: 0; }
+  .dlg { padding: 22px 20px; }
 }
-@media (min-width: 961px) and (max-height: 760px) {
-  .page { padding-top: 18px; padding-bottom: 14px; gap: 12px; }
-  h1 { margin: 12px 0 10px; font-size: 40px; }
-  .run { margin-top: 20px; }
-  .feat { padding: 14px 16px; }
-  .ico { width: 32px; height: 32px; margin-bottom: 8px; }
+/* 矮屏桌面：压缩垂直间距，保证一屏放下 */
+@media (min-width: 861px) and (max-height: 800px) {
+  .top { padding-top: 16px; }
+  .hero { padding: 12px 0; }
+  h1 { font-size: clamp(34px, 3.8vw, 48px); margin: 14px 0 12px; }
+  .install { margin-top: 22px; }
+  .term pre { font-size: 12px; line-height: 1.6; padding: 12px 18px 14px; }
+  .features li { padding-top: 12px; }
+  .features h3 { font-size: 16px; margin: 3px 0 2px; }
+  footer { padding: 12px 0 14px; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .cursor { animation: none; } * { transition: none !important; } }
 </style>
 </head>
 <body>
 <div class="page">
 
-<header class="bar">
-  <div class="brand">
-    <span class="logo" aria-hidden="true">
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
-    </span>
-    server-harden
-  </div>
-  <nav class="bar-links">
-    <button class="ghost" type="button" data-open="params">高级参数</button>
-    <a class="ghost hide-sm" href="/server-harden.sh">查看源码</a>
+<header class="top">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="">server-harden</a>
+  <nav>
+    <button class="link" type="button" data-open>高级参数</button>
+    <a class="link hide-sm" href="/server-harden.sh">查看源码</a>
   </nav>
 </header>
 
-<main>
-  <section class="hero">
-    <span class="eyebrow"><i></i>免安装 · 菜单式操作</span>
-    <h1>一行命令，<br>把新服务器<em>安顿好</em></h1>
-    <p class="lead">安全加固、手机通知、节点部署、私有组网，跟着菜单选就行。改错了也不怕，关键设置会自动回滚。</p>
+<main class="hero">
+  <section>
+    <div class="kicker">服务器初始化脚本</div>
+    <h1>一行命令，<br>把新服务器<span class="mark">安顿好</span></h1>
+    <p class="lead">安全加固、手机通知、节点部署、私有组网，跟着菜单选就行。不用记命令，改错了关键设置也会自动回滚。</p>
 
-    <div class="run">
-      <div class="tabs" role="tablist">
-        <button class="tab" type="button" role="tab" aria-selected="true" data-cmd="bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)">Debian / Ubuntu</button>
-        <button class="tab" type="button" role="tab" aria-selected="false" data-cmd="apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)">Alpine</button>
+    <div class="install">
+      <div class="seg" role="tablist">
+        <button type="button" role="tab" aria-selected="true" data-cmd="bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)">Debian / Ubuntu</button>
+        <button type="button" role="tab" aria-selected="false" data-cmd="apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)">Alpine</button>
       </div>
       <div class="cmd">
         <code id="cmd">bash &lt;(curl -fsSL https://sh.vauntlek.cc/server-harden.sh)</code>
         <button class="copy" type="button" id="copy" aria-label="复制命令">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
           <span>复制</span>
         </button>
       </div>
-      <div class="hints">
-        <span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>用 root 登录后粘贴运行</span>
-        <span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>之后输入 <kbd>v</kbd> 即可打开菜单</span>
-      </div>
-    </div>
-
-    <div class="os" aria-label="支持的系统">
-      <span>Debian 12 / 13</span><span>Ubuntu 24.04 / 26.04</span><span>Alpine 3.18+</span><span>128M 小内存也能跑</span>
+      <p class="note">以 root 登录后粘贴运行，之后随时输入 <kbd>v</kbd> 打开菜单。支持 Debian 12 / 13、Ubuntu 24.04 / 26.04、Alpine 3.18+。</p>
     </div>
   </section>
 
-  <section class="features" aria-label="功能">
-    <article class="feat" style="--c:#5b5bf0">
-      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
-      <h3>安全加固</h3>
-      <p>密钥登录、防火墙、拦截暴力破解，系统补丁每天自动装好。</p>
-    </article>
-    <article class="feat" style="--c:#0ea5e9">
-      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3L2 10.5l7 2.5 2.5 7L22 3z"/><path d="M9 13l5-5"/></svg></div>
-      <h3>Telegram 通知</h3>
-      <p>有人登录、服务异常、流量快用完，第一时间推到手机，每天一份摘要。</p>
-    </article>
-    <article class="feat" style="--c:#12b5a6">
-      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg></div>
-      <h3>节点部署</h3>
-      <p>3x-ui 面板或轻量直连节点，填几项信息，直接拿到订阅链接。</p>
-    </article>
-    <article class="feat" style="--c:#f59e0b">
-      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="19" r="2.5"/><path d="M7.5 6h9M6.3 8.2l4.4 8.6M17.7 8.2l-4.4 8.6"/></svg></div>
-      <h3>私有组网</h3>
-      <p>用 EasyTier 把多台服务器连成一张只属于你的内网。</p>
-    </article>
-    <article class="feat" style="--c:#ec4899">
-      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></div>
-      <h3>一键重装</h3>
-      <p>用官方安装器重装成干净的 Debian 13，下次重启才生效，可随时撤销。</p>
-    </article>
-    <article class="feat" style="--c:#8b5cf6">
-      <div class="ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4 2.6-2.6z"/></svg></div>
-      <h3>贴心小工具</h3>
-      <p>自动算好大小的 Swap、IPv4 优先、BBR 加速，一个菜单搞定。</p>
-    </article>
-  </section>
+  <figure class="term" aria-label="脚本菜单示意" style="margin:0">
+    <div class="term-bar"><i></i><i></i><i></i><span>root@vps — ssh</span></div>
+<pre><span class="a">root@vps</span><span class="d">:~#</span> v
+<span class="h">服务器安全加固</span>  <span class="d">Debian 13</span>
+<span class="d">SSH 端口：</span>22  <span class="d">密码登录：</span><span class="k">no</span>  <span class="d">root 公钥：</span>2
+
+ <span class="h">SSH</span>
+   <span class="d">1)</span> 修改 SSH 端口
+   <span class="d">2)</span> 添加 root 公钥（粘贴 / GitHub 导入）
+ <span class="h">账户与防护</span>
+   <span class="d">8)</span> Fail2ban 防爆破
+  <span class="d">15)</span> Telegram 通知
+ <span class="h">网络</span>
+  <span class="d">19)</span> Nginx + 3x-ui
+  <span class="d">20)</span> 落地机 / 直连节点
+ <span class="h">其它</span>
+  <span class="hl"><span class="d">22)</span> 一键加固向导 </span>  <span class="d">← 新机器从这里开始</span>
+
+请选择: <span class="cursor"></span></pre>
+  </figure>
 </main>
 
+<ol class="features">
+  <li><span class="n">01</span><h3>安全加固</h3><p>密钥登录、防火墙、拦截暴力破解，补丁每天自动装。</p></li>
+  <li><span class="n">02</span><h3>手机通知</h3><p>登录提醒、异常告警，都推到 Telegram。</p></li>
+  <li><span class="n">03</span><h3>节点部署</h3><p>3x-ui 面板或轻量直连节点，填几项就拿到订阅。</p></li>
+  <li><span class="n">04</span><h3>私有组网</h3><p>用 EasyTier 把多台服务器连成一张内网。</p></li>
+  <li><span class="n">05</span><h3>一键重装</h3><p>重装成干净的 Debian 13，重启前随时可撤销。</p></li>
+  <li><span class="n">06</span><h3>小内存友好</h3><p>Swap 自动定大小，128M 的小鸡也能跑。</p></li>
+</ol>
+
 <footer>
-  <span>脚本以纯文本发布，运行前可先 <a href="/server-harden.sh">查看源码</a></span>
+  <span>脚本以纯文本发布，运行前可先 <a href="/server-harden.sh">阅读源码</a></span>
   <span>sh.vauntlek.cc</span>
 </footer>
 
 </div>
 
 <dialog id="params" aria-labelledby="params-title">
-  <div class="dlg-head">
-    <h2 id="params-title">高级参数</h2>
-    <button class="ghost" type="button" data-close>关闭</button>
-  </div>
-  <div class="dlg-body">
-    <p>在命令末尾加上参数，可跳过菜单直达对应功能；也可以用快捷命令，比如 <code>v --status</code>。</p>
+  <div class="dlg">
+    <header>
+      <h2 id="params-title">高级参数</h2>
+      <button class="link" type="button" data-close>关闭</button>
+    </header>
+    <p>加在命令末尾，跳过菜单直达对应功能；也可以接在快捷命令后面，比如 <code>v --status</code>。</p>
     <dl class="params">
       <dt>--status</dt><dd>查看安全状态</dd>
       <dt>--rollback</dt><dd>回滚 SSH 配置</dd>
@@ -412,12 +404,13 @@ dialog::backdrop { background: rgba(10, 12, 25, .45); -webkit-backdrop-filter: b
   var code = document.getElementById('cmd');
   var copy = document.getElementById('copy');
   var label = copy.querySelector('span');
-  var tabs = document.querySelectorAll('.tab');
+  var tabs = document.querySelectorAll('.seg button');
 
   tabs.forEach(function (t) {
     t.addEventListener('click', function () {
       tabs.forEach(function (o) { o.setAttribute('aria-selected', o === t ? 'true' : 'false'); });
       code.textContent = t.dataset.cmd;
+      code.scrollLeft = 0;
     });
   });
 
