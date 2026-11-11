@@ -64,7 +64,7 @@ apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
   每个协议填「内网端口:公网端口」适配 NAT 端口映射，Hy2 走 UDP 可与 VLESS 共用端口号，
   AnyTLS / Hy2 用自签证书（内嵌配置）并给出指纹，打印分享链接与 mihomo 配置并存到 /etc/landing/links.txt；
   可装指定版本回退，升级前先用新版校验配置、不兼容则保留旧版；Alpine 用 musl 静态版；
-  出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志；systemd DynamicUser / OpenRC 专用用户运行；
+  出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志；专用系统用户运行；
   按内存调优：≤1G 用 GOMEMLIMIT 限制 Go 堆（≤256M 48MiB、≤512M 64MiB、≤1G 128MiB），≤512M 再加 GOGC=50，
   ≤256M 日志只记致命错误，开 Hy2 且内存 ≥256M 时调大 UDP 缓冲；128M 内存 + 1G 硬盘的 NAT 小鸡也能跑
   （安装时只解出单个二进制，临时文件放 /var/tmp）；可从旧 nat-node.sh 一键迁移

@@ -96,7 +96,7 @@ readonly LD_JSON=$LD_DIR/config.json
 readonly LD_CONF=$STATE_DIR/landing.conf
 readonly LD_UNIT=landing
 readonly LD_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/landing || echo /etc/systemd/system/landing.service)
-readonly LD_USER=landing   # Alpine：没有 DynamicUser，用固定的系统用户
+readonly LD_USER=landing   # 固定系统用户（容器里 DynamicUser / LoadCredential 不可靠）
 readonly LD_METHOD=2022-blake3-aes-128-gcm
 readonly RI_SUITE=trixie
 readonly RI_WORK=/boot/debian13-reinstall
@@ -3721,7 +3721,7 @@ xui_menu() {
 #   Hysteria2 走 UDP，可与 VLESS 共用端口号；AnyTLS / Hysteria2 用自签证书并给出指纹。
 # 二进制取自 SagerNet/sing-box Release（sha256 校验），可装指定版本回退；替换前先用新二进制
 # 校验当前配置，不兼容则保留旧版（配置格式需 1.12+）。
-# 配置由 $LD_CONF 生成，自签证书内嵌进配置；systemd 以 DynamicUser 运行，配置经 LoadCredential
+# 配置由 $LD_CONF 生成，自签证书内嵌进配置；以固定系统用户 $LD_USER 运行，配置对它只读
 # 传入（文件保持 root 600）。内存 ≤1G 的机器用 GOMEMLIMIT 限制 Go 堆。
 # 出站默认只走 IPv4（IPv6 段与 IPv4 地区常不一致），屏蔽 BT、SMTP 与内网地址，不记访问日志。
 # SS-2022 校验时间戳（误差 30 秒内），启用时顺带确认 NTP 同步。
@@ -4025,9 +4025,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-DynamicUser=yes
-LoadCredential=config.json:$LD_JSON
-ExecStart=$LD_BIN run -c \${CREDENTIALS_DIRECTORY}/config.json
+User=$LD_USER
+Group=$LD_USER
+ExecStart=$LD_BIN run -c $LD_JSON
 ${lim:+Environment=GOMEMLIMIT=$lim
 }${gc:+Environment=GOGC=$gc
 }AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -4058,13 +4058,19 @@ ld_apply() {
     rm -f "$LD_JSON.new"; return 1
   fi
   mv -f "$LD_JSON.new" "$LD_JSON"
-  if ((IS_ALPINE)); then
-    # 没有 DynamicUser / LoadCredential：固定系统用户运行，配置对它只读
-    id "$LD_USER" &>/dev/null || {
+  # 固定系统用户运行，配置对它只读（不用 DynamicUser + LoadCredential：LXC/OpenVZ 等容器里
+  # CREDENTIALS_DIRECTORY 可能为空，sing-box 会去读 /config.json）
+  if ! id "$LD_USER" &>/dev/null; then
+    if ((IS_ALPINE)); then
       addgroup -S "$LD_USER" 2>/dev/null
-      adduser -S -D -H -h /var/empty -s /sbin/nologin -G "$LD_USER" "$LD_USER" 2>/dev/null; }
-    chown "root:$LD_USER" "$LD_DIR" "$LD_JSON" && chmod 750 "$LD_DIR" && chmod 640 "$LD_JSON"
+      adduser -S -D -H -h /var/empty -s /sbin/nologin -G "$LD_USER" "$LD_USER" 2>/dev/null
+    else
+      useradd --system --user-group --no-create-home --home-dir /nonexistent \
+        --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$LD_USER" 2>/dev/null
+    fi
+    id "$LD_USER" &>/dev/null || { err "创建系统用户 $LD_USER 失败"; return 1; }
   fi
+  chown "root:$LD_USER" "$LD_DIR" "$LD_JSON" && chmod 750 "$LD_DIR" && chmod 640 "$LD_JSON"
   ld_unit >"$LD_UNIT_FILE"
   ((IS_ALPINE)) && chmod 755 "$LD_UNIT_FILE"
   ld_udp_buf
@@ -4428,6 +4434,10 @@ ld_uninstall() {
   fi
   ld_fw_all delete
   rm -rf "$LD_BIN" "$LD_LEGACY_XRAY" "$LD_DIR" "$LD_CONF"
+  if id "$LD_USER" &>/dev/null; then
+    if ((IS_ALPINE)); then deluser "$LD_USER" &>/dev/null; delgroup "$LD_USER" &>/dev/null
+    else userdel "$LD_USER" &>/dev/null; groupdel "$LD_USER" &>/dev/null; fi
+  fi
   [[ -f $LD_SYSCTL ]] && { rm -f "$LD_SYSCTL"; sysctl -qw net.core.rmem_max=212992 net.core.wmem_max=212992 &>/dev/null; }
   ok "已卸载"
 }
