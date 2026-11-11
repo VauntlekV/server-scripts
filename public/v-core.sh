@@ -1593,6 +1593,7 @@ svc_list() {
       rc-service "$u" status &>/dev/null
       case $? in 0) echo "$u|active" ;; 32) echo "$u|failed" ;; *) echo "$u|inactive" ;; esac
     done
+    lc_state
     return 0
   fi
   for u in landing x-ui easytier nginx fail2ban docker ${TG_UNITS:-}; do units+=("${u%.service}.service"); done
@@ -1600,6 +1601,20 @@ svc_list() {
     awk -F= '/^Id=/ {id = $2} /^ActiveState=/ {a = $2} /^UnitFileState=/ {f = $2}
              /^$/ {if (f == "enabled") print id "|" a; id = a = f = ""}
              END {if (f == "enabled") print id "|" a}' | sed 's/\.service|/|/'
+  lc_state
+}
+
+# 商家 LazyCat 多出口代理（/usr/local/bin/proxy 菜单）：不是系统服务，由 `proxy -watchdog`
+# 拉起核心 pproxy，建 tun 网卡 cat0。三者都在才算运行；装了才输出一行 "lazycat-proxy|状态"
+readonly LC_DIR=/opt/.lazycat
+lc_state() {
+  [[ -x $LC_DIR/pproxy ]] || return 0
+  local pid bad=()
+  pid=$(cat "$LC_DIR/dog.pid" 2>/dev/null)
+  [[ $pid =~ ^[0-9]+$ ]] && { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -q -- ' -watchdog' || bad+=(看门狗)
+  pgrep -x pproxy >/dev/null || bad+=(pproxy)
+  [[ -e /sys/class/net/cat0 ]] || bad+=(cat0)
+  if ((${#bad[@]})); then echo "lazycat-proxy|已停止（缺 ${bad[*]}）"; else echo "lazycat-proxy|active"; fi
 }
 
 chk_services() {
@@ -1615,7 +1630,13 @@ $u 已恢复运行（中断约 $(fmt_dur $((NOW - S[svcd_$u])))）
     else
       S[svcn_$u]=$((${S[svcn_$u]:-0} + 1))
       if ((S[svcn_$u] >= 2)) && [[ -z ${S[svcd_$u]:-} ]]; then
-        logs=$(if has_systemd; then journalctl -u "$u" -n 5 -o cat -q --no-pager 2>/dev/null; else svc_logs "$u" 5; fi | cut -c1-200)
+        if [[ $u == lazycat-proxy ]]; then
+          logs="节点：$(head -c 100 "$LC_DIR/current_node" 2>/dev/null || echo ?)
+$(tail -n 3 "$LC_DIR/proxy.log" 2>/dev/null | cut -c1-200)
+用 proxy 菜单重新启动；重启机器后它不会自动恢复"
+        else
+          logs=$(if has_systemd; then journalctl -u "$u" -n 5 -o cat -q --no-pager 2>/dev/null; else svc_logs "$u" 5; fi | cut -c1-200)
+        fi
         send "🔴 服务异常 · $(host)
 $u 状态：$act（连续 2 次检测）
 最近日志：
@@ -2188,7 +2209,8 @@ notify_ask_alert() {
   local v units=() u
   cat <<'EOF'
   每 5 分钟检查一次（毫秒级开销），状态变化才推送，恢复时也会推送：
-    服务停止：landing（落地机）、x-ui、easytier、nginx、fail2ban、docker 中已启用的，及你额外指定的
+    服务停止：landing（落地机）、x-ui、easytier、nginx、fail2ban、docker 中已启用的，及你额外指定的；
+    装了商家 LazyCat 多出口代理（proxy 命令）时也监控它是否在运行
     磁盘使用 ≥ 90%、可用内存 < 5% 持续 10 分钟、证书剩余 < 14 天、月流量达到 80% / 95% / 100%
 EOF
   if ! confirm "开启异常告警？" Y; then TG_ALERT=0; return 0; fi
