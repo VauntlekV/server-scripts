@@ -96,7 +96,7 @@ et_apply() {
     err "配置校验失败，未应用"; rm -f "$ET_TOML.new"; return 1
   fi
   mv -f "$ET_TOML.new" "$ET_TOML"
-  et_unit >"$ET_UNIT_FILE"
+  tpl_write "$ET_UNIT_FILE" et_unit || return 1
   ((IS_ALPINE)) && chmod 755 "$ET_UNIT_FILE"
   svc_enable_restart "$ET_UNIT"
   sleep 2

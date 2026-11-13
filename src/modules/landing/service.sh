@@ -96,7 +96,7 @@ ld_apply() {
   else
     ld_hop_off
   fi
-  ld_unit >"$LD_UNIT_FILE"
+  tpl_write "$LD_UNIT_FILE" ld_unit || return 1
   ((IS_ALPINE)) && chmod 755 "$LD_UNIT_FILE"
   ld_udp_buf
   svc_enable_restart "$LD_UNIT"

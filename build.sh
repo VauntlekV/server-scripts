@@ -53,22 +53,26 @@ OUT=public/v-core.sh
 build() {
   local f
   for f in "${FILES[@]}"; do
-    [[ -f src/$f ]] || continue
+    [[ -f src/$f ]] || { echo "build: 缺少源文件 src/$f" >&2; return 1; }
     awk -v base=src/ '
       /^#@embed / {
         p = base $2; n = 0
-        while ((getline line < p) > 0) { print line; n++ }
+        while ((getline line < p) > 0) {
+          # 模板嵌在以 __TPL__ 结尾的 heredoc 里，出现同名行会提前结束 heredoc
+          if (line == "__TPL__") { print "build: 模板里不能有单独一行 __TPL__：" p > "/dev/stderr"; exit 1 }
+          print line; n++
+        }
         close(p)
         if (n == 0) { print "build: 模板为空或不存在：" p > "/dev/stderr"; exit 1 }
         next
       }
-      { print }' "src/$f"
+      { print }' "src/$f" || return 1   # 在 || 里调用时 set -e 不生效，失败要显式返回
   done
 }
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-build >"$tmp"
+build >"$tmp" || exit 1
 bash -n "$tmp"
 
 if [[ ${1:-} == --check ]]; then

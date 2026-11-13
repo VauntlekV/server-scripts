@@ -6,6 +6,11 @@ V_CORE_NO_MAIN=1
 # shellcheck disable=SC1090
 source "$1"
 set +e
+# 安全阀：路径改写没生效（比如常量换了写法）时直接退出，绝不碰本机的 /etc/landing 等真实目录
+if [[ -z ${TEST_TMP:-} || $LD_DIR != "$TEST_TMP"/* || $STATE_DIR != "$TEST_TMP"/* ]]; then
+  printf 'FAIL\t测试路径没有改写到临时目录（LD_DIR=%s STATE_DIR=%s），已中止\t\n' "$LD_DIR" "$STATE_DIR"
+  exit 1
+fi
 
 T() { printf 'PASS\t%s\t\n' "$1"; }
 F() { printf 'FAIL\t%s\t%s\n' "$1" "${2//$'\n'/\\n}"; }
@@ -20,7 +25,21 @@ eq "tpl_render：多行值、特殊字符原样" $'a=x & y\\z\nl1\nl2\nb\nend\n.
   "$(tpl_render t1 A='x & y\z' OPT=$'l1\nl2' LAST=end; echo .)"
 tpl_t2() { printf '@@FIRST@@\nx\n'; }
 eq "tpl_render：第一行占位符为空也删" $'x\n.' "$(tpl_render t2 FIRST=; echo .)"
-if tpl_render t1 A=1 OPT= >/dev/null 2>&1; then F "tpl_render：漏填占位符报错" "没有报错"; else T "tpl_render：漏填占位符报错"; fi
+out=$(tpl_render t1 A=1 OPT= 2>&1) && F "tpl_render：漏填占位符报错" "没有报错" ||
+  { [[ $out == *"模板 t1 "*"@@LAST@@"* ]] && T "tpl_render：漏填占位符报错（报出模板名和占位符）" ||
+    F "tpl_render：漏填占位符报错（报出模板名和占位符）" "$out"; }
+tpl_t3() { printf 'a\n@@E@@\n@@E@@\nb=@@V@@\n'; }
+eq "tpl_render：相邻两行空占位符都删" $'a\nb=1\n.' "$(tpl_render t3 E= V=1; echo .)"
+eq "tpl_render：值里的 @@X@@ 不再被替换" $'a\nb=@@E@@\n.' "$(tpl_render t3 E= V=@@E@@; echo .)"
+out=$(tpl_render no_such 2>&1) && F "tpl_render：模板不存在报错" "没有报错" ||
+  { [[ $out == *"没有模板：no_such"* && $out != *"command not found"* ]] && T "tpl_render：模板不存在报错" ||
+    F "tpl_render：模板不存在报错" "$out"; }
+f=$TEST_TMP/unit.test
+echo old >"$f"
+tpl_write "$f" tpl_render no_such 2>/dev/null
+eq "tpl_write：渲染失败不改原文件" "old" "$(<"$f")"
+tpl_write "$f" tpl_render t1 A=1 OPT= LAST=
+eq "tpl_write：正常写入" $'a=1\nb\n.' "$(cat "$f"; echo .)"
 
 # ---------- 校验
 for v in 1.2.3.4 10.0.0.0/8 2001:db8::1 ::1; do valid_ip "$v" && T "valid_ip $v" || F "valid_ip $v" "应为合法"; done

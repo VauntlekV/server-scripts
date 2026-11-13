@@ -99,7 +99,8 @@ EOF
       0|q) exit 0 ;;
       "") continue ;;
     esac
-    fn=$(menu_lookup "$c") || continue
+    # 提示符里只认编号（直达参数走命令行）
+    [[ $c =~ ^[0-9]+$ ]] && fn=$(menu_lookup "$c") || continue
     "$fn"
     pause
   done

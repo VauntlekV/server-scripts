@@ -56,9 +56,10 @@ done
 
 echo "函数用例"
 # 测试用副本：状态 / 落地机目录改到临时目录，sing-box 用找到的那个
-sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$TMP/state#" \
-    -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$TMP/landing#" \
-    -e "s#^readonly LD_BIN=.*#readonly LD_BIN=${SB:-/nonexistent/sing-box}#" public/v-core.sh >"$TMP/lib.sh"
+# （值用 printf %q 转义，仓库路径带空格也没问题；改写是否生效由 tests/cases.sh 开头再检查一遍）
+sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$(printf %q "$TMP/state")#" \
+    -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$(printf %q "$TMP/landing")#" \
+    -e "s#^readonly LD_BIN=.*#readonly LD_BIN=$(printf %q "${SB:-/nonexistent/sing-box}")#" public/v-core.sh >"$TMP/lib.sh"
 mkdir -p "$TMP/state" "$TMP/landing"
 while IFS=$'\t' read -r st name detail; do
   case $st in

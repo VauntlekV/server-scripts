@@ -392,7 +392,8 @@ xui_install_bin() {
   mv "$tmp/x-ui" "$XUI_DIR"
   rm -rf "$tmp" "$XUI_DIR.old"
   if ((IS_ALPINE)); then
-    xui_initd >"$XUI_UNIT_FILE" && chmod 755 "$XUI_UNIT_FILE"
+    tpl_write "$XUI_UNIT_FILE" xui_initd || return 1
+    chmod 755 "$XUI_UNIT_FILE"
   else
     # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
     { echo "# 由 v（server-harden） 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
