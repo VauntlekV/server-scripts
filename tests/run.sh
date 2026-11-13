@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# 回归测试：./tests/run.sh [--fetch]
+#   构建一致性、shellcheck、服务文件 golden 对比、纯函数用例（模板、校验、ss:// 解析、sing-box 配置、菜单注册表）。
+#   依赖 jq；可选：shellcheck（或 SHELLCHECK=路径）、sing-box（SING_BOX=路径 / PATH / tests/.cache，
+#   --fetch 时自动下载最新版到 tests/.cache）、unshare + nft（校验端口跳跃规则）。缺了就跳过对应用例。
+# 不需要 root，不改动本机系统：被测函数里的路径都改写到临时目录。
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+ROOT=$PWD
+TMP=$(mktemp -d)
+trap 'rm -r -f "$TMP"' EXIT
+
+PASS=0 FAIL=0 SKIP=0
+pass() { PASS=$((PASS + 1)); printf '  \033[32mok\033[0m   %s\n' "$1"; }
+fail() { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; [[ -n ${2:-} ]] && printf '%s\n' "$2" | sed 's/^/       /'; }
+skip() { SKIP=$((SKIP + 1)); printf '  \033[33mskip\033[0m %s\n' "$1"; }
+
+command -v jq >/dev/null || { echo "需要 jq"; exit 1; }
+
+# ---- sing-box（可选）
+SB=${SING_BOX:-$(command -v sing-box || true)}
+[[ -z $SB && -x tests/.cache/sing-box ]] && SB=$ROOT/tests/.cache/sing-box
+if [[ -z $SB && ${1:-} == --fetch ]]; then
+  mkdir -p tests/.cache
+  case $(uname -m) in x86_64) a=amd64 ;; aarch64) a=arm64 ;; *) a="" ;; esac
+  if [[ -n $a ]] && tag=$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r .tag_name); then
+    curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/$tag/sing-box-${tag#v}-linux-$a.tar.gz" |
+      tar -xzO "sing-box-${tag#v}-linux-$a/sing-box" >tests/.cache/sing-box && chmod +x tests/.cache/sing-box &&
+      SB=$ROOT/tests/.cache/sing-box
+  fi
+fi
+
+echo "构建"
+if ./build.sh --check; then pass "public/v-core.sh 与 src/ 一致"; else fail "public/v-core.sh 与 src/ 不一致（先运行 ./build.sh）"; fi
+
+echo "shellcheck"
+SC=${SHELLCHECK:-$(command -v shellcheck || true)}
+if [[ -n $SC ]]; then
+  if out=$("$SC" -S warning public/v-core.sh 2>&1); then pass "v-core.sh"; else fail "v-core.sh" "$out"; fi
+  if out=$("$SC" -S warning public/v.sh 2>&1); then pass "v.sh"; else fail "v.sh" "$out"; fi
+  if out=$("$SC" -S warning build.sh tests/*.sh .githooks/pre-commit 2>&1); then pass "构建 / 测试脚本"; else fail "构建 / 测试脚本" "$out"; fi
+  # 通知脚本模板：CONF / STATE 等由生成器写在前面；S[...] 关联数组下标在算术里 shellcheck 解析不了（SC1102 等）
+  if out=$("$SC" -s bash -S warning -e SC2154,SC1102,SC1105,SC2211,SC2288 src/templates/notify-agent.sh 2>&1); then
+    pass "templates/notify-agent.sh"
+  else fail "templates/notify-agent.sh" "$out"; fi
+else
+  skip "没有 shellcheck（pip install shellcheck-py 或设 SHELLCHECK=路径）"
+fi
+
+echo "服务文件（与 tests/golden 对比；有意修改后用 tests/render-units.sh public/v-core.sh tests/golden 更新）"
+bash tests/render-units.sh public/v-core.sh "$TMP/units" 2>"$TMP/units.err"
+for g in tests/golden/*; do
+  n=${g##*/}
+  if d=$(diff -u "$g" "$TMP/units/$n" 2>&1); then pass "$n"; else fail "$n" "$d"; fi
+done
+
+echo "函数用例"
+# 测试用副本：状态 / 落地机目录改到临时目录，sing-box 用找到的那个
+sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$TMP/state#" \
+    -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$TMP/landing#" \
+    -e "s#^readonly LD_BIN=.*#readonly LD_BIN=${SB:-/nonexistent/sing-box}#" public/v-core.sh >"$TMP/lib.sh"
+mkdir -p "$TMP/state" "$TMP/landing"
+while IFS=$'\t' read -r st name detail; do
+  case $st in
+    PASS) pass "$name" ;;
+    SKIP) skip "$name" ;;
+    *) fail "$name" "$(printf '%b' "$detail")" ;;
+  esac
+done < <(TEST_TMP=$TMP SB=$SB bash tests/cases.sh "$TMP/lib.sh" 2>&1 | grep -E $'^(PASS|FAIL|SKIP)\t' ||
+  printf 'FAIL\ttests/cases.sh 没有输出\t\n')
+
+echo
+echo "通过 $PASS，失败 $FAIL，跳过 $SKIP"
+((FAIL == 0))

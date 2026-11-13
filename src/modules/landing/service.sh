@@ -31,80 +31,38 @@ ld_valid_hop() {
   [[ -z ${busy// /} ]] || { err "范围内有其它 UDP 服务在用：$busy"; return 1; }
 }
 
+tpl_landing_service() {
+  cat <<'__TPL__'
+#@embed templates/landing.service
+__TPL__
+}
+tpl_landing_openrc() {
+  cat <<'__TPL__'
+#@embed templates/landing.openrc
+__TPL__
+}
+
+# 服务文件（systemd unit / OpenRC init 脚本）：内存调优的环境变量、端口跳跃规则的加载 / 删除按需出现
 ld_unit() {
-  local lim gc env="" nft=""
+  local lim gc nft="" env_sd="" env_rc="" hop_sd="" hop_start="" hop_stop=""
   lim=$(ld_memlimit) gc=$(ld_gogc)
-  local rc_pre="" rc_post=""
   if ld_hop_on; then
     nft=$(command -v nft)
-    rc_pre="  $nft -f $LD_HOP_NFT || return 1"$'\n'
-    rc_post=$'\n'"stop_post() {"$'\n'"  $nft delete table inet $LD_HOP_TABLE 2>/dev/null || true"$'\n'"}"
+    # systemd：+ 让这两条以 root 运行（服务本身是 $LD_USER），- 表示删不掉（表不存在）不算失败
+    hop_sd="ExecStartPre=+$nft -f $LD_HOP_NFT"$'\n'"ExecStopPost=-+$nft delete table inet $LD_HOP_TABLE"
+    hop_start="  $nft -f $LD_HOP_NFT || return 1"
+    hop_stop=$'\n'"stop_post() {"$'\n'"  $nft delete table inet $LD_HOP_TABLE 2>/dev/null || true"$'\n'"}"
   fi
-  env="${lim:+--env GOMEMLIMIT=$lim}${gc:+ --env GOGC=$gc}"
-  env=${env# }
-  # 引号要写在变量里：heredoc 中 ${x:+"..."} 的引号会被吃掉
-  [[ -n $env ]] && env="supervise_daemon_args=\"$env\""
+  env_sd="${lim:+Environment=GOMEMLIMIT=$lim}${lim:+${gc:+$'\n'}}${gc:+Environment=GOGC=$gc}"
+  env_rc="${lim:+--env GOMEMLIMIT=$lim}${lim:+${gc:+ }}${gc:+--env GOGC=$gc}"
+  [[ -n $env_rc ]] && env_rc="supervise_daemon_args=\"$env_rc\""
   if ((IS_ALPINE)); then
-    cat <<EOF
-#!/sbin/openrc-run
-# 由 v（server-harden） 生成
-name="$LD_UNIT"
-description="Landing / direct proxy sing-box (server-harden)"
-command="$LD_BIN"
-command_args="run -c $LD_JSON"
-command_user="$LD_USER:$LD_USER"
-supervisor=supervise-daemon
-$env
-respawn_delay=5
-respawn_max=0
-capabilities="^cap_net_bind_service"
-rc_ulimit="-n 1048576"
-output_log="/var/log/$LD_UNIT.log"
-error_log="/var/log/$LD_UNIT.log"
-
-depend() {
-  need net
-  after firewall
-}
-
-start_pre() {
-  checkpath -f -m 0640 -o $LD_USER:$LD_USER "/var/log/$LD_UNIT.log"
-  # 日志级别 warn，仍防止无限增长
-  [ \$(wc -c <"/var/log/$LD_UNIT.log") -lt 1048576 ] || : >"/var/log/$LD_UNIT.log"
-${rc_pre}  "$LD_BIN" check -c "$LD_JSON"
-}
-${rc_post}
-EOF
-    return
+    tpl_render landing_openrc UNIT="$LD_UNIT" BIN="$LD_BIN" JSON="$LD_JSON" USER="$LD_USER" \
+      ENV_OPENRC="$env_rc" HOP_START="$hop_start" HOP_STOP="$hop_stop"
+  else
+    tpl_render landing_service BIN="$LD_BIN" JSON="$LD_JSON" USER="$LD_USER" \
+      ENV_SYSTEMD="$env_sd" HOP_SYSTEMD="$hop_sd"
   fi
-  cat <<EOF
-# 由 v（server-harden） 生成
-[Unit]
-Description=Landing / direct proxy sing-box (server-harden)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-User=$LD_USER
-Group=$LD_USER
-${nft:+ExecStartPre=+$nft -f $LD_HOP_NFT
-ExecStopPost=-+$nft delete table inet $LD_HOP_TABLE
-}ExecStart=$LD_BIN run -c $LD_JSON
-${lim:+Environment=GOMEMLIMIT=$lim
-}${gc:+Environment=GOGC=$gc
-}AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-Restart=always
-RestartSec=5
-LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
-EOF
 }
 
 # 生成配置 → 校验 → 写 unit → 重启

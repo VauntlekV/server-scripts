@@ -36,6 +36,7 @@ IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
 readonly SCRIPT_VERSION="1.15.0"
+# shellcheck disable=SC2034  # 留作说明：脚本发布地址（启动器里用同一个地址）
 readonly SCRIPT_URL=https://sh.vauntlek.cc/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
@@ -69,41 +70,6 @@ readonly SWAP_SYSCTL=/etc/sysctl.d/92-server-harden-swap.conf
 readonly IPV6_FILE=/etc/sysctl.d/92-server-harden-ipv6.conf
 readonly GAI_BEGIN="# BEGIN server-harden IPv4-first"
 readonly GAI_END="# END server-harden IPv4-first"
-readonly ET_REPO=EasyTier/EasyTier
-readonly ET_CORE=/usr/local/bin/easytier-core
-readonly ET_CLI=/usr/local/bin/easytier-cli
-readonly ET_DIR=/etc/easytier
-readonly ET_TOML=$ET_DIR/config.toml
-readonly ET_CONF=$STATE_DIR/easytier.conf
-readonly ET_UNIT=easytier
-readonly ET_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/easytier || echo /etc/systemd/system/easytier.service)
-readonly ET_DEV=easytier
-readonly ET_RPC=127.0.0.1:15888
-readonly XUI_REPO=MHSanaei/3x-ui
-readonly XUI_DIR=/usr/local/x-ui
-readonly XUI_BIN=$XUI_DIR/x-ui
-readonly XUI_DB=/etc/x-ui/x-ui.db
-readonly XUI_UNIT=x-ui
-readonly XUI_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/x-ui || echo /etc/systemd/system/x-ui.service)
-readonly XUI_CONF=$STATE_DIR/xui.conf
-# Alpine 的 nginx.conf 只 include http.d/*.conf
-readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
-readonly XUI_ACME=/var/www/acme
-readonly LD_REPO=SagerNet/sing-box
-readonly LD_BIN=/usr/local/bin/sing-box-landing
-readonly LD_LEGACY_XRAY=/usr/local/bin/xray-landing
-readonly LD_DIR=/etc/landing
-readonly LD_JSON=$LD_DIR/config.json
-readonly LD_CONF=$STATE_DIR/landing.conf
-readonly LD_UNIT=landing
-readonly LD_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/landing || echo /etc/systemd/system/landing.service)
-readonly LD_USER=landing   # 固定系统用户（容器里 DynamicUser / LoadCredential 不可靠）
-readonly LD_METHOD=2022-blake3-aes-128-gcm
-readonly RI_SUITE=trixie
-readonly RI_WORK=/boot/debian13-reinstall
-readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
-readonly RI_ENTRY=debian13-reinstall
-readonly RI_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
 readonly CRONTAB=/etc/crontabs/root          # Alpine busybox crond
 readonly AU_CONF=$STATE_DIR/autoupdate.conf  # Alpine 自动更新时间（cron 没有时区，按此换算）
 readonly AU_SCRIPT=/usr/local/sbin/server-harden-apk-upgrade
@@ -636,6 +602,29 @@ port_used_by_other() {
   [[ -n $out && $out != *'"sshd'* && $out != *'"systemd"'* ]]
 }
 
+# ---------- 模板 ----------
+# 生成到服务器上的配置 / 服务文件放在 src/templates/，构建时经 #@embed 原样嵌进各模块的
+# tpl_<名>() 函数（引号 heredoc，不做任何 shell 展开，模板里写 $ 和 \ 都不用转义）。
+# tpl_render 名 KEY=值...：输出模板，把 @@KEY@@ 换成值（值可以是多行）。
+#   整行只有一个占位符、且值为空时删掉这一行，用来写「有才出现」的行；
+#   渲染后还有没填的占位符视为错误（防止漏传参数把 @@X@@ 原样写进配置）
+tpl_render() {
+  local t kv k v
+  # 末尾加个 . 再去掉：$(...) 会吃掉结尾换行，最后一行的占位符就删不掉了
+  t=$("tpl_$1" && echo .) || { err "没有模板：$1"; return 1; }
+  t=$'\n'${t%.}   # 前面补个换行，第一行的占位符也能整行删
+  shift
+  for kv; do
+    k=${kv%%=*} v=${kv#*=}
+    [[ -n $v ]] || t=${t//$'\n'"@@$k@@"$'\n'/$'\n'}
+    t=${t//"@@$k@@"/"$v"}
+  done
+  if [[ $t =~ @@[A-Z0-9_]+@@ ]]; then
+    err "模板 $1 有未填的占位符：${BASH_REMATCH[0]}"; return 1
+  fi
+  printf '%s' "${t#$'\n'}"
+}
+
 # ---------- 1. 修改 SSH 端口 ----------
 change_ssh_port() {
   title "修改 SSH 端口"
@@ -903,7 +892,7 @@ ensure_syslog() {
 setup_fail2ban() {
   title "Fail2ban 防爆破"
   pkg_install fail2ban python3-systemd nftables || return 1
-  local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry backend logf=""
+  local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry logf=""
   if ! has_systemd; then
     ensure_syslog || return 1
     logf=$(syslog_files | grep -E 'auth\.log$|messages$' | tail -n1)
@@ -2509,6 +2498,16 @@ EOT
 # 二进制取自 GitHub Release，按 API 给出的 sha256 校验。菜单参数存 $ET_CONF，每次修改后
 # 重新生成 $ET_TOML（easytier-core --check-config 校验）并重启服务。始终开启 private_mode：
 # 只有网络名和密钥都相同的节点能连接，本机不会被其它网络当作公共中继。
+readonly ET_REPO=EasyTier/EasyTier
+readonly ET_CORE=/usr/local/bin/easytier-core
+readonly ET_CLI=/usr/local/bin/easytier-cli
+readonly ET_DIR=/etc/easytier
+readonly ET_TOML=$ET_DIR/config.toml
+readonly ET_CONF=$STATE_DIR/easytier.conf
+readonly ET_UNIT=easytier
+readonly ET_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/easytier || echo /etc/systemd/system/easytier.service)
+readonly ET_DEV=easytier
+readonly ET_RPC=127.0.0.1:15888
 et_installed() { [[ -x $ET_CORE && -x $ET_CLI ]]; }
 et_version() { "$ET_CORE" --version 2>/dev/null | awk '{print $2}'; }
 et_active() { svc_active "$ET_UNIT"; }
@@ -2568,22 +2567,40 @@ et_toml() {
   return 0
 }
 
-et_unit() {
-  if ((IS_ALPINE)); then
-    cat <<EOF
+tpl_easytier_service() {
+  cat <<'__TPL__'
+# 由 v（server-harden） 生成
+[Unit]
+Description=EasyTier (server-harden)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=@@CORE@@ -c @@TOML@@ --rpc-portal @@RPC@@
+WorkingDirectory=@@DIR@@
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+__TPL__
+}
+tpl_easytier_openrc() {
+  cat <<'__TPL__'
 #!/sbin/openrc-run
 # 由 v（server-harden） 生成
 name="easytier"
 description="EasyTier (server-harden)"
-command="$ET_CORE"
-command_args="-c $ET_TOML --rpc-portal $ET_RPC"
-directory="$ET_DIR"
+command="@@CORE@@"
+command_args="-c @@TOML@@ --rpc-portal @@RPC@@"
+directory="@@DIR@@"
 supervisor=supervise-daemon
 respawn_delay=5
 respawn_max=0
 rc_ulimit="-n 1048576"
-output_log="/var/log/$ET_UNIT.log"
-error_log="/var/log/$ET_UNIT.log"
+output_log="/var/log/@@UNIT@@.log"
+error_log="/var/log/@@UNIT@@.log"
 
 depend() {
   need net
@@ -2592,30 +2609,16 @@ depend() {
 
 start_pre() {
   modprobe tun 2>/dev/null
-  checkpath -f -m 0600 "/var/log/$ET_UNIT.log"
+  checkpath -f -m 0600 "/var/log/@@UNIT@@.log"
   # 日志超过 5M 时清空（只在启动时检查）
-  [ \$(wc -c <"/var/log/$ET_UNIT.log") -lt 5242880 ] || : >"/var/log/$ET_UNIT.log"
+  [ $(wc -c <"/var/log/@@UNIT@@.log") -lt 5242880 ] || : >"/var/log/@@UNIT@@.log"
 }
-EOF
-    return
-  fi
-  cat <<EOF
-# 由 v（server-harden） 生成
-[Unit]
-Description=EasyTier (server-harden)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=$ET_CORE -c $ET_TOML --rpc-portal $ET_RPC
-WorkingDirectory=$ET_DIR
-Restart=always
-RestartSec=5
-LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
-EOF
+__TPL__
+}
+et_unit() {
+  local t=easytier_service
+  ((IS_ALPINE)) && t=easytier_openrc
+  tpl_render "$t" CORE="$ET_CORE" TOML="$ET_TOML" RPC="$ET_RPC" DIR="$ET_DIR" UNIT="$ET_UNIT"
 }
 
 # 生成配置 → 校验 → 写 unit → 重启
@@ -2939,6 +2942,16 @@ easytier_menu() {
 # 证书由 certbot webroot 签发（80 端口 /.well-known/acme-challenge/），不用 3x-ui 自带的申请。
 # 面板与订阅服务都只听 127.0.0.1；订阅经 nginx 挂在伪装站域名的随机路径下，面板走 ssh -L。
 # nginx 不认识的 SNI 直接拒绝握手、不认识的 Host 返回 444，避免暴露面板/订阅等多余信息。
+readonly XUI_REPO=MHSanaei/3x-ui
+readonly XUI_DIR=/usr/local/x-ui
+readonly XUI_BIN=$XUI_DIR/x-ui
+readonly XUI_DB=/etc/x-ui/x-ui.db
+readonly XUI_UNIT=x-ui
+readonly XUI_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/x-ui || echo /etc/systemd/system/x-ui.service)
+readonly XUI_CONF=$STATE_DIR/xui.conf
+# Alpine 的 nginx.conf 只 include http.d/*.conf
+readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
+readonly XUI_ACME=/var/www/acme
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -3330,14 +3343,14 @@ xui_install_bin() {
 }
 
 # Alpine：OpenRC 服务（对应上游 x-ui.service 的启动方式）
-xui_initd() {
-  cat <<EOF
+tpl_xui_openrc() {
+  cat <<'__TPL__'
 #!/sbin/openrc-run
 # 由 v（server-harden） 安装（3x-ui）
 name="x-ui"
 description="3x-ui panel (server-harden)"
-command="$XUI_BIN"
-directory="$XUI_DIR"
+command="@@BIN@@"
+directory="@@DIR@@"
 supervisor=supervise-daemon
 supervise_daemon_args="--env XRAY_VMESS_AEAD_FORCED=false"
 respawn_delay=5
@@ -3354,10 +3367,11 @@ depend() {
 start_pre() {
   checkpath -d -m 0755 /var/log/x-ui
   checkpath -f -m 0600 /var/log/x-ui/x-ui.log
-  [ \$(wc -c </var/log/x-ui/x-ui.log) -lt 5242880 ] || : >/var/log/x-ui/x-ui.log
+  [ $(wc -c </var/log/x-ui/x-ui.log) -lt 5242880 ] || : >/var/log/x-ui/x-ui.log
 }
-EOF
+__TPL__
 }
+xui_initd() { tpl_render xui_openrc BIN="$XUI_BIN" DIR="$XUI_DIR"; }
 
 xui_db_set() {  # key value
   sqlite3 "$XUI_DB" "DELETE FROM settings WHERE key='$1'; INSERT INTO settings(key, value) VALUES('$1', '$2');"
@@ -3752,6 +3766,16 @@ xui_menu() {
 # 传入（文件保持 root 600）。内存 ≤1G 的机器用 GOMEMLIMIT 限制 Go 堆。
 # 出站默认只走 IPv4（IPv6 段与 IPv4 地区常不一致），屏蔽 BT、SMTP 与内网地址，不记访问日志。
 # SS-2022 校验时间戳（误差 30 秒内），启用时顺带确认 NTP 同步。
+readonly LD_REPO=SagerNet/sing-box
+readonly LD_BIN=/usr/local/bin/sing-box-landing
+readonly LD_LEGACY_XRAY=/usr/local/bin/xray-landing
+readonly LD_DIR=/etc/landing
+readonly LD_JSON=$LD_DIR/config.json
+readonly LD_CONF=$STATE_DIR/landing.conf
+readonly LD_UNIT=landing
+readonly LD_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/landing || echo /etc/systemd/system/landing.service)
+readonly LD_USER=landing   # 固定系统用户（容器里 DynamicUser / LoadCredential 不可靠）
+readonly LD_METHOD=2022-blake3-aes-128-gcm
 readonly LD_CERT=$LD_DIR/cert.pem
 readonly LD_CERT_KEY=$LD_DIR/key.pem
 readonly LD_LINKS=$LD_DIR/links.txt
@@ -4049,53 +4073,8 @@ ld_valid_hop() {
   [[ -z ${busy// /} ]] || { err "范围内有其它 UDP 服务在用：$busy"; return 1; }
 }
 
-ld_unit() {
-  local lim gc env="" nft=""
-  lim=$(ld_memlimit) gc=$(ld_gogc)
-  local rc_pre="" rc_post=""
-  if ld_hop_on; then
-    nft=$(command -v nft)
-    rc_pre="  $nft -f $LD_HOP_NFT || return 1"$'\n'
-    rc_post=$'\n'"stop_post() {"$'\n'"  $nft delete table inet $LD_HOP_TABLE 2>/dev/null || true"$'\n'"}"
-  fi
-  env="${lim:+--env GOMEMLIMIT=$lim}${gc:+ --env GOGC=$gc}"
-  env=${env# }
-  # 引号要写在变量里：heredoc 中 ${x:+"..."} 的引号会被吃掉
-  [[ -n $env ]] && env="supervise_daemon_args=\"$env\""
-  if ((IS_ALPINE)); then
-    cat <<EOF
-#!/sbin/openrc-run
-# 由 v（server-harden） 生成
-name="$LD_UNIT"
-description="Landing / direct proxy sing-box (server-harden)"
-command="$LD_BIN"
-command_args="run -c $LD_JSON"
-command_user="$LD_USER:$LD_USER"
-supervisor=supervise-daemon
-$env
-respawn_delay=5
-respawn_max=0
-capabilities="^cap_net_bind_service"
-rc_ulimit="-n 1048576"
-output_log="/var/log/$LD_UNIT.log"
-error_log="/var/log/$LD_UNIT.log"
-
-depend() {
-  need net
-  after firewall
-}
-
-start_pre() {
-  checkpath -f -m 0640 -o $LD_USER:$LD_USER "/var/log/$LD_UNIT.log"
-  # 日志级别 warn，仍防止无限增长
-  [ \$(wc -c <"/var/log/$LD_UNIT.log") -lt 1048576 ] || : >"/var/log/$LD_UNIT.log"
-${rc_pre}  "$LD_BIN" check -c "$LD_JSON"
-}
-${rc_post}
-EOF
-    return
-  fi
-  cat <<EOF
+tpl_landing_service() {
+  cat <<'__TPL__'
 # 由 v（server-harden） 生成
 [Unit]
 Description=Landing / direct proxy sing-box (server-harden)
@@ -4103,14 +4082,12 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=$LD_USER
-Group=$LD_USER
-${nft:+ExecStartPre=+$nft -f $LD_HOP_NFT
-ExecStopPost=-+$nft delete table inet $LD_HOP_TABLE
-}ExecStart=$LD_BIN run -c $LD_JSON
-${lim:+Environment=GOMEMLIMIT=$lim
-}${gc:+Environment=GOGC=$gc
-}AmbientCapabilities=CAP_NET_BIND_SERVICE
+User=@@USER@@
+Group=@@USER@@
+@@HOP_SYSTEMD@@
+ExecStart=@@BIN@@ run -c @@JSON@@
+@@ENV_SYSTEMD@@
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -4122,7 +4099,63 @@ LimitNOFILE=1048576
 
 [Install]
 WantedBy=multi-user.target
-EOF
+__TPL__
+}
+tpl_landing_openrc() {
+  cat <<'__TPL__'
+#!/sbin/openrc-run
+# 由 v（server-harden） 生成
+name="@@UNIT@@"
+description="Landing / direct proxy sing-box (server-harden)"
+command="@@BIN@@"
+command_args="run -c @@JSON@@"
+command_user="@@USER@@:@@USER@@"
+supervisor=supervise-daemon
+@@ENV_OPENRC@@
+respawn_delay=5
+respawn_max=0
+capabilities="^cap_net_bind_service"
+rc_ulimit="-n 1048576"
+output_log="/var/log/@@UNIT@@.log"
+error_log="/var/log/@@UNIT@@.log"
+
+depend() {
+  need net
+  after firewall
+}
+
+start_pre() {
+  checkpath -f -m 0640 -o @@USER@@:@@USER@@ "/var/log/@@UNIT@@.log"
+  # 日志级别 warn，仍防止无限增长
+  [ $(wc -c <"/var/log/@@UNIT@@.log") -lt 1048576 ] || : >"/var/log/@@UNIT@@.log"
+@@HOP_START@@
+  "@@BIN@@" check -c "@@JSON@@"
+}
+@@HOP_STOP@@
+__TPL__
+}
+
+# 服务文件（systemd unit / OpenRC init 脚本）：内存调优的环境变量、端口跳跃规则的加载 / 删除按需出现
+ld_unit() {
+  local lim gc nft="" env_sd="" env_rc="" hop_sd="" hop_start="" hop_stop=""
+  lim=$(ld_memlimit) gc=$(ld_gogc)
+  if ld_hop_on; then
+    nft=$(command -v nft)
+    # systemd：+ 让这两条以 root 运行（服务本身是 $LD_USER），- 表示删不掉（表不存在）不算失败
+    hop_sd="ExecStartPre=+$nft -f $LD_HOP_NFT"$'\n'"ExecStopPost=-+$nft delete table inet $LD_HOP_TABLE"
+    hop_start="  $nft -f $LD_HOP_NFT || return 1"
+    hop_stop=$'\n'"stop_post() {"$'\n'"  $nft delete table inet $LD_HOP_TABLE 2>/dev/null || true"$'\n'"}"
+  fi
+  env_sd="${lim:+Environment=GOMEMLIMIT=$lim}${lim:+${gc:+$'\n'}}${gc:+Environment=GOGC=$gc}"
+  env_rc="${lim:+--env GOMEMLIMIT=$lim}${lim:+${gc:+ }}${gc:+--env GOGC=$gc}"
+  [[ -n $env_rc ]] && env_rc="supervise_daemon_args=\"$env_rc\""
+  if ((IS_ALPINE)); then
+    tpl_render landing_openrc UNIT="$LD_UNIT" BIN="$LD_BIN" JSON="$LD_JSON" USER="$LD_USER" \
+      ENV_OPENRC="$env_rc" HOP_START="$hop_start" HOP_STOP="$hop_stop"
+  else
+    tpl_render landing_service BIN="$LD_BIN" JSON="$LD_JSON" USER="$LD_USER" \
+      ENV_SYSTEMD="$env_sd" HOP_SYSTEMD="$hop_sd"
+  fi
 }
 
 # 生成配置 → 校验 → 写 unit → 重启
@@ -4499,78 +4532,6 @@ ld_relay_info() {
 
 ld_urlenc() { printf '%s' "$1" | jq -sRr @uri; }
 ld_urldec() { printf '%b' "${1//%/\\x}"; }
-# base64 / base64url，补齐 =
-ld_b64d() {
-  local s=${1//-/+}
-  s=${s//_//}
-  while ((${#s} % 4)); do s+="="; done
-  base64 -d <<<"$s" 2>/dev/null
-}
-
-# ld_parse_ss 链接 → LD_UP_*：SIP002（userinfo 为 URL 编码明文或 base64url）与整段 base64 的旧格式都认
-ld_parse_ss() {
-  local s=${1#ss://} name="" ui hp
-  [[ $1 == ss://* ]] || return 1
-  if [[ $s == *'#'* ]]; then name=${s#*#}; s=${s%%#*}; fi
-  s=${s%%\?*}; s=${s%/}
-  [[ $s == *@* ]] || s=$(ld_b64d "$s") || return 1
-  ui=${s%@*} hp=${s##*@}
-  ui=$(ld_urldec "$ui")
-  [[ $ui == *:* ]] || ui=$(ld_b64d "$ui") || return 1
-  LD_UP_METHOD=${ui%%:*} LD_UP_KEY=${ui#*:}
-  if [[ $hp == \[* ]]; then
-    LD_UP_ADDR=${hp%%]*} LD_UP_PORT=${hp##*]:}; LD_UP_ADDR=${LD_UP_ADDR#[}
-  else
-    LD_UP_ADDR=${hp%:*} LD_UP_PORT=${hp##*:}
-  fi
-  LD_UP_NAME=$(ld_urldec "$name")
-  [[ -n $LD_UP_METHOD && -n $LD_UP_KEY && $LD_UP_KEY != *[[:space:]]* ]] && ld_valid_port "$LD_UP_PORT" &&
-    { valid_ip "$LD_UP_ADDR" || valid_domain "$LD_UP_ADDR"; }
-}
-
-# 本机作中转：客户端 → 本机（VLESS-Reality / Hy2 等）→ SS-2022 → 上游落地机
-ld_relay_setup() {
-  title "本机作中转（上游落地机）"
-  local link=${1:-} c
-  ld_load
-  if ld_upstream && [[ -z $link ]]; then
-    info "当前上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
-    echo "  1) 更换上游  2) 取消中转（恢复本机直连出站）"
-    read -rp "选择（回车返回）: " c
-    case $c in
-      1) ;;
-      2) ld_relay_off; return ;;
-      *) return 0 ;;
-    esac
-  fi
-  if [[ -z $link ]]; then
-    cat <<'EOF'
-  客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
-  在落地机上运行 v nat --info，复制「中转机配置」里的 ss:// 链接（落地机需先开 SS-2022）。
-EOF
-    read -rsp "粘贴上游落地机的 ss:// 链接（输入不回显）: " link || return 1
-    echo
-  fi
-  ld_parse_ss "$link" || { err "链接无法识别（要 ss://...@地址:端口 格式，不支持插件）"; return 1; }
-  info "上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
-  [[ $LD_UP_METHOD == 2022-* ]] || warn "上游不是 SS-2022 加密（$LD_UP_METHOD），能用但不推荐"
-  if timeout 5 bash -c ">/dev/tcp/$LD_UP_ADDR/$LD_UP_PORT" 2>/dev/null; then
-    ok "上游 TCP 端口可达"
-  else
-    warn "连不上上游 TCP $LD_UP_PORT：落地机若限制了 SS 来源，需在落地机 v nat → 1 里加入本机 IP（$(net_probe 4)）"
-    confirm "仍然继续？" N || return 1
-  fi
-  ld_deploy keep_up
-}
-
-ld_relay_off() {
-  ld_ready || return 1
-  confirm "取消中转，客户端流量改从本机直接出去？" Y || return 0
-  LD_UP_ADDR="" LD_UP_PORT="" LD_UP_METHOD="" LD_UP_KEY="" LD_UP_NAME=""
-  ld_save
-  ld_apply && ok "已恢复本机直连出站"
-}
-
 # 客户端直连：分享链接、mihomo 配置、sing-box 出站、base64 订阅，同时存到 $LD_LINKS；终端里可再看二维码
 ld_client_info() {
   local h=$LD_ADDR fp="" cert="" rq links=()
@@ -4686,6 +4647,79 @@ ld_qr() {
     echo; info "$(ld_urldec "${l##*#}")"
     qrencode -t ANSIUTF8 -m 1 "$l"
   done
+}
+
+# ---- 本机作中转：上游落地机的 ss:// 链接解析与部署 ----
+# base64 / base64url，补齐 =
+ld_b64d() {
+  local s=${1//-/+}
+  s=${s//_//}
+  while ((${#s} % 4)); do s+="="; done
+  base64 -d <<<"$s" 2>/dev/null
+}
+
+# ld_parse_ss 链接 → LD_UP_*：SIP002（userinfo 为 URL 编码明文或 base64url）与整段 base64 的旧格式都认
+ld_parse_ss() {
+  local s=${1#ss://} name="" ui hp
+  [[ $1 == ss://* ]] || return 1
+  if [[ $s == *'#'* ]]; then name=${s#*#}; s=${s%%#*}; fi
+  s=${s%%\?*}; s=${s%/}
+  [[ $s == *@* ]] || s=$(ld_b64d "$s") || return 1
+  ui=${s%@*} hp=${s##*@}
+  ui=$(ld_urldec "$ui")
+  [[ $ui == *:* ]] || ui=$(ld_b64d "$ui") || return 1
+  LD_UP_METHOD=${ui%%:*} LD_UP_KEY=${ui#*:}
+  if [[ $hp == \[* ]]; then
+    LD_UP_ADDR=${hp%%]*} LD_UP_PORT=${hp##*]:}; LD_UP_ADDR=${LD_UP_ADDR#[}
+  else
+    LD_UP_ADDR=${hp%:*} LD_UP_PORT=${hp##*:}
+  fi
+  LD_UP_NAME=$(ld_urldec "$name")
+  [[ -n $LD_UP_METHOD && -n $LD_UP_KEY && $LD_UP_KEY != *[[:space:]]* ]] && ld_valid_port "$LD_UP_PORT" &&
+    { valid_ip "$LD_UP_ADDR" || valid_domain "$LD_UP_ADDR"; }
+}
+
+# 本机作中转：客户端 → 本机（VLESS-Reality / Hy2 等）→ SS-2022 → 上游落地机
+ld_relay_setup() {
+  title "本机作中转（上游落地机）"
+  local link=${1:-} c
+  ld_load
+  if ld_upstream && [[ -z $link ]]; then
+    info "当前上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
+    echo "  1) 更换上游  2) 取消中转（恢复本机直连出站）"
+    read -rp "选择（回车返回）: " c
+    case $c in
+      1) ;;
+      2) ld_relay_off; return ;;
+      *) return 0 ;;
+    esac
+  fi
+  if [[ -z $link ]]; then
+    cat <<'EOF'
+  客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
+  在落地机上运行 v nat --info，复制「中转机配置」里的 ss:// 链接（落地机需先开 SS-2022）。
+EOF
+    read -rsp "粘贴上游落地机的 ss:// 链接（输入不回显）: " link || return 1
+    echo
+  fi
+  ld_parse_ss "$link" || { err "链接无法识别（要 ss://...@地址:端口 格式，不支持插件）"; return 1; }
+  info "上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
+  [[ $LD_UP_METHOD == 2022-* ]] || warn "上游不是 SS-2022 加密（$LD_UP_METHOD），能用但不推荐"
+  if timeout 5 bash -c ">/dev/tcp/$LD_UP_ADDR/$LD_UP_PORT" 2>/dev/null; then
+    ok "上游 TCP 端口可达"
+  else
+    warn "连不上上游 TCP $LD_UP_PORT：落地机若限制了 SS 来源，需在落地机 v nat → 1 里加入本机 IP（$(net_probe 4)）"
+    confirm "仍然继续？" N || return 1
+  fi
+  ld_deploy keep_up
+}
+
+ld_relay_off() {
+  ld_ready || return 1
+  confirm "取消中转，客户端流量改从本机直接出去？" Y || return 0
+  LD_UP_ADDR="" LD_UP_PORT="" LD_UP_METHOD="" LD_UP_KEY="" LD_UP_NAME=""
+  ld_save
+  ld_apply && ok "已恢复本机直连出站"
 }
 
 ld_rotate_key() {
@@ -4972,6 +5006,11 @@ EOF
 # ---------- 24/25. 重装为 Debian 13 ----------
 # 用 Debian 官方网络安装器 + preseed 全自动重装（原理见文件头）。全部在子 shell 中运行，
 # 变量不污染主脚本，ri_die 只退出重装流程。
+readonly RI_SUITE=trixie
+readonly RI_WORK=/boot/debian13-reinstall
+readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
+readonly RI_ENTRY=debian13-reinstall
+readonly RI_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
 
 ri_die() { err "$*"; exit 1; }
 
@@ -5447,7 +5486,7 @@ shortcut_menu() {
 # 推荐总量按内存定：<2G 为 2 倍（最多 2G），2-8G 与内存相同，>8G 为一半（4-8G）；
 # 再受硬盘限制：不超过根分区可用空间的 25%，且至少给系统留 2G。
 
-swap_ours() { grep -E "^$SWAP_FILE[[:space:]].*server-harden" /etc/fstab >/dev/null 2>&1; }
+swap_ours() { grep -E "^${SWAP_FILE}[[:space:]].*server-harden" /etc/fstab >/dev/null 2>&1; }
 swap_ours_mb() { swap_ours && [[ -f $SWAP_FILE ]] && echo $(($(stat -c %s "$SWAP_FILE") / 1048576)) || echo 0; }
 mem_mb() { awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo; }
 
@@ -5506,7 +5545,7 @@ swap_remove_ours() {
     swapoff "$SWAP_FILE" || { err "swapoff 失败"; return 1; }
   fi
   rm -f "$SWAP_FILE"
-  sed -i "\|^$SWAP_FILE[[:space:]].*server-harden|d" /etc/fstab
+  sed -i "\|^${SWAP_FILE}[[:space:]].*server-harden|d" /etc/fstab
 }
 
 swap_create() {  # MB
@@ -5606,120 +5645,125 @@ swap_menu() {
 }
 
 # ---------- 菜单 ----------
+# 菜单注册表：主菜单、直达参数、--help 都由它生成，加功能只改这里。
+# 每行「编号|直达参数|入口函数|菜单标题|参数说明」，@ 开头的行是分组标题：
+#   编号为空 = 只有直达参数；直达参数为空 = 只在菜单里；参数说明为空时用菜单标题
+#   菜单编号是对外约定（提示语里会写「菜单 16」），新增项往后排，不要重排
+# 标题里可以写 $(...)：每次显示菜单时现算（如 Alpine 上的附注）
+menu_items() {
+  cat <<EOF
+@SSH
+1||change_ssh_port|修改 SSH 端口|
+2||add_pubkeys|添加 root 公钥（粘贴 / GitHub 导入）|
+3||manage_keys|查看 / 删除 root 公钥|
+4||disable_password_login|关闭密码登录（仅密钥）|
+5||enable_password_login|重新开启密码登录|
+6||ssh_hardening|SSH 加固（尝试次数、超时、弱算法等）|
+@账户与防护
+7||change_root_password|修改 root 密码|
+8||setup_fail2ban|Fail2ban 防爆破（安装 / 重新配置）|
+9||f2b_manage|Fail2ban 管理（封禁列表、解封、失败来源）|
+10||setup_ufw|UFW 防火墙（初始化）|
+11||ufw_manage|UFW 规则管理（端口、IP 白/黑名单）|
+12||setup_docker_ufw|Docker 端口绕过 UFW 修复 / 开放容器端口|
+13||setup_auto_updates|自动安全更新$( ((IS_ALPINE)) && echo "（apk upgrade）")|
+14||setup_sysctl|内核网络参数加固|
+15||notify_menu|Telegram 通知（SSH 登录 / 异常告警 / 开机 / 每日摘要）|
+@网络
+16||bbr_menu|BBR 拥塞控制|
+17|--ipv6|ipv6_menu|IPv4 优先 / IPv6 管理$( ((IS_ALPINE)) && echo "（musl 不支持 IPv4 优先，可禁用 IPv6）")|IPv4 优先 / IPv6 管理
+18|--easytier|easytier_menu|EasyTier 私有组网 / 中继|EasyTier 私有组网 / 中继管理
+19|--xui|xui_menu|Nginx + 3x-ui（Reality 伪装站 + 订阅）|
+20||landing_menu|落地机 / 直连 / 中转节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2，NAT 端口映射，端口跳跃）|
+|--landing|cli_landing||落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2），同 v nat
+|--landing-info|cli_landing_info||打印节点链接 / 中转机配置，同 v nat --info
+|--relay|cli_relay||本机作中转：粘贴上游落地机 ss:// 链接，部署 sing-box 中转
+@其它
+21|--status|security_status|安全状态检查|仅输出安全状态
+22||wizard|一键加固向导|
+23|--rollback|rollback_menu|回滚 SSH 配置|
+@系统
+24|--reinstall|reinstall_debian13|重装为 Debian 13（清空系统盘）$( ((IS_ALPINE)) && echo "（仅 Debian / Ubuntu）")|重装为 Debian 13（清空系统盘）
+25|--reinstall-cancel|ri_cancel|撤销已准备的重装|
+26||shortcut_menu|快捷命令 v（重新安装 / 移除）|
+27|--swap|swap_menu|Swap 虚拟内存（按内存与硬盘自动定大小）|
+EOF
+}
+
+# 直达参数的入口：落地机相关的都顺带装好快捷命令 v
+cli_landing() { ensure_shortcut; landing_menu; }
+cli_landing_info() { ensure_shortcut; ld_ready && ld_show_info; }
+cli_relay() { ensure_shortcut; ld_relay_setup; }
+
+menu_render() {
+  local num flag fn label help
+  while IFS='|' read -r num flag fn label help; do
+    if [[ $num == @* ]]; then
+      echo " ${C_B}${num#@}${C_0}"
+    elif [[ -n $num ]]; then
+      printf '  %2s) %s\n' "$num" "$label"
+    fi
+  done < <(menu_items)
+  echo "   0) 退出"
+}
+
+# menu_lookup 编号|直达参数 → 入口函数名
+menu_lookup() {
+  local num flag fn label help
+  while IFS='|' read -r num flag fn label help; do
+    [[ $num == @* ]] && continue
+    if [[ $1 == --* && $flag == "$1" ]] || [[ $1 != --* && -n $num && $num == "$1" ]]; then
+      echo "$fn"; return 0
+    fi
+  done < <(menu_items)
+  return 1
+}
+
+menu_help() {
+  local num flag fn label help
+  echo "用法：bash v-core.sh [选项]，或 v [选项]（Debian / Ubuntu / Alpine）"
+  echo "  （无参数）           交互菜单"
+  while IFS='|' read -r num flag fn label help; do
+    [[ -n $flag ]] && printf '  %-20s %s\n' "$flag" "${help:-$label}"
+  done < <(menu_items)
+  return 0
+}
+
 menu() {
   ensure_shortcut && sleep 1
+  local c fn
   while :; do
     clear 2>/dev/null || true
     cat <<EOF
 ${C_W}v · 服务器工具箱 $SCRIPT_VERSION${C_0}  $OS_DESC$([[ -e $RI_GRUB ]] && printf '  %s' "${C_R}[已准备重装，下次重启将清空系统盘]${C_0}")
 SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauthentication)  root 登录：$(sshd_get permitrootlogin)  root 公钥：$(key_count)
 
- ${C_B}SSH${C_0}
-   1) 修改 SSH 端口
-   2) 添加 root 公钥（粘贴 / GitHub 导入）
-   3) 查看 / 删除 root 公钥
-   4) 关闭密码登录（仅密钥）
-   5) 重新开启密码登录
-   6) SSH 加固（尝试次数、超时、弱算法等）
- ${C_B}账户与防护${C_0}
-   7) 修改 root 密码
-   8) Fail2ban 防爆破（安装 / 重新配置）
-   9) Fail2ban 管理（封禁列表、解封、失败来源）
-  10) UFW 防火墙（初始化）
-  11) UFW 规则管理（端口、IP 白/黑名单）
-  12) Docker 端口绕过 UFW 修复 / 开放容器端口
-  13) 自动安全更新$( ((IS_ALPINE)) && echo "（apk upgrade）")
-  14) 内核网络参数加固
-  15) Telegram 通知（SSH 登录 / 异常告警 / 开机 / 每日摘要）
- ${C_B}网络${C_0}
-  16) BBR 拥塞控制
-  17) IPv4 优先 / IPv6 管理$( ((IS_ALPINE)) && echo "（musl 不支持 IPv4 优先，可禁用 IPv6）")
-  18) EasyTier 私有组网 / 中继
-  19) Nginx + 3x-ui（Reality 伪装站 + 订阅）
-  20) 落地机 / 直连 / 中转节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2，NAT 端口映射，端口跳跃）
- ${C_B}其它${C_0}
-  21) 安全状态检查
-  22) 一键加固向导
-  23) 回滚 SSH 配置
- ${C_B}系统${C_0}
-  24) 重装为 Debian 13（清空系统盘）$( ((IS_ALPINE)) && echo "（仅 Debian / Ubuntu）")
-  25) 撤销已准备的重装
-  26) 快捷命令 v（重新安装 / 移除）
-  27) Swap 虚拟内存（按内存与硬盘自动定大小）
-   0) 退出
 EOF
-    local c
+    menu_render
     read -rp "请选择: " c || exit 0
     case $c in
-      1) change_ssh_port ;;
-      2) add_pubkeys ;;
-      3) manage_keys ;;
-      4) disable_password_login ;;
-      5) enable_password_login ;;
-      6) ssh_hardening ;;
-      7) change_root_password ;;
-      8) setup_fail2ban ;;
-      9) f2b_manage ;;
-      10) setup_ufw ;;
-      11) ufw_manage ;;
-      12) setup_docker_ufw ;;
-      13) setup_auto_updates ;;
-      14) setup_sysctl ;;
-      15) notify_menu ;;
-      16) bbr_menu ;;
-      17) ipv6_menu ;;
-      18) easytier_menu ;;
-      19) xui_menu ;;
-      20) landing_menu ;;
-      21) security_status ;;
-      22) wizard ;;
-      23) rollback_menu ;;
-      24) reinstall_debian13 ;;
-      25) ri_cancel ;;
-      26) shortcut_menu ;;
-      27) swap_menu ;;
       0|q) exit 0 ;;
-      *) continue ;;
+      "") continue ;;
     esac
+    fn=$(menu_lookup "$c") || continue
+    "$fn"
     pause
   done
 }
-
 main() {
   require_root
   check_os
+  local fn
   case ${1:-} in
-    --status) security_status ;;
-    --rollback) rollback_menu ;;
-    --reinstall) reinstall_debian13 ;;
-    --reinstall-cancel) ri_cancel ;;
-    --ipv6) ipv6_menu ;;
-    --easytier) easytier_menu ;;
-    --xui) xui_menu ;;
-    --landing) ensure_shortcut; landing_menu ;;
-    --landing-info) ensure_shortcut; ld_ready && ld_show_info ;;
-    --relay) ensure_shortcut; ld_relay_setup ;;
-    --swap) swap_menu ;;
-    -h|--help)
-      cat <<'EOF'
-用法：bash v-core.sh [选项]，或 v [选项]（Debian / Ubuntu / Alpine）
-  （无参数）           交互菜单
-  --status             仅输出安全状态
-  --rollback           回滚 SSH 配置
-  --reinstall          重装为 Debian 13（清空系统盘）
-  --reinstall-cancel   撤销已准备的重装
-  --ipv6               IPv4 优先 / IPv6 管理
-  --easytier           EasyTier 私有组网 / 中继管理
-  --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
-  --landing            落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
-  --landing-info       打印节点链接 / 中转机配置
-  --relay              本机作中转：粘贴上游落地机 ss:// 链接，部署 sing-box 中转
-  --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
-EOF
-      ;;
     "") menu ;;
-    *) err "未知参数：$1"; exit 1 ;;
+    -h|--help) menu_help ;;
+    --*)
+      fn=$(menu_lookup "$1") || { err "未知参数：$1（v --help 查看）"; exit 1; }
+      "$fn"
+      ;;
+    *) err "未知参数：$1（v --help 查看）"; exit 1 ;;
   esac
 }
 
-main "$@"
+# 测试时 source 本文件只加载函数，不进入菜单
+[[ ${V_CORE_NO_MAIN:-0} == 1 ]] || main "$@"

@@ -20,7 +20,7 @@ ensure_syslog() {
 setup_fail2ban() {
   title "Fail2ban 防爆破"
   pkg_install fail2ban python3-systemd nftables || return 1
-  local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry backend logf=""
+  local ports ignore="127.0.0.1/8 ::1" cip bantime maxretry logf=""
   if ! has_systemd; then
     ensure_syslog || return 1
     logf=$(syslog_files | grep -E 'auth\.log$|messages$' | tail -n1)

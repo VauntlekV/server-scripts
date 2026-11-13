@@ -3,7 +3,7 @@
 # 推荐总量按内存定：<2G 为 2 倍（最多 2G），2-8G 与内存相同，>8G 为一半（4-8G）；
 # 再受硬盘限制：不超过根分区可用空间的 25%，且至少给系统留 2G。
 
-swap_ours() { grep -E "^$SWAP_FILE[[:space:]].*server-harden" /etc/fstab >/dev/null 2>&1; }
+swap_ours() { grep -E "^${SWAP_FILE}[[:space:]].*server-harden" /etc/fstab >/dev/null 2>&1; }
 swap_ours_mb() { swap_ours && [[ -f $SWAP_FILE ]] && echo $(($(stat -c %s "$SWAP_FILE") / 1048576)) || echo 0; }
 mem_mb() { awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo; }
 
@@ -62,7 +62,7 @@ swap_remove_ours() {
     swapoff "$SWAP_FILE" || { err "swapoff 失败"; return 1; }
   fi
   rm -f "$SWAP_FILE"
-  sed -i "\|^$SWAP_FILE[[:space:]].*server-harden|d" /etc/fstab
+  sed -i "\|^${SWAP_FILE}[[:space:]].*server-harden|d" /etc/fstab
 }
 
 swap_create() {  # MB

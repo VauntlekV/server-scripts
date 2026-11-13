@@ -94,12 +94,32 @@ apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 - `public/favicon.svg` — 网站图标
 - `public/v-core.sh` — 脚本本体（原 server-harden.sh）。**构建产物，不要直接改**：源码在 `src/`，改完运行 `./build.sh`
   重新生成，两者一起提交（线上照常发布这一个文件，下载一次即完整、版本一致，启动器可整份缓存）
-- `src/` — 脚本源码：`core/`（输出、系统检测、服务、日志、事务回滚、防火墙等公共库）、`modules/`（每个菜单功能一个文件，
-  落地机拆在 `modules/landing/`）、`templates/`（生成到服务器上的脚本 / 配置模板，构建时经 `#@embed` 原样嵌入）、
-  `menu.sh`、`main.sh`；拼接顺序见 `build.sh`
+- `src/` — 脚本源码：`core/`（输出、系统检测、服务、日志、事务回滚、防火墙、模板渲染等公共库）、`modules/`（每个菜单功能一个文件，
+  落地机拆在 `modules/landing/`）、`templates/`（生成到服务器上的服务文件 / 脚本 / 配置）、`menu.sh`（菜单注册表）、`main.sh`；
+  拼接顺序见 `build.sh`
 - `build.sh` — 把 `src/` 拼成 `public/v-core.sh`（`--check` 只校验是否一致）
+- `tests/` — 回归测试 `./tests/run.sh`（见下）；`tests/golden/` 是各服务文件的期望输出
 - `.githooks/pre-commit` — 提交前校验构建结果已更新并暂存；克隆后执行一次 `git config core.hooksPath .githooks` 启用
+- `.shellcheckrc` — shellcheck 基线（确认过的误报，附原因）
 - `public/v.sh` — 快捷命令 `v` 启动器（每次运行拉取最新版，断网用 /root/.server-harden 下的缓存）
 - `public/_headers` — 以纯文本返回 `.sh`
 - `public/_redirects` — 旧地址 `/server-harden.sh` 跳转到 `/v-core.sh`
 - `wrangler.jsonc` — Worker 配置，绑定自定义域名 sh.vauntlek.cc
+
+## 开发
+
+```bash
+git config core.hooksPath .githooks   # 克隆后一次
+# 改 src/ 下的文件 →
+./build.sh                            # 生成 public/v-core.sh
+./tests/run.sh                        # 测试；--fetch 自动下载 sing-box 校验落地机配置
+git add -A && git commit              # 钩子会拦下忘了构建 / 没暂存构建结果的提交
+```
+
+- **加菜单项 / 直达参数**：只改 `src/menu.sh` 的 `menu_items` 注册表（编号|直达参数|入口函数|菜单标题|参数说明），
+  主菜单、参数分发、`--help` 都由它生成；已有编号是对外约定（提示语里会写「菜单 16」），新增往后排
+- **模板**：`src/templates/` 里的文件在构建时经 `#@embed` 原样嵌进 `tpl_<名>()` 函数，内容不做 shell 展开（`$`、`\` 都不用转义）；
+  `tpl_render 名 KEY=值...` 替换 `@@KEY@@`，整行只有一个占位符且值为空时删掉该行，漏填的占位符报错。
+  改了服务文件模板后先跑测试看 golden 差异，确认是预期的再用 `tests/render-units.sh public/v-core.sh tests/golden` 更新
+- **新模块**：在 `src/modules/` 建文件（模块常量放文件开头），再加进 `build.sh` 的 `FILES` 列表；函数用模块前缀（`ld_`、`xui_`……）
+- 测试不需要 root、不动本机：被测函数里的路径改写到临时目录；shellcheck 可用 `pip install shellcheck-py` 安装

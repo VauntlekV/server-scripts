@@ -12,6 +12,16 @@
 # 传入（文件保持 root 600）。内存 ≤1G 的机器用 GOMEMLIMIT 限制 Go 堆。
 # 出站默认只走 IPv4（IPv6 段与 IPv4 地区常不一致），屏蔽 BT、SMTP 与内网地址，不记访问日志。
 # SS-2022 校验时间戳（误差 30 秒内），启用时顺带确认 NTP 同步。
+readonly LD_REPO=SagerNet/sing-box
+readonly LD_BIN=/usr/local/bin/sing-box-landing
+readonly LD_LEGACY_XRAY=/usr/local/bin/xray-landing
+readonly LD_DIR=/etc/landing
+readonly LD_JSON=$LD_DIR/config.json
+readonly LD_CONF=$STATE_DIR/landing.conf
+readonly LD_UNIT=landing
+readonly LD_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/landing || echo /etc/systemd/system/landing.service)
+readonly LD_USER=landing   # 固定系统用户（容器里 DynamicUser / LoadCredential 不可靠）
+readonly LD_METHOD=2022-blake3-aes-128-gcm
 readonly LD_CERT=$LD_DIR/cert.pem
 readonly LD_CERT_KEY=$LD_DIR/key.pem
 readonly LD_LINKS=$LD_DIR/links.txt

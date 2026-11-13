@@ -4,6 +4,16 @@
 # 证书由 certbot webroot 签发（80 端口 /.well-known/acme-challenge/），不用 3x-ui 自带的申请。
 # 面板与订阅服务都只听 127.0.0.1；订阅经 nginx 挂在伪装站域名的随机路径下，面板走 ssh -L。
 # nginx 不认识的 SNI 直接拒绝握手、不认识的 Host 返回 444，避免暴露面板/订阅等多余信息。
+readonly XUI_REPO=MHSanaei/3x-ui
+readonly XUI_DIR=/usr/local/x-ui
+readonly XUI_BIN=$XUI_DIR/x-ui
+readonly XUI_DB=/etc/x-ui/x-ui.db
+readonly XUI_UNIT=x-ui
+readonly XUI_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/x-ui || echo /etc/systemd/system/x-ui.service)
+readonly XUI_CONF=$STATE_DIR/xui.conf
+# Alpine 的 nginx.conf 只 include http.d/*.conf
+readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
+readonly XUI_ACME=/var/www/acme
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -395,34 +405,12 @@ xui_install_bin() {
 }
 
 # Alpine：OpenRC 服务（对应上游 x-ui.service 的启动方式）
-xui_initd() {
-  cat <<EOF
-#!/sbin/openrc-run
-# 由 v（server-harden） 安装（3x-ui）
-name="x-ui"
-description="3x-ui panel (server-harden)"
-command="$XUI_BIN"
-directory="$XUI_DIR"
-supervisor=supervise-daemon
-supervise_daemon_args="--env XRAY_VMESS_AEAD_FORCED=false"
-respawn_delay=5
-respawn_max=0
-rc_ulimit="-n 1048576"
-output_log="/var/log/x-ui/x-ui.log"
-error_log="/var/log/x-ui/x-ui.log"
-
-depend() {
-  need net
-  after firewall nginx
+tpl_xui_openrc() {
+  cat <<'__TPL__'
+#@embed templates/x-ui.openrc
+__TPL__
 }
-
-start_pre() {
-  checkpath -d -m 0755 /var/log/x-ui
-  checkpath -f -m 0600 /var/log/x-ui/x-ui.log
-  [ \$(wc -c </var/log/x-ui/x-ui.log) -lt 5242880 ] || : >/var/log/x-ui/x-ui.log
-}
-EOF
-}
+xui_initd() { tpl_render xui_openrc BIN="$XUI_BIN" DIR="$XUI_DIR"; }
 
 xui_db_set() {  # key value
   sqlite3 "$XUI_DB" "DELETE FROM settings WHERE key='$1'; INSERT INTO settings(key, value) VALUES('$1', '$2');"

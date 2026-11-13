@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # 设置的变量由 source 进来的被测函数读取
+# 由 tests/run.sh 调用：bash tests/cases.sh <测试用 v-core.sh>，每个用例输出一行「PASS|FAIL|SKIP<TAB>名称<TAB>说明」
+set -uo pipefail
+V_CORE_NO_MAIN=1
+# shellcheck disable=SC1090
+source "$1"
+set +e
+
+T() { printf 'PASS\t%s\t\n' "$1"; }
+F() { printf 'FAIL\t%s\t%s\n' "$1" "${2//$'\n'/\\n}"; }
+S() { printf 'SKIP\t%s\t\n' "$1"; }
+# eq 名称 期望 实际（多行输出用 $(...; echo .) 保留结尾换行，期望值也带上 .）
+eq() { if [[ $2 == "$3" ]]; then T "$1"; else F "$1" "期望：$2"$'\n'"实际：$3"; fi; }
+
+# ---------- 模板渲染
+tpl_t1() { printf 'a=@@A@@\n@@OPT@@\nb\n@@LAST@@\n'; }
+eq "tpl_render：替换、空值整行删除（含最后一行）" $'a=1\nb\n.' "$(tpl_render t1 A=1 OPT= LAST=; echo .)" 2>/dev/null
+eq "tpl_render：多行值、特殊字符原样" $'a=x & y\\z\nl1\nl2\nb\nend\n.' \
+  "$(tpl_render t1 A='x & y\z' OPT=$'l1\nl2' LAST=end; echo .)"
+tpl_t2() { printf '@@FIRST@@\nx\n'; }
+eq "tpl_render：第一行占位符为空也删" $'x\n.' "$(tpl_render t2 FIRST=; echo .)"
+if tpl_render t1 A=1 OPT= >/dev/null 2>&1; then F "tpl_render：漏填占位符报错" "没有报错"; else T "tpl_render：漏填占位符报错"; fi
+
+# ---------- 校验
+for v in 1.2.3.4 10.0.0.0/8 2001:db8::1 ::1; do valid_ip "$v" && T "valid_ip $v" || F "valid_ip $v" "应为合法"; done
+for v in example.com a.b.example.co; do valid_domain "$v" && T "valid_domain $v" || F "valid_domain $v" "应为合法"; done
+for v in "exa mple.com" "-a.com" localhost; do valid_domain "$v" && F "valid_domain '$v'" "应为非法" || T "valid_domain '$v' 拒绝"; done
+for v in 1 443 65535; do ld_valid_port "$v" && T "端口 $v" || F "端口 $v" "应为合法"; done
+for v in 0 65536 abc ""; do ld_valid_port "$v" && F "端口 '$v'" "应为非法" || T "端口 '$v' 拒绝"; done
+
+# ---------- ss:// 解析
+ld_load /dev/null
+key=dm2veys0uHUBF/8EBh/u2Q==
+ld_parse_ss "ss://2022-blake3-aes-128-gcm:$(ld_urlenc "$key")@1.2.3.4:8388#%E8%90%BD%E5%9C%B0"
+eq "ss:// SIP002 明文" "2022-blake3-aes-128-gcm|$key|1.2.3.4|8388|落地" "$LD_UP_METHOD|$LD_UP_KEY|$LD_UP_ADDR|$LD_UP_PORT|$LD_UP_NAME"
+ld_parse_ss "ss://$(printf '%s' "2022-blake3-aes-128-gcm:$key" | base64 -w0 | tr '+/' '-_' | tr -d '=')@[2001:db8::1]:443/?plugin=x#n"
+eq "ss:// base64url + IPv6 + 查询串" "2022-blake3-aes-128-gcm|$key|2001:db8::1|443" "$LD_UP_METHOD|$LD_UP_KEY|$LD_UP_ADDR|$LD_UP_PORT"
+ld_parse_ss "ss://$(printf '%s' 'aes-128-gcm:pw@example.com:443' | base64 -w0)#old"
+eq "ss:// 旧式整段 base64" "aes-128-gcm|pw|example.com|443" "$LD_UP_METHOD|$LD_UP_KEY|$LD_UP_ADDR|$LD_UP_PORT"
+for bad in "vless://x@1.2.3.4:1" "ss://garbage" "ss://bWV0aG9kOnB3@1.2.3.4:99999"; do
+  ld_parse_ss "$bad" && F "ss:// 拒绝 $bad" "应拒绝" || T "ss:// 拒绝 $bad"
+done
+
+# ---------- 菜单注册表
+nums=() flags=() bad=""
+while IFS='|' read -r num flag fn label help; do
+  [[ $num == @* ]] && continue
+  [[ -n $num ]] && nums+=("$num")
+  [[ -n $flag ]] && flags+=("$flag")
+  declare -F "$fn" >/dev/null || bad+=" $fn"
+  [[ -n $label || -n $help ]] || bad+=" (${num:-$flag} 没有标题)"
+done < <(menu_items)
+eq "菜单：入口函数都存在" "" "$bad"
+eq "菜单：编号不重复" "" "$(printf '%s\n' "${nums[@]}" | sort | uniq -d)"
+eq "菜单：直达参数不重复" "" "$(printf '%s\n' "${flags[@]}" | sort | uniq -d)"
+eq "菜单：编号 1-27 连续" "$(seq 1 27 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
+eq "menu_lookup 编号" "bbr_menu" "$(menu_lookup 16)"
+eq "menu_lookup 参数" "cli_relay" "$(menu_lookup --relay)"
+menu_lookup 99 >/dev/null && F "menu_lookup 未知编号" "应失败" || T "menu_lookup 未知编号"
+
+# ---------- 落地机：sing-box 配置、客户端输出、端口跳跃规则
+# ld_fill 协议组合：固定测试数据
+ld_fill() {
+  ld_load /dev/null
+  mem_mb() { echo 1024; }
+  LD_SS=0 LD_VL=0 LD_AT=0 LD_HY=0 LD_V6=0
+  LD_PORT=30001 LD_KEY=$key LD_VL_PORT=30002 LD_VL_UUID=b7b5da0c-45f8-4900-866d-ec20c6750024
+  LD_VL_SNI=www.microsoft.com LD_VL_PRIV=6Fq8Vf3yDvX8cL0k4G8YtR4Hs5oZ1nQmPq2rS7tU9Wg
+  LD_VL_PBK=ZfLsKTCkuv64dNxfxwMZwj_IrbcGaqudh0ae6tUjEng LD_VL_SID=9776aaf33609b04f
+  LD_AT_PORT=30003 LD_AT_PASS=atpass LD_HY_PORT=30004 LD_HY_PASS=hypass
+  LD_ADDR=203.0.113.9 LD_CN=www.bing.com LD_NAME=test
+  local c
+  for c in $1; do
+    case $c in
+      ss) LD_SS=1 ;; vl) LD_VL=1 ;; at) LD_AT=1 ;; atr) LD_AT=1 LD_AT_REALITY=1 ;;
+      hy) LD_HY=1 ;; hop) LD_HY=1 LD_HY_HOP=40000-40100 ;; v6) LD_V6=1 ;;
+      up) LD_UP_ADDR=198.51.100.7 LD_UP_PORT=8388 LD_UP_METHOD=2022-blake3-aes-128-gcm LD_UP_KEY=$key ;;
+    esac
+  done
+}
+
+if [[ -n ${SB:-} && -x $SB ]]; then
+  for combo in "ss" "vl" "at" "atr" "hy" "ss vl at hy" "vl atr hop v6" "vl hy up" "ss vl atr hop up"; do
+    ld_fill "$combo"
+    rm -f "$LD_CERT" "$LD_CERT_KEY"
+    if ! ld_ensure_cert || ! ld_config >"$TEST_TMP/srv.json"; then F "sing-box 服务端配置 [$combo]" "生成失败"; continue; fi
+    if out=$("$SB" check -c "$TEST_TMP/srv.json" 2>&1); then T "sing-box 服务端配置 [$combo]"; else F "sing-box 服务端配置 [$combo]" "$out"; fi
+    cert=""; [[ -s $LD_CERT ]] && cert=$(<"$LD_CERT")
+    ld_singbox_out "$cert" | jq '{log: {level: "error"}} + .' >"$TEST_TMP/cli.json"
+    if out=$("$SB" check -c "$TEST_TMP/cli.json" 2>&1); then T "sing-box 客户端出站 [$combo]"; else F "sing-box 客户端出站 [$combo]" "$out"; fi
+  done
+  ld_fill "vl up"; ld_config >"$TEST_TMP/srv.json"
+  eq "中转模式：final 走 upstream" "upstream|shadowsocks|198.51.100.7" \
+    "$(jq -r '[.route.final, (.outbounds[] | select(.tag == "upstream") | .type, .server)] | join("|")' "$TEST_TMP/srv.json")"
+  ld_fill "vl atr"; ld_config >"$TEST_TMP/srv.json"
+  eq "AnyTLS-Reality 与 VLESS 共用 Reality 配置" "true" \
+    "$(jq '[.inbounds[] | .tls.reality] | (.[0] == .[1]) and (.[0].enabled == true)' "$TEST_TMP/srv.json")"
+else
+  S "sing-box 配置校验（没有 sing-box：设 SING_BOX=路径，或 ./tests/run.sh --fetch）"
+fi
+
+# 客户端输出（不依赖 sing-box：证书用假的）
+ld_fill "ss vl atr hop"
+LD_AT_REALITY=1
+printf -- '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n' >"$LD_CERT"
+ld_cert_sha256() { echo deadbeef; }
+out=$(ld_client_info </dev/null 2>&1)
+grep -q 'mport=40000-40100' <<<"$out" && T "Hy2 链接带 mport" || F "Hy2 链接带 mport" "$out"
+grep -q '    ports: 40000-40100' <<<"$out" && T "mihomo 带 ports" || F "mihomo 带 ports" "$out"
+grep -q 'anytls://atpass@203.0.113.9:30003/?security=reality' <<<"$out" && T "AnyTLS-Reality 链接" || F "AnyTLS-Reality 链接" "$out"
+grep -q 'name: test-anytls' <<<"$out" && F "mihomo 不列 AnyTLS-Reality" "列出了" || T "mihomo 不列 AnyTLS-Reality"
+sub=$(grep -A1 '^==== 订阅' <<<"$out" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')
+eq "base64 订阅含 4 条链接" "4" "$(base64 -d <<<"$sub" 2>/dev/null | grep -c '://')"
+[[ $(stat -c %a "$LD_LINKS") == 600 ]] && T "links.txt 权限 600" || F "links.txt 权限 600" "$(stat -c %a "$LD_LINKS")"
+
+if command -v unshare >/dev/null && command -v nft >/dev/null && unshare -rn true 2>/dev/null; then
+  ld_fill "hop"
+  if out=$(ld_hop_rules | unshare -rn nft -c -f - 2>&1); then T "端口跳跃 nft 规则可加载"; else F "端口跳跃 nft 规则可加载" "$out"; fi
+else
+  S "端口跳跃 nft 规则（需要 unshare -rn 与 nft）"
+fi

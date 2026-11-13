@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# 由 v（server-harden） 生成
+name="landing"
+description="Landing / direct proxy sing-box (server-harden)"
+command="/usr/local/bin/sing-box-landing"
+command_args="run -c /etc/landing/config.json"
+command_user="landing:landing"
+supervisor=supervise-daemon
+supervise_daemon_args="--env GOMEMLIMIT=64MiB --env GOGC=50"
+respawn_delay=5
+respawn_max=0
+capabilities="^cap_net_bind_service"
+rc_ulimit="-n 1048576"
+output_log="/var/log/landing.log"
+error_log="/var/log/landing.log"
+
+depend() {
+  need net
+  after firewall
+}
+
+start_pre() {
+  checkpath -f -m 0640 -o landing:landing "/var/log/landing.log"
+  # 日志级别 warn，仍防止无限增长
+  [ $(wc -c <"/var/log/landing.log") -lt 1048576 ] || : >"/var/log/landing.log"
+  "/usr/local/bin/sing-box-landing" check -c "/etc/landing/config.json"
+}

@@ -1,0 +1,15 @@
+# 由 v（server-harden） 生成
+[Unit]
+Description=EasyTier (server-harden)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=@@CORE@@ -c @@TOML@@ --rpc-portal @@RPC@@
+WorkingDirectory=@@DIR@@
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

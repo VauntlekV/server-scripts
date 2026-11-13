@@ -1,6 +1,11 @@
 # ---------- 24/25. 重装为 Debian 13 ----------
 # 用 Debian 官方网络安装器 + preseed 全自动重装（原理见文件头）。全部在子 shell 中运行，
 # 变量不污染主脚本，ri_die 只退出重装流程。
+readonly RI_SUITE=trixie
+readonly RI_WORK=/boot/debian13-reinstall
+readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
+readonly RI_ENTRY=debian13-reinstall
+readonly RI_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
 
 ri_die() { err "$*"; exit 1; }
 

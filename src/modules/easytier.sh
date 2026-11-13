@@ -2,6 +2,16 @@
 # 二进制取自 GitHub Release，按 API 给出的 sha256 校验。菜单参数存 $ET_CONF，每次修改后
 # 重新生成 $ET_TOML（easytier-core --check-config 校验）并重启服务。始终开启 private_mode：
 # 只有网络名和密钥都相同的节点能连接，本机不会被其它网络当作公共中继。
+readonly ET_REPO=EasyTier/EasyTier
+readonly ET_CORE=/usr/local/bin/easytier-core
+readonly ET_CLI=/usr/local/bin/easytier-cli
+readonly ET_DIR=/etc/easytier
+readonly ET_TOML=$ET_DIR/config.toml
+readonly ET_CONF=$STATE_DIR/easytier.conf
+readonly ET_UNIT=easytier
+readonly ET_UNIT_FILE=$( ((IS_ALPINE)) && echo /etc/init.d/easytier || echo /etc/systemd/system/easytier.service)
+readonly ET_DEV=easytier
+readonly ET_RPC=127.0.0.1:15888
 et_installed() { [[ -x $ET_CORE && -x $ET_CLI ]]; }
 et_version() { "$ET_CORE" --version 2>/dev/null | awk '{print $2}'; }
 et_active() { svc_active "$ET_UNIT"; }
@@ -61,54 +71,20 @@ et_toml() {
   return 0
 }
 
+tpl_easytier_service() {
+  cat <<'__TPL__'
+#@embed templates/easytier.service
+__TPL__
+}
+tpl_easytier_openrc() {
+  cat <<'__TPL__'
+#@embed templates/easytier.openrc
+__TPL__
+}
 et_unit() {
-  if ((IS_ALPINE)); then
-    cat <<EOF
-#!/sbin/openrc-run
-# 由 v（server-harden） 生成
-name="easytier"
-description="EasyTier (server-harden)"
-command="$ET_CORE"
-command_args="-c $ET_TOML --rpc-portal $ET_RPC"
-directory="$ET_DIR"
-supervisor=supervise-daemon
-respawn_delay=5
-respawn_max=0
-rc_ulimit="-n 1048576"
-output_log="/var/log/$ET_UNIT.log"
-error_log="/var/log/$ET_UNIT.log"
-
-depend() {
-  need net
-  after firewall
-}
-
-start_pre() {
-  modprobe tun 2>/dev/null
-  checkpath -f -m 0600 "/var/log/$ET_UNIT.log"
-  # 日志超过 5M 时清空（只在启动时检查）
-  [ \$(wc -c <"/var/log/$ET_UNIT.log") -lt 5242880 ] || : >"/var/log/$ET_UNIT.log"
-}
-EOF
-    return
-  fi
-  cat <<EOF
-# 由 v（server-harden） 生成
-[Unit]
-Description=EasyTier (server-harden)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=$ET_CORE -c $ET_TOML --rpc-portal $ET_RPC
-WorkingDirectory=$ET_DIR
-Restart=always
-RestartSec=5
-LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  local t=easytier_service
+  ((IS_ALPINE)) && t=easytier_openrc
+  tpl_render "$t" CORE="$ET_CORE" TOML="$ET_TOML" RPC="$ET_RPC" DIR="$ET_DIR" UNIT="$ET_UNIT"
 }
 
 # 生成配置 → 校验 → 写 unit → 重启

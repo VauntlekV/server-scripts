@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# 由 v（server-harden） 生成
+name="easytier"
+description="EasyTier (server-harden)"
+command="/usr/local/bin/easytier-core"
+command_args="-c /etc/easytier/config.toml --rpc-portal 127.0.0.1:15888"
+directory="/etc/easytier"
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=0
+rc_ulimit="-n 1048576"
+output_log="/var/log/easytier.log"
+error_log="/var/log/easytier.log"
+
+depend() {
+  need net
+  after firewall
+}
+
+start_pre() {
+  modprobe tun 2>/dev/null
+  checkpath -f -m 0600 "/var/log/easytier.log"
+  # 日志超过 5M 时清空（只在启动时检查）
+  [ $(wc -c <"/var/log/easytier.log") -lt 5242880 ] || : >"/var/log/easytier.log"
+}

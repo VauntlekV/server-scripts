@@ -1,0 +1,7 @@
+# tests/run.sh 对构建出的 public/v-core.sh 跑 shellcheck -S warning，以下是确认过的误报 / 有意写法：
+# SC2128 / SC2178 / SC2179：不同函数里同名 local 一个是数组一个是字符串，shellcheck 跨函数混淆
+# SC2324：sel+=1 之类是有意的字符串拼接（"1234" 表示选了哪些协议）
+# SC2155：local x=$(...) 不关心返回值的地方
+# SC2046：syslog_files 输出的文件列表需要按空格拆开
+# SC2010：ls | grep -v README 只看 letsencrypt 目录是否为空
+disable=SC2128,SC2178,SC2179,SC2324,SC2155,SC2046,SC2010

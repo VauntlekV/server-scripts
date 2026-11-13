@@ -1,0 +1,24 @@
+# 由 v（server-harden） 生成
+[Unit]
+Description=Landing / direct proxy sing-box (server-harden)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=landing
+Group=landing
+ExecStartPre=+nft -f /etc/landing/hop.nft
+ExecStopPost=-+nft delete table inet landing_hop
+ExecStart=/usr/local/bin/sing-box-landing run -c /etc/landing/config.json
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

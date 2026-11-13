@@ -1,0 +1,15 @@
+# 由 v（server-harden） 生成
+[Unit]
+Description=EasyTier (server-harden)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/easytier-core -c /etc/easytier/config.toml --rpc-portal 127.0.0.1:15888
+WorkingDirectory=/etc/easytier
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

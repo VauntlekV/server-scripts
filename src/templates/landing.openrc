@@ -1,0 +1,29 @@
+#!/sbin/openrc-run
+# 由 v（server-harden） 生成
+name="@@UNIT@@"
+description="Landing / direct proxy sing-box (server-harden)"
+command="@@BIN@@"
+command_args="run -c @@JSON@@"
+command_user="@@USER@@:@@USER@@"
+supervisor=supervise-daemon
+@@ENV_OPENRC@@
+respawn_delay=5
+respawn_max=0
+capabilities="^cap_net_bind_service"
+rc_ulimit="-n 1048576"
+output_log="/var/log/@@UNIT@@.log"
+error_log="/var/log/@@UNIT@@.log"
+
+depend() {
+  need net
+  after firewall
+}
+
+start_pre() {
+  checkpath -f -m 0640 -o @@USER@@:@@USER@@ "/var/log/@@UNIT@@.log"
+  # 日志级别 warn，仍防止无限增长
+  [ $(wc -c <"/var/log/@@UNIT@@.log") -lt 1048576 ] || : >"/var/log/@@UNIT@@.log"
+@@HOP_START@@
+  "@@BIN@@" check -c "@@JSON@@"
+}
+@@HOP_STOP@@
