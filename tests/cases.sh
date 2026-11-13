@@ -78,6 +78,31 @@ eq "menu_lookup 编号" "bbr_menu" "$(menu_lookup 16)"
 eq "menu_lookup 参数" "cli_relay" "$(menu_lookup --relay)"
 menu_lookup 99 >/dev/null && F "menu_lookup 未知编号" "应失败" || T "menu_lookup 未知编号"
 
+# ---------- 主菜单排版
+for pair in "abc:3" "修改 SSH 端口:13" "（安装）:8" "──:2" "v · x:5" "🎉ok:4"; do
+  str_width "${pair%:*}"; eq "str_width ${pair%:*}" "${pair##*:}" "$REPLY"
+done
+bad=""
+while IFS='|' read -r num flag fn label help; do
+  [[ -n $num && $num != @* ]] || continue
+  str_width "$label"; ((REPLY <= 22)) || bad+=" $num($REPLY)"
+done < <(menu_items)
+eq "菜单标题宽度 ≤ 22" "" "$bad"
+for c in 120 80 60 40; do
+  out=$(menu_render "$c" | sed 's/\x1b\[[0-9;]*m//g')
+  over="" ends=()
+  while IFS= read -r l; do
+    str_width "$l"; ((REPLY <= c)) || over+=" $REPLY"
+    # 每段分隔线结束的列：一列时应全部相同，两列时左右各一个
+    m=$(sed 's/\(─\)\{1,\}/&\x01/g' <<<"$l") acc=""
+    while [[ $m == *$'\x01'* ]]; do acc+=${m%%$'\x01'*}; m=${m#*$'\x01'}; str_width "$acc"; ends+=("$REPLY"); done
+  done <<<"$out"
+  cols_n=1; ((c >= 80)) && cols_n=2
+  eq "菜单 ${c} 列：没有超宽的行" "" "$over"
+  eq "菜单 ${c} 列：分组线右端对齐（${cols_n} 列）" "$cols_n" "$(printf '%s\n' "${ends[@]}" | sort -u | wc -l)"
+  eq "菜单 ${c} 列：27 项都在" "27" "$(grep -oE '(^| )[0-9]{1,2}  [^ ]' <<<"$out" | wc -l)"
+done
+
 # ---------- 落地机：sing-box 配置、客户端输出、端口跳跃规则
 # ld_fill 协议组合：固定测试数据
 ld_fill() {
