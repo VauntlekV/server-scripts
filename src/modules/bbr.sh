@@ -14,10 +14,11 @@ enable_bbr_sysctl() {
 bbr_menu() {
   title "BBR 拥塞控制"
   info "内核 $(uname -r)，拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
-  echo "  1) 开启 BBR（fq + bbr，立即生效）"
-  echo "  2) 恢复默认（cubic）"
+  echo
+  ui_item 1 "开启 BBR（fq + bbr，立即生效）"
+  ui_item 2 "恢复默认（cubic）"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1)
       in_container && warn "容器虚拟化可能无法修改拥塞控制"

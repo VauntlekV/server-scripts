@@ -464,7 +464,8 @@ xui_reset_login() {
   "$XUI_BIN" setting -username "$u" -password "$p" -resetTwoFactor >/dev/null ||
     { err "设置用户名密码失败"; return 1; }
   xui_active && svc_restart "$XUI_UNIT"
-  title "面板登录（只显示这一次，请保存）"
+  title "面板登录"
+  warn "只显示这一次，请保存"
   echo "  用户名：$u"
   echo "  密码：  $p"
 }
@@ -772,15 +773,16 @@ xui_menu() {
   else
     info "未部署"
   fi
-  echo "  1) 部署 / 重新部署（域名、证书、伪装站、nginx、3x-ui、节点与订阅）"
-  echo "  2) 显示访问方式（ssh -L 命令、订阅链接）"
-  echo "  3) 升级 3x-ui 到最新版"
-  echo "  4) 重置面板用户名密码（同时关闭两步验证）"
-  echo "  5) 重新生成伪装站"
-  echo "  6) 状态与日志"
-  echo "  7) 卸载"
+  echo
+  ui_item 1 "部署 / 重新部署（域名、证书、伪装站、nginx、3x-ui、节点与订阅）"
+  ui_item 2 "显示访问方式（ssh -L 命令、订阅链接）"
+  ui_item 3 "升级 3x-ui 到最新版"
+  ui_item 4 "重置面板用户名密码（同时关闭两步验证）"
+  ui_item 5 "重新生成伪装站"
+  ui_item 6 "状态与日志"
+  ui_item 7 "卸载"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1) xui_deploy ;;
     2) xui_ready && xui_info ;;

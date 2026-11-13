@@ -154,8 +154,9 @@ ri_collect() {
   fi
   if [[ -z $KEYS ]] || confirm "再添加公钥？" N; then
     local line gh
-    echo "  1) 粘贴公钥   2) 从 GitHub 导入   回车跳过"
-    ri_ask c "选择" ""
+    ui_item 1 "粘贴公钥"
+    ui_item 2 "从 GitHub 导入"
+    ri_ask c "选择（回车跳过）" ""
     if [[ $c == 1 ]]; then
       info "每行一个，空行结束："
       while IFS= read -r line && [[ -n $line ]]; do KEYS+=${KEYS:+$'\n'}$line; done

@@ -124,10 +124,9 @@ rollback_menu() {
   mapfile -t list < <(ls -1t "$BACKUP_DIR"/ssh-*.tar.gz 2>/dev/null)
   ((${#list[@]})) || { warn "没有备份"; return; }
   for i in "${!list[@]}"; do
-    printf "  %2d) %s%s\n" $((i + 1)) "$(basename "${list[$i]}")" \
-      "$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '  ← 最早（首次运行前的原始配置）')"
+    ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（← 最早，首次运行前的原始配置）')"
   done
-  read -rp "选择要还原的备份编号（回车取消）: " n
+  ui_prompt n "选择要还原的备份编号（回车取消）"
   [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
   TXN_BACKUP=$(snapshot)   # 回滚本身也可再回滚
   restore_files "${list[$((n - 1))]}" || return

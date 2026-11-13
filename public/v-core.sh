@@ -87,12 +87,11 @@ if [[ -t 1 ]]; then
 else
   C_R="" C_G="" C_Y="" C_B="" C_W="" C_D="" C_0=""
 fi
-info() { echo "${C_B}[*]${C_0} $*"; }
-ok()   { echo "${C_G}[✓]${C_0} $*"; }
-warn() { echo "${C_Y}[!]${C_0} $*"; }
-err()  { echo "${C_R}[✗]${C_0} $*" >&2; }
-title() { echo; echo "${C_W}==== $* ====${C_0}"; }
-pause() { read -rp "按回车继续..." _ || true; }
+info() { echo " ${C_B}[*]${C_0} $*"; }
+ok()   { echo " ${C_G}[✓]${C_0} $*"; }
+warn() { echo " ${C_Y}[!]${C_0} $*"; }
+err()  { echo " ${C_R}[✗]${C_0} $*" >&2; }
+pause() { read -rp " ${C_D}按回车继续…${C_0}" _ || true; }
 
 # str_width 文本 → REPLY = 终端显示宽度：中日韩文字、全角符号、emoji 算 2 列，其余 1 列。
 # 按 UTF-8 首字节判断，不依赖系统 locale（很多服务器是 C / POSIX）；文本里不能带颜色码
@@ -108,6 +107,53 @@ term_cols() {
   local s
   s=$(stty size </dev/tty 2>/dev/null) && [[ ${s#* } =~ ^[0-9]+$ ]] && ((${s#* } > 0)) && { echo "${s#* }"; return; }
   echo "${COLUMNS:-80}"
+}
+
+# ---- 界面元素（主菜单、子菜单、各功能页共用一种风格）
+# 内容宽度：主菜单显示过就跟它一致，否则取终端宽度，最多 64
+ui_width() {
+  if [[ -n ${MENU_WIDTH:-} ]]; then echo "$MENU_WIDTH"; return; fi
+  local c
+  c=$(term_cols)
+  echo $((c - 2 < 64 ? c - 2 : 64))
+}
+
+# ui_split 文本：结尾的（说明）拆出来 → UI_T 主体、UI_D 说明（不含括号）
+ui_split() {
+  UI_T=$1 UI_D=""
+  if [[ $UI_T == *） && $UI_T == *（* ]]; then
+    UI_D=${UI_T##*（}; UI_D=${UI_D%）}; UI_T=${UI_T%（*}
+  fi
+}
+
+# title 文本：空一行，青色粗体标题 + 暗色分隔线补满内容宽度；结尾的（说明）放到下一行暗色显示
+title() {
+  local rule="" n
+  ui_split "$*"
+  str_width "$UI_T"
+  n=$(($(ui_width) - REPLY - 1))
+  ((n < 3)) && n=3
+  printf -v rule '%*s' "$n" ''
+  echo
+  echo " ${C_B}${C_W}${UI_T}${C_0} ${C_D}${rule// /─}${C_0}"
+  [[ -z $UI_D ]] || echo " ${C_D}${UI_D}${C_0}"
+}
+
+# ui_item 编号 "标题（说明）"：菜单项。结尾的（说明）去掉括号，在标题后对齐成一列暗色显示（标题宽度 ≤ 22 时对齐）
+ui_item() {
+  local pad=""
+  ui_split "$2"
+  if [[ -n $UI_D ]]; then
+    str_width "$UI_T"
+    printf -v pad '%*s' $((REPLY < 22 ? 22 - REPLY + 2 : 3)) ''
+  fi
+  printf '   %s%2s%s  %s%s\n' "$C_D" "$1" "$C_0" "$UI_T" "${UI_D:+${pad}${C_D}${UI_D}${C_0}}"
+}
+
+# ui_prompt 变量 [提示，默认「选择（回车返回）」]：菜单输入
+ui_prompt() {
+  echo
+  read -rp " ${C_B}›${C_0} ${2:-选择（回车返回）}: " "$1"
 }
 
 # confirm "问题" [Y|N]  默认值为第二个参数
@@ -553,10 +599,9 @@ rollback_menu() {
   mapfile -t list < <(ls -1t "$BACKUP_DIR"/ssh-*.tar.gz 2>/dev/null)
   ((${#list[@]})) || { warn "没有备份"; return; }
   for i in "${!list[@]}"; do
-    printf "  %2d) %s%s\n" $((i + 1)) "$(basename "${list[$i]}")" \
-      "$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '  ← 最早（首次运行前的原始配置）')"
+    ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（← 最早，首次运行前的原始配置）')"
   done
-  read -rp "选择要还原的备份编号（回车取消）: " n
+  ui_prompt n "选择要还原的备份编号（回车取消）"
   [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
   TXN_BACKUP=$(snapshot)   # 回滚本身也可再回滚
   restore_files "${list[$((n - 1))]}" || return
@@ -737,10 +782,10 @@ append_keys() {
 
 add_pubkeys() {
   title "添加公钥"
-  echo "  1) 粘贴公钥（可多行）"
-  echo "  2) 从 GitHub 用户导入（https://github.com/<用户名>.keys）"
+  ui_item 1 "粘贴公钥（可多行）"
+  ui_item 2 "从 GitHub 用户导入（https://github.com/<用户名>.keys）"
   local c n=0 u keys
-  read -rp "选择 [1]: " c
+  ui_prompt c "选择 [1]"
   case ${c:-1} in
     1)
       info "粘贴公钥，每行一个（ssh-ed25519 / ssh-rsa / ecdsa-...），输入空行结束："
@@ -772,7 +817,7 @@ manage_keys() {
   for i in "${!lines[@]}"; do
     printf '%s\n' "${lines[$i]#*:}" >"$tmp"
     fp=$(ssh-keygen -lf "$tmp" 2>/dev/null || echo "（无法解析）")
-    printf "  %2d) %s\n" $((i + 1)) "$fp"
+    ui_item $((i + 1)) "$fp"
   done
   rm -f "$tmp"
   read -rp "输入要删除的编号（空格分隔，回车返回）: " n
@@ -879,10 +924,10 @@ EOF
 # ---------- 7. root 密码 ----------
 change_root_password() {
   title "修改 root 密码"
-  echo "  1) 手动输入"
-  echo "  2) 随机生成 24 位强密码"
+  ui_item 1 "手动输入"
+  ui_item 2 "随机生成 24 位强密码"
   local c p1 p2
-  read -rp "选择 [2]: " c
+  ui_prompt c "选择 [2]"
   case ${c:-2} in
     1)
       while :; do
@@ -990,12 +1035,13 @@ f2b_manage() {
     warn "Fail2ban 未运行，请先用菜单安装"; return 1
   fi
   fail2ban-client status sshd 2>/dev/null | sed 's/^/    /'
-  echo "  1) 解封 IP"
-  echo "  2) 手动封禁 IP"
-  echo "  3) 最近封禁记录"
-  echo "  4) 近 24 小时 SSH 失败来源 Top 10"
+  echo
+  ui_item 1 "解封 IP"
+  ui_item 2 "手动封禁 IP"
+  ui_item 3 "最近封禁记录"
+  ui_item 4 "近 24 小时 SSH 失败来源 Top 10"
   local c ip
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1)
       read -rp "要解封的 IP: " ip
@@ -1061,12 +1107,13 @@ ufw_manage() {
   title "UFW 规则管理"
   ufw_active || { warn "UFW 未启用，请先用菜单配置"; return 1; }
   ufw status numbered | sed 's/^/    /'
-  echo "  1) 放行端口"
-  echo "  2) 删除规则（按编号）"
-  echo "  3) 端口仅允许指定 IP 访问"
-  echo "  4) 封禁 IP（所有端口）"
+  echo
+  ui_item 1 "放行端口"
+  ui_item 2 "删除规则（按编号）"
+  ui_item 3 "端口仅允许指定 IP 访问"
+  ui_item 4 "封禁 IP（所有端口）"
   local c p ip n rule sp
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1)
       local ports
@@ -1164,10 +1211,11 @@ EOF
   local c
   if docker_ufw_enabled; then
     ok "当前状态：已修复"
-    echo "  1) 开放容器端口"
-    echo "  2) 查看 / 删除已开放的端口（UFW 规则管理）"
-    echo "  3) 撤销修复"
-    read -rp "选择（回车返回）: " c
+    echo
+    ui_item 1 "开放容器端口"
+    ui_item 2 "查看 / 删除已开放的端口（UFW 规则管理）"
+    ui_item 3 "撤销修复"
+    ui_prompt c
     case $c in
       1) docker_allow_menu ;;
       2) ufw_manage ;;
@@ -1216,9 +1264,9 @@ docker_allow_menu() {
     info "当前对外发布的容器端口："
     for i in "${!list[@]}"; do
       read -r name cport hport <<<"${list[$i]}"
-      printf "  %2d) %-20s 宿主机 %-8s → 容器 %s\n" $((i + 1)) "$name" "$hport" "$cport"
+      ui_item $((i + 1)) "$(printf '%-20s 宿主机 %-8s → 容器 %s' "$name" "$hport" "$cport")"
     done
-    read -rp "选择要对公网开放的编号（空格分隔，回车跳过）: " n
+    ui_prompt n "选择要对公网开放的编号（空格分隔，回车跳过）"
     for k in $n; do
       [[ $k =~ ^[0-9]+$ ]] && ((k >= 1 && k <= ${#list[@]})) || continue
       read -r name cport hport <<<"${list[$((k - 1))]}"
@@ -2321,17 +2369,18 @@ notify_menu() {
     notify_show
     return
   fi
-  echo "  1) 修改 Bot（Token / Chat ID）"
-  echo "  2) 主机备注名 / 显示时区"
-  echo "  3) SSH 登录通知（开关、常用 IP 是否静音）"
-  echo "  4) 异常告警（服务、磁盘、内存、证书、月流量）"
-  echo "  5) 开机通知（开关）"
-  echo "  6) 每日摘要（开关、发送时间）"
-  echo "  7) 发送测试消息"
-  echo "  8) 立即发送一次每日摘要"
-  echo "  9) 查看监控状态（服务、本期流量）"
-  echo " 10) 全部停用并删除"
-  read -rp "选择（回车返回）: " c
+  echo
+  ui_item 1 "修改 Bot（Token / Chat ID）"
+  ui_item 2 "主机备注名 / 显示时区"
+  ui_item 3 "SSH 登录通知（开关、常用 IP 是否静音）"
+  ui_item 4 "异常告警（服务、磁盘、内存、证书、月流量）"
+  ui_item 5 "开机通知（开关）"
+  ui_item 6 "每日摘要（开关、发送时间）"
+  ui_item 7 "发送测试消息"
+  ui_item 8 "立即发送一次每日摘要"
+  ui_item 9 "查看监控状态（服务、本期流量）"
+  ui_item 10 "全部停用并删除"
+  ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
     2)
@@ -2377,10 +2426,11 @@ enable_bbr_sysctl() {
 bbr_menu() {
   title "BBR 拥塞控制"
   info "内核 $(uname -r)，拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
-  echo "  1) 开启 BBR（fq + bbr，立即生效）"
-  echo "  2) 恢复默认（cubic）"
+  echo
+  ui_item 1 "开启 BBR（fq + bbr，立即生效）"
+  ui_item 2 "恢复默认（cubic）"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1)
       in_container && warn "容器虚拟化可能无法修改拥塞控制"
@@ -2479,12 +2529,12 @@ ipv6_menu() {
   title "IPv4 优先 / IPv6 管理"
   ipv6_status
   echo
-  echo "  1) 开启 IPv4 优先（保留 IPv6，仅调整出站首选）"
-  echo "  2) 恢复默认优先级"
-  echo "  3) 禁用 IPv6"
-  echo "  4) 启用 IPv6"
+  ui_item 1 "开启 IPv4 优先（保留 IPv6，仅调整出站首选）"
+  ui_item 2 "恢复默认优先级"
+  ui_item 3 "禁用 IPv6"
+  ui_item 4 "启用 IPv6"
   local c cip
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   if [[ $c == [12] ]] && ((IS_ALPINE)); then
     err "Alpine 的 musl libc 不读 /etc/gai.conf，系统级 IPv4 优先无法设置"
     info "可选：只需要 IPv4 出站时用 3) 禁用 IPv6；或在各程序里单独设置（如 sing-box 的 domain_strategy）"
@@ -2874,7 +2924,7 @@ et_peers() {
   local v i p
   read -ra peers <<<"$ET_PEERS"
   if ((${#peers[@]})); then
-    for i in "${!peers[@]}"; do echo "  $((i + 1))) ${peers[i]}"; done
+    for i in "${!peers[@]}"; do ui_item $((i + 1)) "${peers[i]}"; done
   else
     info "当前没有对等节点"
   fi
@@ -2950,16 +3000,17 @@ easytier_menu() {
   else
     info "未安装"
   fi
-  echo "  1) 安装 / 升级到最新版"
-  echo "  2) 配置（角色、网络名、密钥、虚拟 IP、端口、对等节点）"
-  echo "  3) 添加 / 删除对等节点"
-  echo "  4) 查看节点与路由"
-  echo "  5) 显示接入信息（给其它节点用）"
-  echo "  6) 重启服务"
-  echo "  7) 最近日志"
-  echo "  8) 卸载"
+  echo
+  ui_item 1 "安装 / 升级到最新版"
+  ui_item 2 "配置（角色、网络名、密钥、虚拟 IP、端口、对等节点）"
+  ui_item 3 "添加 / 删除对等节点"
+  ui_item 4 "查看节点与路由"
+  ui_item 5 "显示接入信息（给其它节点用）"
+  ui_item 6 "重启服务"
+  ui_item 7 "最近日志"
+  ui_item 8 "卸载"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1) et_install ;;
     2) et_configure ;;
@@ -3461,7 +3512,8 @@ xui_reset_login() {
   "$XUI_BIN" setting -username "$u" -password "$p" -resetTwoFactor >/dev/null ||
     { err "设置用户名密码失败"; return 1; }
   xui_active && svc_restart "$XUI_UNIT"
-  title "面板登录（只显示这一次，请保存）"
+  title "面板登录"
+  warn "只显示这一次，请保存"
   echo "  用户名：$u"
   echo "  密码：  $p"
 }
@@ -3769,15 +3821,16 @@ xui_menu() {
   else
     info "未部署"
   fi
-  echo "  1) 部署 / 重新部署（域名、证书、伪装站、nginx、3x-ui、节点与订阅）"
-  echo "  2) 显示访问方式（ssh -L 命令、订阅链接）"
-  echo "  3) 升级 3x-ui 到最新版"
-  echo "  4) 重置面板用户名密码（同时关闭两步验证）"
-  echo "  5) 重新生成伪装站"
-  echo "  6) 状态与日志"
-  echo "  7) 卸载"
+  echo
+  ui_item 1 "部署 / 重新部署（域名、证书、伪装站、nginx、3x-ui、节点与订阅）"
+  ui_item 2 "显示访问方式（ssh -L 命令、订阅链接）"
+  ui_item 3 "升级 3x-ui 到最新版"
+  ui_item 4 "重置面板用户名密码（同时关闭两步验证）"
+  ui_item 5 "重新生成伪装站"
+  ui_item 6 "状态与日志"
+  ui_item 7 "卸载"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1) xui_deploy ;;
     2) xui_ready && xui_info ;;
@@ -3972,8 +4025,8 @@ ld_pick_version() {
     jq -r '.[] | select(.prerelease | not) | .tag_name' | head -n 10)
   ((${#tags[@]})) || { err "获取版本列表失败（GitHub API）"; return 1; }
   title "sing-box 版本（当前 $(ld_version)）"
-  for v in "${!tags[@]}"; do echo "  $((v + 1))) ${tags[v]}"; done
-  read -rp "选择编号或直接输入 tag（回车返回）: " v
+  for v in "${!tags[@]}"; do ui_item $((v + 1)) "${tags[v]}"; done
+  ui_prompt v "选择编号或直接输入 tag（回车返回）"
   [[ -n $v ]] || return
   if [[ $v =~ ^[0-9]+$ ]]; then
     ((v >= 1 && v <= ${#tags[@]})) || { err "编号无效"; return 1; }
@@ -4379,7 +4432,7 @@ ld_ask_reality() {
 
 # ld_deploy [keep_up]：keep_up 时沿用调用方刚设好的上游（本机作中转），否则沿用已保存的
 ld_deploy() {
-  title "落地机 / 直连节点：部署 / 重新配置"
+  title "部署 / 重新配置（落地 / 直连 / 中转节点）"
   local -A keep=()
   local k
   if [[ ${1:-} == keep_up ]]; then
@@ -4445,8 +4498,9 @@ EOF
     echo; info "AnyTLS"
     ld_ask_port "AnyTLS（TCP）" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
     LD_AT_PORT=$P_IN LD_AT_PUB=$P_PUB
-    echo "  1) 自签证书：通用，mihomo / Clash 也能用，客户端需跳过验证或固定指纹"
-    echo "  2) Reality：免证书、无需跳过验证，但 mihomo / Clash 不支持，只能用 sing-box 核心的客户端"
+    echo
+    ui_item 1 "自签证书：通用，mihomo / Clash 也能用，客户端需跳过验证或固定指纹"
+    ui_item 2 "Reality：免证书、无需跳过验证，但 mihomo / Clash 不支持，只能用 sing-box 核心的客户端"
     echo "     （SFA / SFI / NekoBox / v2rayN 选 sing-box 核心），与 VLESS 共用 Reality 目标网站与密钥"
     read -rp "AnyTLS 用哪种 [$((LD_AT_REALITY + 1))]: " v
     case ${v:-$((LD_AT_REALITY + 1))} in
@@ -4723,8 +4777,10 @@ ld_relay_setup() {
   ld_load
   if ld_upstream && [[ -z $link ]]; then
     info "当前上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
-    echo "  1) 更换上游  2) 取消中转（恢复本机直连出站）"
-    read -rp "选择（回车返回）: " c
+    echo
+    ui_item 1 "更换上游"
+    ui_item 2 "取消中转（恢复本机直连出站）"
+    ui_prompt c
     case $c in
       1) ;;
       2) ld_relay_off; return ;;
@@ -4861,20 +4917,21 @@ ld_import_natnode() {
 }
 
 landing_menu() {
-  title "落地机 / 直连节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）"
+  title "落地 / 直连 / 中转节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）"
   ld_status
-  echo "  1) 部署 / 重新配置（选协议、端口、中转机 IP、端口跳跃、IPv6 出站）"
-  echo "  2) 显示配置（中转机出站 / 客户端链接、mihomo、sing-box、订阅、二维码）"
-  echo "  3) 更换密钥"
-  echo "  4) 本机作中转（粘贴上游落地机 ss:// 链接）/ 取消中转"
-  echo "  5) 升级 sing-box 到最新版（不兼容当前配置则保留旧版）"
-  echo "  6) 安装指定版本 / 回退"
-  echo "  7) 重启服务"
-  echo "  8) 最近日志"
-  echo "  9) 卸载"
-  nn_detected && echo "  10) 从旧 nat-node.sh 迁移"
+  echo
+  ui_item 1 "部署 / 重新配置（选协议、端口、中转机 IP、端口跳跃、IPv6 出站）"
+  ui_item 2 "显示配置（链接、mihomo、sing-box、订阅、二维码）"
+  ui_item 3 "更换密钥"
+  ui_item 4 "本机作中转 / 取消中转（粘贴上游落地机 ss:// 链接）"
+  ui_item 5 "升级 sing-box 到最新版（不兼容当前配置则保留旧版）"
+  ui_item 6 "安装指定版本 / 回退"
+  ui_item 7 "重启服务"
+  ui_item 8 "最近日志"
+  ui_item 9 "卸载"
+  nn_detected && ui_item 10 "从旧 nat-node.sh 迁移"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1) ld_deploy ;;
     2) ld_ready && ld_show_info ;;
@@ -5196,8 +5253,9 @@ ri_collect() {
   fi
   if [[ -z $KEYS ]] || confirm "再添加公钥？" N; then
     local line gh
-    echo "  1) 粘贴公钥   2) 从 GitHub 导入   回车跳过"
-    ri_ask c "选择" ""
+    ui_item 1 "粘贴公钥"
+    ui_item 2 "从 GitHub 导入"
+    ri_ask c "选择（回车跳过）" ""
     if [[ $c == 1 ]]; then
       info "每行一个，空行结束："
       while IFS= read -r line && [[ -n $line ]]; do KEYS+=${KEYS:+$'\n'}$line; done
@@ -5665,11 +5723,12 @@ swap_menu() {
     warn "容器虚拟化（$(systemd-detect-virt -c 2>/dev/null || echo LXC / OpenVZ)）通常不能自建 swap，由宿主机决定"
   fi
   swap_show
-  echo "  1) 自动设置（按内存与硬盘空间计算大小）"
-  echo "  2) 自定义大小"
-  echo "  3) 删除本脚本创建的 swap 文件"
+  echo
+  ui_item 1 "自动设置（按内存与硬盘空间计算大小）"
+  ui_item 2 "自定义大小"
+  ui_item 3 "删除本脚本创建的 swap 文件"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1) swap_auto ;;
     2) swap_custom ;;

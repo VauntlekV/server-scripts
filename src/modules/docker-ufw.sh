@@ -58,10 +58,11 @@ EOF
   local c
   if docker_ufw_enabled; then
     ok "当前状态：已修复"
-    echo "  1) 开放容器端口"
-    echo "  2) 查看 / 删除已开放的端口（UFW 规则管理）"
-    echo "  3) 撤销修复"
-    read -rp "选择（回车返回）: " c
+    echo
+    ui_item 1 "开放容器端口"
+    ui_item 2 "查看 / 删除已开放的端口（UFW 规则管理）"
+    ui_item 3 "撤销修复"
+    ui_prompt c
     case $c in
       1) docker_allow_menu ;;
       2) ufw_manage ;;
@@ -110,9 +111,9 @@ docker_allow_menu() {
     info "当前对外发布的容器端口："
     for i in "${!list[@]}"; do
       read -r name cport hport <<<"${list[$i]}"
-      printf "  %2d) %-20s 宿主机 %-8s → 容器 %s\n" $((i + 1)) "$name" "$hport" "$cport"
+      ui_item $((i + 1)) "$(printf '%-20s 宿主机 %-8s → 容器 %s' "$name" "$hport" "$cport")"
     done
-    read -rp "选择要对公网开放的编号（空格分隔，回车跳过）: " n
+    ui_prompt n "选择要对公网开放的编号（空格分隔，回车跳过）"
     for k in $n; do
       [[ $k =~ ^[0-9]+$ ]] && ((k >= 1 && k <= ${#list[@]})) || continue
       read -r name cport hport <<<"${list[$((k - 1))]}"

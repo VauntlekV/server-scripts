@@ -64,8 +64,8 @@ ld_pick_version() {
     jq -r '.[] | select(.prerelease | not) | .tag_name' | head -n 10)
   ((${#tags[@]})) || { err "获取版本列表失败（GitHub API）"; return 1; }
   title "sing-box 版本（当前 $(ld_version)）"
-  for v in "${!tags[@]}"; do echo "  $((v + 1))) ${tags[v]}"; done
-  read -rp "选择编号或直接输入 tag（回车返回）: " v
+  for v in "${!tags[@]}"; do ui_item $((v + 1)) "${tags[v]}"; done
+  ui_prompt v "选择编号或直接输入 tag（回车返回）"
   [[ -n $v ]] || return
   if [[ $v =~ ^[0-9]+$ ]]; then
     ((v >= 1 && v <= ${#tags[@]})) || { err "编号无效"; return 1; }

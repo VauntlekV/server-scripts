@@ -84,12 +84,12 @@ ipv6_menu() {
   title "IPv4 优先 / IPv6 管理"
   ipv6_status
   echo
-  echo "  1) 开启 IPv4 优先（保留 IPv6，仅调整出站首选）"
-  echo "  2) 恢复默认优先级"
-  echo "  3) 禁用 IPv6"
-  echo "  4) 启用 IPv6"
+  ui_item 1 "开启 IPv4 优先（保留 IPv6，仅调整出站首选）"
+  ui_item 2 "恢复默认优先级"
+  ui_item 3 "禁用 IPv6"
+  ui_item 4 "启用 IPv6"
   local c cip
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   if [[ $c == [12] ]] && ((IS_ALPINE)); then
     err "Alpine 的 musl libc 不读 /etc/gai.conf，系统级 IPv4 优先无法设置"
     info "可选：只需要 IPv4 出站时用 3) 禁用 IPv6；或在各程序里单独设置（如 sing-box 的 domain_strategy）"

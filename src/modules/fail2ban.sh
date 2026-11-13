@@ -82,12 +82,13 @@ f2b_manage() {
     warn "Fail2ban 未运行，请先用菜单安装"; return 1
   fi
   fail2ban-client status sshd 2>/dev/null | sed 's/^/    /'
-  echo "  1) 解封 IP"
-  echo "  2) 手动封禁 IP"
-  echo "  3) 最近封禁记录"
-  echo "  4) 近 24 小时 SSH 失败来源 Top 10"
+  echo
+  ui_item 1 "解封 IP"
+  ui_item 2 "手动封禁 IP"
+  ui_item 3 "最近封禁记录"
+  ui_item 4 "近 24 小时 SSH 失败来源 Top 10"
   local c ip
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1)
       read -rp "要解封的 IP: " ip

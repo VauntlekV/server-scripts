@@ -35,8 +35,10 @@ ld_relay_setup() {
   ld_load
   if ld_upstream && [[ -z $link ]]; then
     info "当前上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
-    echo "  1) 更换上游  2) 取消中转（恢复本机直连出站）"
-    read -rp "选择（回车返回）: " c
+    echo
+    ui_item 1 "更换上游"
+    ui_item 2 "取消中转（恢复本机直连出站）"
+    ui_prompt c
     case $c in
       1) ;;
       2) ld_relay_off; return ;;

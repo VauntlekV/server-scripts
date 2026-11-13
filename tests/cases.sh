@@ -154,7 +154,7 @@ grep -q 'mport=40000-40100' <<<"$out" && T "Hy2 链接带 mport" || F "Hy2 链�
 grep -q '    ports: 40000-40100' <<<"$out" && T "mihomo 带 ports" || F "mihomo 带 ports" "$out"
 grep -q 'anytls://atpass@203.0.113.9:30003/?security=reality' <<<"$out" && T "AnyTLS-Reality 链接" || F "AnyTLS-Reality 链接" "$out"
 grep -q 'name: test-anytls' <<<"$out" && F "mihomo 不列 AnyTLS-Reality" "列出了" || T "mihomo 不列 AnyTLS-Reality"
-sub=$(grep -A1 '^==== 订阅' <<<"$out" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')
+sub=$(grep -A2 ' 订阅 ─' <<<"$out" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')
 eq "base64 订阅含 4 条链接" "4" "$(base64 -d <<<"$sub" 2>/dev/null | grep -c '://')"
 [[ $(stat -c %a "$LD_LINKS") == 600 ]] && T "links.txt 权限 600" || F "links.txt 权限 600" "$(stat -c %a "$LD_LINKS")"
 

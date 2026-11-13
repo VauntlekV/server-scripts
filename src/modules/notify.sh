@@ -369,17 +369,18 @@ notify_menu() {
     notify_show
     return
   fi
-  echo "  1) 修改 Bot（Token / Chat ID）"
-  echo "  2) 主机备注名 / 显示时区"
-  echo "  3) SSH 登录通知（开关、常用 IP 是否静音）"
-  echo "  4) 异常告警（服务、磁盘、内存、证书、月流量）"
-  echo "  5) 开机通知（开关）"
-  echo "  6) 每日摘要（开关、发送时间）"
-  echo "  7) 发送测试消息"
-  echo "  8) 立即发送一次每日摘要"
-  echo "  9) 查看监控状态（服务、本期流量）"
-  echo " 10) 全部停用并删除"
-  read -rp "选择（回车返回）: " c
+  echo
+  ui_item 1 "修改 Bot（Token / Chat ID）"
+  ui_item 2 "主机备注名 / 显示时区"
+  ui_item 3 "SSH 登录通知（开关、常用 IP 是否静音）"
+  ui_item 4 "异常告警（服务、磁盘、内存、证书、月流量）"
+  ui_item 5 "开机通知（开关）"
+  ui_item 6 "每日摘要（开关、发送时间）"
+  ui_item 7 "发送测试消息"
+  ui_item 8 "立即发送一次每日摘要"
+  ui_item 9 "查看监控状态（服务、本期流量）"
+  ui_item 10 "全部停用并删除"
+  ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
     2)

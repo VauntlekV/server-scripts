@@ -145,11 +145,12 @@ swap_menu() {
     warn "容器虚拟化（$(systemd-detect-virt -c 2>/dev/null || echo LXC / OpenVZ)）通常不能自建 swap，由宿主机决定"
   fi
   swap_show
-  echo "  1) 自动设置（按内存与硬盘空间计算大小）"
-  echo "  2) 自定义大小"
-  echo "  3) 删除本脚本创建的 swap 文件"
+  echo
+  ui_item 1 "自动设置（按内存与硬盘空间计算大小）"
+  ui_item 2 "自定义大小"
+  ui_item 3 "删除本脚本创建的 swap 文件"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1) swap_auto ;;
     2) swap_custom ;;

@@ -304,7 +304,7 @@ et_peers() {
   local v i p
   read -ra peers <<<"$ET_PEERS"
   if ((${#peers[@]})); then
-    for i in "${!peers[@]}"; do echo "  $((i + 1))) ${peers[i]}"; done
+    for i in "${!peers[@]}"; do ui_item $((i + 1)) "${peers[i]}"; done
   else
     info "当前没有对等节点"
   fi
@@ -380,16 +380,17 @@ easytier_menu() {
   else
     info "未安装"
   fi
-  echo "  1) 安装 / 升级到最新版"
-  echo "  2) 配置（角色、网络名、密钥、虚拟 IP、端口、对等节点）"
-  echo "  3) 添加 / 删除对等节点"
-  echo "  4) 查看节点与路由"
-  echo "  5) 显示接入信息（给其它节点用）"
-  echo "  6) 重启服务"
-  echo "  7) 最近日志"
-  echo "  8) 卸载"
+  echo
+  ui_item 1 "安装 / 升级到最新版"
+  ui_item 2 "配置（角色、网络名、密钥、虚拟 IP、端口、对等节点）"
+  ui_item 3 "添加 / 删除对等节点"
+  ui_item 4 "查看节点与路由"
+  ui_item 5 "显示接入信息（给其它节点用）"
+  ui_item 6 "重启服务"
+  ui_item 7 "最近日志"
+  ui_item 8 "卸载"
   local c
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1) et_install ;;
     2) et_configure ;;

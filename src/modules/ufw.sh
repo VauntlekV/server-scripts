@@ -34,12 +34,13 @@ ufw_manage() {
   title "UFW 规则管理"
   ufw_active || { warn "UFW 未启用，请先用菜单配置"; return 1; }
   ufw status numbered | sed 's/^/    /'
-  echo "  1) 放行端口"
-  echo "  2) 删除规则（按编号）"
-  echo "  3) 端口仅允许指定 IP 访问"
-  echo "  4) 封禁 IP（所有端口）"
+  echo
+  ui_item 1 "放行端口"
+  ui_item 2 "删除规则（按编号）"
+  ui_item 3 "端口仅允许指定 IP 访问"
+  ui_item 4 "封禁 IP（所有端口）"
   local c p ip n rule sp
-  read -rp "选择（回车返回）: " c
+  ui_prompt c
   case $c in
     1)
       local ports

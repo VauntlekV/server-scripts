@@ -50,7 +50,7 @@ ld_ask_reality() {
 
 # ld_deploy [keep_up]：keep_up 时沿用调用方刚设好的上游（本机作中转），否则沿用已保存的
 ld_deploy() {
-  title "落地机 / 直连节点：部署 / 重新配置"
+  title "部署 / 重新配置（落地 / 直连 / 中转节点）"
   local -A keep=()
   local k
   if [[ ${1:-} == keep_up ]]; then
@@ -116,8 +116,9 @@ EOF
     echo; info "AnyTLS"
     ld_ask_port "AnyTLS（TCP）" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
     LD_AT_PORT=$P_IN LD_AT_PUB=$P_PUB
-    echo "  1) 自签证书：通用，mihomo / Clash 也能用，客户端需跳过验证或固定指纹"
-    echo "  2) Reality：免证书、无需跳过验证，但 mihomo / Clash 不支持，只能用 sing-box 核心的客户端"
+    echo
+    ui_item 1 "自签证书：通用，mihomo / Clash 也能用，客户端需跳过验证或固定指纹"
+    ui_item 2 "Reality：免证书、无需跳过验证，但 mihomo / Clash 不支持，只能用 sing-box 核心的客户端"
     echo "     （SFA / SFI / NekoBox / v2rayN 选 sing-box 核心），与 VLESS 共用 Reality 目标网站与密钥"
     read -rp "AnyTLS 用哪种 [$((LD_AT_REALITY + 1))]: " v
     case ${v:-$((LD_AT_REALITY + 1))} in

@@ -74,10 +74,10 @@ append_keys() {
 
 add_pubkeys() {
   title "添加公钥"
-  echo "  1) 粘贴公钥（可多行）"
-  echo "  2) 从 GitHub 用户导入（https://github.com/<用户名>.keys）"
+  ui_item 1 "粘贴公钥（可多行）"
+  ui_item 2 "从 GitHub 用户导入（https://github.com/<用户名>.keys）"
   local c n=0 u keys
-  read -rp "选择 [1]: " c
+  ui_prompt c "选择 [1]"
   case ${c:-1} in
     1)
       info "粘贴公钥，每行一个（ssh-ed25519 / ssh-rsa / ecdsa-...），输入空行结束："
@@ -109,7 +109,7 @@ manage_keys() {
   for i in "${!lines[@]}"; do
     printf '%s\n' "${lines[$i]#*:}" >"$tmp"
     fp=$(ssh-keygen -lf "$tmp" 2>/dev/null || echo "（无法解析）")
-    printf "  %2d) %s\n" $((i + 1)) "$fp"
+    ui_item $((i + 1)) "$fp"
   done
   rm -f "$tmp"
   read -rp "输入要删除的编号（空格分隔，回车返回）: " n
@@ -216,10 +216,10 @@ EOF
 # ---------- 7. root 密码 ----------
 change_root_password() {
   title "修改 root 密码"
-  echo "  1) 手动输入"
-  echo "  2) 随机生成 24 位强密码"
+  ui_item 1 "手动输入"
+  ui_item 2 "随机生成 24 位强密码"
   local c p1 p2
-  read -rp "选择 [2]: " c
+  ui_prompt c "选择 [2]"
   case ${c:-2} in
     1)
       while :; do
