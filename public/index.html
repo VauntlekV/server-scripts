@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>v · 一行命令安顿新服务器</title>
-<meta name="description" content="一行命令完成服务器安全加固、Telegram 通知、节点部署与私有组网">
+<title>v · 服务器初始化工具箱</title>
+<meta name="description" content="新服务器初始化工具箱：SSH 加固、防火墙、Telegram 通知、代理节点、组网">
 <meta name="color-scheme" content="light dark">
 <script>
 /* 尽早应用已保存的主题，避免闪烁 */
@@ -150,12 +150,6 @@ a { color: inherit; }
 }
 .hero > * { min-width: 0; }
 
-.kicker {
-  display: flex; align-items: center; gap: 12px;
-  font: 600 12px var(--mono); letter-spacing: .14em; text-transform: uppercase;
-  color: var(--accent);
-}
-.kicker::before { content: ""; width: 28px; height: 1.5px; background: currentColor; }
 
 h1 {
   margin: 20px 0 18px;
@@ -306,7 +300,6 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
 .params dt { font: 600 12.5px/1.6 var(--mono); color: var(--accent-ink); white-space: nowrap; }
 .params dd { color: var(--soft); }
 .dlg code { font: 12px var(--mono); color: var(--ink); background: var(--bg); padding: 1px 5px; border-radius: 4px; }
-.dlg .tip { margin: 18px 0 0; padding-left: 14px; border-left: 2px solid var(--accent); font-size: 13px; color: var(--soft); }
 
 /* ── 响应式 ── */
 @media (max-width: 1100px) {
@@ -358,7 +351,7 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
 <header class="top">
   <a class="brand" href="/"><img src="/favicon.svg" alt="">v<span class="brand-sub">服务器工具箱</span></a>
   <nav>
-    <button class="link" type="button" data-open>高级参数</button>
+    <button class="link" type="button" data-open>参数</button>
     <a class="link hide-sm" href="/v-core.sh">查看源码</a>
     <div class="theme" role="group" aria-label="主题">
       <button type="button" data-theme-set="dark" aria-label="深色" title="深色"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
@@ -370,9 +363,8 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
 
 <main class="hero">
   <section>
-    <div class="kicker">服务器初始化脚本</div>
-    <h1>一行命令，<br>把新服务器<span class="mark">安顿好</span></h1>
-    <p class="lead">安全加固、手机通知、节点部署、私有组网，跟着菜单选就行。不用记命令，改错了关键设置也会自动回滚。</p>
+    <h1>新服务器<br><span class="mark">初始化</span>工具箱</h1>
+    <p class="lead">SSH 加固、防火墙、Telegram 通知、代理节点、组网。</p>
 
     <div class="install">
       <div class="seg" role="tablist">
@@ -386,7 +378,7 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
           <span>复制</span>
         </button>
       </div>
-      <p class="note">以 root 登录后粘贴运行，之后随时输入 <kbd>v</kbd> 打开菜单。支持 Debian 12 / 13、Ubuntu 24.04 / 26.04、Alpine 3.18+。</p>
+      <p class="note">安装后用 <kbd>v</kbd> 打开菜单。Debian 12 / 13 · Ubuntu 24.04 / 26.04 · Alpine 3.18+</p>
     </div>
   </section>
 
@@ -404,7 +396,7 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
   <span class="d">15)</span> Telegram 通知
  <span class="h">网络</span>
   <span class="d">19)</span> Nginx + 3x-ui
-  <span class="d">20)</span> 落地机 / 直连节点
+  <span class="d">20)</span> 落地机 / 直连 / 中转节点
  <span class="h">其它</span>
   <span class="hl"><span class="d">22)</span> 一键加固向导 </span>  <span class="d">← 新机器从这里开始</span>
 
@@ -413,16 +405,16 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
 </main>
 
 <ol class="features">
-  <li><span class="n">01</span><h3>安全加固</h3><p>密钥登录、防火墙、拦截暴力破解，补丁每天自动装。</p></li>
-  <li><span class="n">02</span><h3>手机通知</h3><p>登录提醒、异常告警，都推到 Telegram。</p></li>
-  <li><span class="n">03</span><h3>节点部署</h3><p>3x-ui 面板或轻量直连节点，填几项就拿到订阅。</p></li>
-  <li><span class="n">04</span><h3>私有组网</h3><p>用 EasyTier 把多台服务器连成一张内网。</p></li>
-  <li><span class="n">05</span><h3>一键重装</h3><p>重装成干净的 Debian 13，重启前随时可撤销。</p></li>
-  <li><span class="n">06</span><h3>小内存友好</h3><p>Swap 自动定大小，128M 的小鸡也能跑。</p></li>
+  <li><span class="n">01</span><h3>SSH 加固</h3><p>端口、公钥、禁用密码登录，未确认自动回滚</p></li>
+  <li><span class="n">02</span><h3>系统防护</h3><p>Fail2ban、UFW、自动安全更新、BBR</p></li>
+  <li><span class="n">03</span><h3>Telegram 通知</h3><p>登录、服务异常、资源、证书、流量</p></li>
+  <li><span class="n">04</span><h3>sing-box 节点</h3><p>SS-2022、Reality、AnyTLS、Hy2、中转</p></li>
+  <li><span class="n">05</span><h3>3x-ui</h3><p>Reality、伪装站、订阅</p></li>
+  <li><span class="n">06</span><h3>组网与系统</h3><p>EasyTier、Swap、IPv6、重装 Debian 13</p></li>
 </ol>
 
 <footer>
-  <span>脚本以纯文本发布，运行前可先 <a href="/v-core.sh">阅读源码</a></span>
+  <a href="/v-core.sh">v-core.sh</a>
   <span>sh.vauntlek.cc</span>
 </footer>
 
@@ -431,23 +423,22 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
 <dialog id="params" aria-labelledby="params-title">
   <div class="dlg">
     <header>
-      <h2 id="params-title">高级参数</h2>
+      <h2 id="params-title">参数</h2>
       <button class="link" type="button" data-close>关闭</button>
     </header>
-    <p>加在命令末尾，跳过菜单直达对应功能；也可以接在快捷命令后面，比如 <code>v --status</code>。</p>
+    <p>跳过菜单，直达对应功能，如 <code>v --status</code>。</p>
     <dl class="params">
-      <dt>--status</dt><dd>查看安全状态</dd>
+      <dt>--status</dt><dd>安全状态</dd>
       <dt>--rollback</dt><dd>回滚 SSH 配置</dd>
-      <dt>--reinstall</dt><dd>重装为 Debian 13（<code>--reinstall-cancel</code> 撤销）</dd>
+      <dt>--reinstall</dt><dd>重装 Debian 13（<code>--reinstall-cancel</code> 撤销）</dd>
       <dt>--ipv6</dt><dd>IPv4 优先 / IPv6 管理</dd>
-      <dt>--easytier</dt><dd>EasyTier 私有组网 / 中继</dd>
-      <dt>--xui</dt><dd>Nginx + 3x-ui（Reality + 订阅）</dd>
-      <dt>--landing</dt><dd>落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2），快捷命令 <code>v nat</code></dd>
-      <dt>--landing-info</dt><dd>打印节点链接 / 中转机配置，等同 <code>v nat --info</code></dd>
-      <dt>--relay</dt><dd>本机作中转：粘贴上游落地机 ss:// 链接，部署 sing-box 中转</dd>
-      <dt>--swap</dt><dd>Swap 虚拟内存</dd>
+      <dt>--easytier</dt><dd>EasyTier 组网 / 中继</dd>
+      <dt>--xui</dt><dd>Nginx + 3x-ui</dd>
+      <dt>--landing</dt><dd>sing-box 节点，即 <code>v nat</code></dd>
+      <dt>--landing-info</dt><dd>节点链接与客户端配置，即 <code>v nat --info</code></dd>
+      <dt>--relay</dt><dd>设为中转</dd>
+      <dt>--swap</dt><dd>Swap</dd>
     </dl>
-    <p class="tip">请用 <code>bash &lt;(curl …)</code> 运行，不要用 <code>curl … | bash</code>：脚本需要交互输入。旧的 nat-node.sh 已并入「落地机 / 直连节点」，在旧机器上运行即可一键迁移，客户端无需改动。</p>
   </div>
 </dialog>
 
