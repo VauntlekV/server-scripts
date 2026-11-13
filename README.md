@@ -92,7 +92,13 @@ apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
   直达参数、`curl | bash` 提醒、nat-node 迁移说明放在「高级参数」弹窗里。无构建步骤，纯 HTML/CSS/JS；
   字体从 Google Fonts 非阻塞加载，加载不到时回落系统字体
 - `public/favicon.svg` — 网站图标
-- `public/v-core.sh` — 脚本本体（原 server-harden.sh）
+- `public/v-core.sh` — 脚本本体（原 server-harden.sh）。**构建产物，不要直接改**：源码在 `src/`，改完运行 `./build.sh`
+  重新生成，两者一起提交（线上照常发布这一个文件，下载一次即完整、版本一致，启动器可整份缓存）
+- `src/` — 脚本源码：`core/`（输出、系统检测、服务、日志、事务回滚、防火墙等公共库）、`modules/`（每个菜单功能一个文件，
+  落地机拆在 `modules/landing/`）、`templates/`（生成到服务器上的脚本 / 配置模板，构建时经 `#@embed` 原样嵌入）、
+  `menu.sh`、`main.sh`；拼接顺序见 `build.sh`
+- `build.sh` — 把 `src/` 拼成 `public/v-core.sh`（`--check` 只校验是否一致）
+- `.githooks/pre-commit` — 提交前校验构建结果已更新并暂存；克隆后执行一次 `git config core.hooksPath .githooks` 启用
 - `public/v.sh` — 快捷命令 `v` 启动器（每次运行拉取最新版，断网用 /root/.server-harden 下的缓存）
 - `public/_headers` — 以纯文本返回 `.sh`
 - `public/_redirects` — 旧地址 `/server-harden.sh` 跳转到 `/v-core.sh`

@@ -1,0 +1,9 @@
+#!/bin/sh
+# 提交前确认 public/v-core.sh 是 src/ 的最新构建结果并已暂存。
+# 启用：git config core.hooksPath .githooks
+cd "$(git rev-parse --show-toplevel)" || exit 1
+./build.sh --check || exit 1
+if ! git diff --quiet -- public/v-core.sh; then
+  echo "pre-commit: public/v-core.sh 有未暂存的改动（构建结果），请 git add public/v-core.sh" >&2
+  exit 1
+fi
