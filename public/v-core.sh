@@ -15,6 +15,7 @@
 #   bash <(curl -fsSL <脚本地址>) --easytier           EasyTier 私有组网 / 中继
 #   bash <(curl -fsSL <脚本地址>) --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
 #   bash <(curl -fsSL <脚本地址>) --landing            落地机 / 直连节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
+#   bash <(curl -fsSL <脚本地址>) --relay              本机作中转（粘贴上游落地机 ss:// 链接）
 #   bash <(curl -fsSL <脚本地址>) --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 #
 # 设计要点：
@@ -34,7 +35,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.14.0"
+readonly SCRIPT_VERSION="1.15.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
@@ -215,6 +216,7 @@ pkg_install() {
         python3-systemd|unattended-upgrades) continue ;;
         sqlite3) p=sqlite ;;
         systemd-timesyncd) p=chrony ;;
+        qrencode) p=libqrencode-tools ;;
       esac
       apk info -e "$p" &>/dev/null || pkgs+=("$p")
     done
@@ -3740,7 +3742,10 @@ xui_menu() {
 # 一个 sing-box 进程，四种入站可任选：
 #   SS-2022：给中转机（3x-ui）的 Shadowsocks 出站连接，本机防火墙只放行中转机 IP；
 #   VLESS-Reality / AnyTLS / Hysteria2：客户端直连，端口可填「内网端口:公网端口」适配 NAT 端口映射，
-#   Hysteria2 走 UDP，可与 VLESS 共用端口号；AnyTLS / Hysteria2 用自签证书并给出指纹。
+#   Hysteria2 走 UDP，可与 VLESS 共用端口号，可开端口跳跃（nftables 把一段 UDP 端口重定向过来，随服务加载 / 删除）；
+#   AnyTLS 可选自签证书或 Reality（与 VLESS 共用密钥，mihomo 不支持），Hysteria2 用自签证书并给出指纹。
+# 本机作中转：粘贴上游落地机的 ss:// 链接，客户端入站的流量经 SS-2022 出站转给它（route.final = upstream）。
+# 输出分享链接、mihomo、sing-box 客户端出站（内嵌自签证书）、base64 订阅，终端可看二维码。
 # 二进制取自 SagerNet/sing-box Release（sha256 校验），可装指定版本回退；替换前先用新二进制
 # 校验当前配置，不兼容则保留旧版（配置格式需 1.12+）。
 # 配置由 $LD_CONF 生成，自签证书内嵌进配置；以固定系统用户 $LD_USER 运行，配置对它只读
@@ -3751,15 +3756,19 @@ readonly LD_CERT=$LD_DIR/cert.pem
 readonly LD_CERT_KEY=$LD_DIR/key.pem
 readonly LD_LINKS=$LD_DIR/links.txt
 readonly LD_SYSCTL=/etc/sysctl.d/93-server-harden-landing.conf
+# Hysteria2 端口跳跃：nftables 把一段 UDP 端口重定向到 Hy2 端口，随服务启停加载 / 删除
+readonly LD_HOP_NFT=$LD_DIR/hop.nft
+readonly LD_HOP_TABLE=landing_hop
 # 旧 nat-node.sh 的部署（已并入本菜单，可一键迁移）
 readonly NN_DIR=/etc/nat-node
 readonly NN_INITD=/etc/init.d/nat-node
 LD_OLD_PORTS=""
 readonly LD_VARS=(LD_SS LD_PORT LD_SS_PUB LD_KEY LD_ALLOW LD_V6
   LD_VL LD_VL_PORT LD_VL_PUB LD_VL_UUID LD_VL_SNI LD_VL_PRIV LD_VL_PBK LD_VL_SID
-  LD_AT LD_AT_PORT LD_AT_PUB LD_AT_PASS
-  LD_HY LD_HY_PORT LD_HY_PUB LD_HY_PASS
-  LD_ADDR LD_CN LD_NAME)
+  LD_AT LD_AT_PORT LD_AT_PUB LD_AT_PASS LD_AT_REALITY
+  LD_HY LD_HY_PORT LD_HY_PUB LD_HY_PASS LD_HY_HOP
+  LD_ADDR LD_CN LD_NAME
+  LD_UP_ADDR LD_UP_PORT LD_UP_METHOD LD_UP_KEY LD_UP_NAME)
 
 ld_installed() { [[ -x $LD_BIN ]]; }
 ld_version() { "${1:-$LD_BIN}" version 2>/dev/null | awk 'NR==1{print $3}'; }
@@ -3769,7 +3778,11 @@ ld_any() { ((LD_SS + LD_VL + LD_AT + LD_HY > 0)); }
 # SS 不限来源时也给客户端直连用（NAT 小鸡）；限了中转机 IP 就只作落地出口
 ld_ss_client() { ((LD_SS)) && [[ -z $LD_ALLOW ]]; }
 ld_direct() { ((LD_VL + LD_AT + LD_HY > 0)) || ld_ss_client; }
-ld_tls() { ((LD_AT + LD_HY > 0)); }
+# 自签证书：自签模式的 AnyTLS 与 Hysteria2；Reality：VLESS 与 Reality 模式的 AnyTLS（共用一套密钥与目标网站）
+ld_tls() { (((LD_AT && !LD_AT_REALITY) || LD_HY)); }
+ld_reality() { ((LD_VL || (LD_AT && LD_AT_REALITY))); }
+# 本机作中转：客户端入站的流量经 SS-2022 转给上游落地机
+ld_upstream() { [[ -n $LD_UP_ADDR ]]; }
 
 ld_arch() {
   case $(uname -m) in
@@ -3790,7 +3803,7 @@ ld_load() {
   [[ -r $f ]] && . "$f"
   # 旧版配置只有 SS-2022
   [[ -n $LD_SS ]] || { [[ -n $LD_PORT && -n $LD_KEY ]] && LD_SS=1 || LD_SS=0; }
-  : "${LD_V6:=0}" "${LD_VL:=0}" "${LD_AT:=0}" "${LD_HY:=0}"
+  : "${LD_V6:=0}" "${LD_VL:=0}" "${LD_AT:=0}" "${LD_HY:=0}" "${LD_AT_REALITY:=0}"
 }
 
 ld_save() {
@@ -3826,8 +3839,8 @@ ld_summary() {
   local s=() out
   ((LD_SS)) && s+=("SS-2022 $(ld_pp "$LD_PORT" "$LD_SS_PUB")")
   ((LD_VL)) && s+=("VLESS-Reality $(ld_pp "$LD_VL_PORT" "$LD_VL_PUB")")
-  ((LD_AT)) && s+=("AnyTLS $(ld_pp "$LD_AT_PORT" "$LD_AT_PUB")")
-  ((LD_HY)) && s+=("Hysteria2 $(ld_pp "$LD_HY_PORT" "$LD_HY_PUB")/udp")
+  ((LD_AT)) && s+=("AnyTLS$( ((LD_AT_REALITY)) && echo -Reality) $(ld_pp "$LD_AT_PORT" "$LD_AT_PUB")")
+  ((LD_HY)) && s+=("Hysteria2 $(ld_pp "$LD_HY_PORT" "$LD_HY_PUB")/udp${LD_HY_HOP:+（跳跃 $LD_HY_HOP）}")
   out=$(printf '%s，' "${s[@]}")
   echo "${out%，}"
 }
@@ -3935,26 +3948,29 @@ ld_config() {
     --argjson ss "$LD_SS" --arg port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" \
     --argjson vl "$LD_VL" --arg vlp "$LD_VL_PORT" --arg uuid "$LD_VL_UUID" --arg sni "$LD_VL_SNI" \
     --arg priv "$LD_VL_PRIV" --arg sid "$LD_VL_SID" \
-    --argjson at "$LD_AT" --arg atp "$LD_AT_PORT" --arg atpass "$LD_AT_PASS" \
+    --argjson at "$LD_AT" --arg atp "$LD_AT_PORT" --arg atpass "$LD_AT_PASS" --argjson atr "$LD_AT_REALITY" \
     --argjson hy "$LD_HY" --arg hyp "$LD_HY_PORT" --arg hypass "$LD_HY_PASS" \
-    --arg cn "$LD_CN" --arg cert "$cert" --arg ckey "$key" '
+    --arg cn "$LD_CN" --arg cert "$cert" --arg ckey "$key" \
+    --arg up "$LD_UP_ADDR" --arg upp "$LD_UP_PORT" --arg upm "$LD_UP_METHOD" --arg upk "$LD_UP_KEY" '
     (if $v6 == 1 then "prefer_ipv4" else "ipv4_only" end) as $strategy |
-    {enabled: true, server_name: $cn, certificate: $cert, key: $ckey} as $tls | {
+    {enabled: true, server_name: $cn, certificate: $cert, key: $ckey} as $tls |
+    {enabled: true, server_name: $sni,
+     reality: {enabled: true, handshake: {server: $sni, server_port: 443}, private_key: $priv, short_id: [$sid]}} as $reality | {
     log: {level: $loglevel},
     dns: {servers: [{type: "local", tag: "local"}], strategy: $strategy},
     inbounds: (
       (if $ss == 1 then [{type: "shadowsocks", tag: "ss-in", listen: $l, listen_port: ($port | tonumber),
                           method: $method, password: $key}] else [] end) +
       (if $vl == 1 then [{type: "vless", tag: "vless-in", listen: $l, listen_port: ($vlp | tonumber),
-                          users: [{uuid: $uuid, flow: "xtls-rprx-vision"}],
-                          tls: {enabled: true, server_name: $sni,
-                                reality: {enabled: true, handshake: {server: $sni, server_port: 443},
-                                          private_key: $priv, short_id: [$sid]}}}] else [] end) +
+                          users: [{uuid: $uuid, flow: "xtls-rprx-vision"}], tls: $reality}] else [] end) +
       (if $at == 1 then [{type: "anytls", tag: "anytls-in", listen: $l, listen_port: ($atp | tonumber),
-                          users: [{name: "user", password: $atpass}], tls: $tls}] else [] end) +
+                          users: [{name: "user", password: $atpass}],
+                          tls: (if $atr == 1 then $reality else $tls end)}] else [] end) +
       (if $hy == 1 then [{type: "hysteria2", tag: "hy2-in", listen: $l, listen_port: ($hyp | tonumber),
                           users: [{name: "user", password: $hypass}], tls: ($tls + {alpn: ["h3"]})}] else [] end)),
-    outbounds: [{type: "direct", tag: "direct"}],
+    outbounds: ([{type: "direct", tag: "direct"}] +
+      (if $up != "" then [{type: "shadowsocks", tag: "upstream", server: $up, server_port: ($upp | tonumber),
+                           method: $upm, password: $upk}] else [] end)),
     route: {
       default_domain_resolver: {server: "local", strategy: $strategy},
       rules: ([
@@ -3963,7 +3979,7 @@ ld_config() {
         {port: [25, 465, 587], action: "reject"},
         {ip_is_private: true, action: "reject"}
       ] + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end)),
-      final: "direct"
+      final: (if $up != "" then "upstream" else "direct" end)
     }
   }'
 }
@@ -4000,9 +4016,48 @@ ld_udp_buf() {
   return 0
 }
 
+# Hysteria2 端口跳跃的 nft 规则：先建再删再建，重复加载不报错；重定向发生在 prerouting，
+# 之后 UFW / firewalld 看到的已是 Hy2 端口本身，不用另外放行整段
+ld_hop_on() { ((LD_HY)) && [[ -n $LD_HY_HOP ]]; }
+ld_hop_rules() {
+  cat <<EOF
+# 由 v（server-harden） 生成：Hysteria2 端口跳跃 udp $LD_HY_HOP → $LD_HY_PORT
+table inet $LD_HOP_TABLE
+delete table inet $LD_HOP_TABLE
+table inet $LD_HOP_TABLE {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    udp dport $LD_HY_HOP redirect to :$LD_HY_PORT
+  }
+}
+EOF
+}
+ld_hop_off() {
+  command -v nft >/dev/null && nft delete table inet "$LD_HOP_TABLE" &>/dev/null
+  rm -f "$LD_HOP_NFT"
+  return 0
+}
+# ld_valid_hop 范围：格式、不含其它 UDP 服务（重定向后它们收不到包）
+ld_valid_hop() {
+  local a=${1%%-*} b=${1#*-} busy
+  [[ $1 =~ ^[0-9]+-[0-9]+$ ]] && ((a >= 1024 && b <= 65535 && a < b)) ||
+    { err "范围格式：起始-结束，如 20000-30000（1024 以上）"; return 1; }
+  busy=$(ss -Hlnu 2>/dev/null | awk '{n = split($4, x, ":"); print x[n]}' | sort -un |
+    awk -v a="$a" -v b="$b" -v h="$LD_HY_PORT" -v own="$LD_OLD_PORTS" \
+      '$1 >= a && $1 <= b && $1 != h && index(own, " udp:" $1 " ") == 0' | paste -sd' ')
+  ((LD_SS && LD_PORT >= a && LD_PORT <= b)) && busy+=" $LD_PORT(SS)"
+  [[ -z ${busy// /} ]] || { err "范围内有其它 UDP 服务在用：$busy"; return 1; }
+}
+
 ld_unit() {
-  local lim gc env=""
+  local lim gc env="" nft=""
   lim=$(ld_memlimit) gc=$(ld_gogc)
+  local rc_pre="" rc_post=""
+  if ld_hop_on; then
+    nft=$(command -v nft)
+    rc_pre="  $nft -f $LD_HOP_NFT || return 1"$'\n'
+    rc_post=$'\n'"stop_post() {"$'\n'"  $nft delete table inet $LD_HOP_TABLE 2>/dev/null || true"$'\n'"}"
+  fi
   env="${lim:+--env GOMEMLIMIT=$lim}${gc:+ --env GOGC=$gc}"
   env=${env# }
   # 引号要写在变量里：heredoc 中 ${x:+"..."} 的引号会被吃掉
@@ -4034,8 +4089,9 @@ start_pre() {
   checkpath -f -m 0640 -o $LD_USER:$LD_USER "/var/log/$LD_UNIT.log"
   # 日志级别 warn，仍防止无限增长
   [ \$(wc -c <"/var/log/$LD_UNIT.log") -lt 1048576 ] || : >"/var/log/$LD_UNIT.log"
-  "$LD_BIN" check -c "$LD_JSON"
+${rc_pre}  "$LD_BIN" check -c "$LD_JSON"
 }
+${rc_post}
 EOF
     return
   fi
@@ -4049,7 +4105,9 @@ Wants=network-online.target
 [Service]
 User=$LD_USER
 Group=$LD_USER
-ExecStart=$LD_BIN run -c $LD_JSON
+${nft:+ExecStartPre=+$nft -f $LD_HOP_NFT
+ExecStopPost=-+$nft delete table inet $LD_HOP_TABLE
+}ExecStart=$LD_BIN run -c $LD_JSON
 ${lim:+Environment=GOMEMLIMIT=$lim
 }${gc:+Environment=GOGC=$gc
 }AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -4093,6 +4151,11 @@ ld_apply() {
     id "$LD_USER" &>/dev/null || { err "创建系统用户 $LD_USER 失败"; return 1; }
   fi
   chown "root:$LD_USER" "$LD_DIR" "$LD_JSON" && chmod 750 "$LD_DIR" && chmod 640 "$LD_JSON"
+  if ld_hop_on; then
+    (umask 077; ld_hop_rules >"$LD_HOP_NFT")
+  else
+    ld_hop_off
+  fi
   ld_unit >"$LD_UNIT_FILE"
   ((IS_ALPINE)) && chmod 755 "$LD_UNIT_FILE"
   ld_udp_buf
@@ -4194,8 +4257,64 @@ ld_port_conflict() {
   return 1
 }
 
+# Reality 目标网站检查：TLS1.3（+ HTTP/2，curl 支持时），顺带测本机到它的 TCP 连接耗时
+readonly LD_SNI_CANDS=(www.microsoft.com www.apple.com addons.mozilla.org www.amazon.com dl.google.com www.nvidia.com)
+ld_curl_h2() { curl -V 2>/dev/null | grep -qw HTTP2; }
+# ld_sni_probe 域名 h2(0/1) → "HTTP版本 毫秒"
+ld_sni_probe() {
+  local out
+  local h2=()
+  (($2)) && h2=(--http2)
+  # 只要握手结果：HEAD 不下正文；curl 失败（超时等）时再试一次（不用 --retry：遇到 503 会复用连接，耗时变 0）
+  out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
+    -w '%{http_version} %{time_connect}' "https://$1/" 2>/dev/null) ||
+    out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
+      -w '%{http_version} %{time_connect}' "https://$1/" 2>/dev/null) || return 1
+  awk '{printf "%s %d\n", $1, $2 * 1000}' <<<"$out"
+}
+ld_sni_check() {
+  local h2=0 r
+  ld_curl_h2 && h2=1
+  r=$(ld_sni_probe "$1" "$h2") || { warn "$1 连不上或不支持 TLS1.3"; return 1; }
+  if ((h2)) && [[ ${r%% *} != 2 ]]; then warn "$1 不支持 HTTP/2（协商到 HTTP/${r%% *}）"; return 1; fi
+  ok "$1 支持 TLS1.3$( ((h2)) && echo " + H2")，本机连接耗时 ${r#* }ms"
+}
+ld_sni_suggest() {
+  local h2=0 d r
+  ld_curl_h2 && h2=1
+  info "常用目标网站实测（耗时越低越好）："
+  for d in "${LD_SNI_CANDS[@]}"; do
+    if r=$(ld_sni_probe "$d" "$h2") && { ((!h2)) || [[ ${r%% *} == 2 ]]; }; then
+      echo "    $d  ${r#* }ms"
+    else
+      echo "    $d  不可用"
+    fi
+  done
+}
+# Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
+ld_ask_reality() {
+  local v d=${LD_VL_SNI:-www.microsoft.com}
+  while :; do
+    read -rp "Reality 目标网站（需支持 TLS1.3 + H2，国外大站即可）[$d]: " v || return 1
+    v=${v:-$d}
+    valid_domain "$v" || { err "域名格式不对：$v"; continue; }
+    ld_sni_check "$v" && break
+    ld_sni_suggest
+    confirm "仍然使用 $v？" N && break
+  done
+  LD_VL_SNI=$v
+  [[ -n $LD_VL_PRIV ]] || ld_gen_reality || { err "生成 Reality 密钥失败"; return 1; }
+  [[ -n $LD_VL_SID ]] || LD_VL_SID=$(ld_rand 8)
+}
+
+# ld_deploy [keep_up]：keep_up 时沿用调用方刚设好的上游（本机作中转），否则沿用已保存的
 ld_deploy() {
   title "落地机 / 直连节点：部署 / 重新配置"
+  local -A keep=()
+  local k
+  if [[ ${1:-} == keep_up ]]; then
+    for k in LD_UP_ADDR LD_UP_PORT LD_UP_METHOD LD_UP_KEY LD_UP_NAME; do keep[$k]=${!k}; done
+  fi
   has_init || { err "需要 systemd 或 OpenRC"; return 1; }
   if nn_detected && ! [[ -s $LD_CONF ]]; then
     warn "检测到旧 nat-node.sh 的节点（端口可能冲突）"
@@ -4205,20 +4324,23 @@ ld_deploy() {
     err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
   fi
   ld_load
+  for k in "${!keep[@]}"; do printf -v "$k" '%s' "${keep[$k]}"; done
   local old_conf v p sel allow=()
   old_conf=$(cat "$LD_CONF" 2>/dev/null)
   LD_OLD_PORTS=" $(ld_ports_list)"
   cat <<'EOF'
   一个 sing-box 进程，入站可任选：
     1) SS-2022（TCP + UDP）：落地出口给中转机 3x-ui 出站连接（可只放行中转机 IP），或不限来源直连
-    2) VLESS-Reality（TCP） 3) AnyTLS（TCP） 4) Hysteria2（UDP）：客户端直连
+    2) VLESS-Reality（TCP） 3) AnyTLS（TCP，自签证书或 Reality） 4) Hysteria2（UDP，可开端口跳跃）：客户端直连
   NAT 机请先在商家面板确认端口转发（内网端口 → 公网端口）；Hysteria2 走 UDP，可与 VLESS 共用端口号。
   以下各项回车保留 [] 中的当前值。
 EOF
-  sel=""
+  ld_upstream && info "本机作中转：客户端入站的流量经 SS-2022 转给上游 $LD_UP_ADDR:$LD_UP_PORT（一般只开 2 / 4）"
+  sel="" p=1
+  ld_upstream && p=2
   ((LD_SS)) && sel+=1; ((LD_VL)) && sel+=2; ((LD_AT)) && sel+=3; ((LD_HY)) && sel+=4
-  read -rp "启用哪些（可多选，如 24）[${sel:-1}]: " v
-  v=${v:-${sel:-1}}
+  read -rp "启用哪些（可多选，如 24）[${sel:-$p}]: " v
+  v=${v:-${sel:-$p}}
   [[ $v =~ ^[1-4]+$ ]] || { err "只能填 1-4 的组合"; return 1; }
   LD_SS=0 LD_VL=0 LD_AT=0 LD_HY=0
   [[ $v == *1* ]] && LD_SS=1
@@ -4247,19 +4369,26 @@ EOF
     echo; info "VLESS-Reality"
     ld_ask_port "VLESS（TCP）" tcp "${LD_VL_PORT:-$(rand_free_port)}" "$LD_VL_PUB" || return 1
     LD_VL_PORT=$P_IN LD_VL_PUB=$P_PUB
-    read -rp "Reality 目标网站（需支持 TLS1.3 + H2，国外大站即可）[${LD_VL_SNI:-www.microsoft.com}]: " v
-    v=${v:-${LD_VL_SNI:-www.microsoft.com}}
-    valid_domain "$v" || { err "域名格式不对：$v"; return 1; }
-    LD_VL_SNI=$v
     [[ -n $LD_VL_UUID ]] || LD_VL_UUID=$("$LD_BIN" generate uuid)
-    [[ -n $LD_VL_PRIV ]] || ld_gen_reality || { err "生成 Reality 密钥失败"; return 1; }
-    [[ -n $LD_VL_SID ]] || LD_VL_SID=$(ld_rand 8)
   fi
   if ((LD_AT)); then
     echo; info "AnyTLS"
     ld_ask_port "AnyTLS（TCP）" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
     LD_AT_PORT=$P_IN LD_AT_PUB=$P_PUB
+    echo "  1) 自签证书：通用，mihomo / Clash 也能用，客户端需跳过验证或固定指纹"
+    echo "  2) Reality：免证书、无需跳过验证，但 mihomo / Clash 不支持，只能用 sing-box 核心的客户端"
+    echo "     （SFA / SFI / NekoBox / v2rayN 选 sing-box 核心），与 VLESS 共用 Reality 目标网站与密钥"
+    read -rp "AnyTLS 用哪种 [$((LD_AT_REALITY + 1))]: " v
+    case ${v:-$((LD_AT_REALITY + 1))} in
+      1) LD_AT_REALITY=0 ;;
+      2) LD_AT_REALITY=1 ;;
+      *) err "只能填 1 或 2"; return 1 ;;
+    esac
     [[ -n $LD_AT_PASS ]] || LD_AT_PASS=$(ld_rand 16)
+  fi
+  if ld_reality; then
+    echo; info "Reality（$( ((LD_VL)) && echo VLESS)$( ((LD_VL && LD_AT && LD_AT_REALITY)) && echo " / ")$( ((LD_AT && LD_AT_REALITY)) && echo AnyTLS)）"
+    ld_ask_reality || return 1
   fi
   if ((LD_HY)); then
     echo; info "Hysteria2"
@@ -4267,8 +4396,22 @@ EOF
       "${LD_HY_PUB:-${LD_VL_PUB:-$LD_AT_PUB}}" || return 1
     LD_HY_PORT=$P_IN LD_HY_PUB=$P_PUB
     [[ -n $LD_HY_PASS ]] || LD_HY_PASS=$(ld_rand 16)
+    echo "端口跳跃：客户端在一段 UDP 端口间轮换（每 30 秒），躲开运营商对单个 UDP 端口的限速 / 阻断"
+    echo "         本机用 nftables 把这段端口转到 Hy2 端口；NAT 机需商家把同一段公网端口也映射过来"
+    read -rp "跳跃端口范围（如 20000-30000，- 关闭）[${LD_HY_HOP:-不开}]: " v
+    if [[ $v == - ]]; then LD_HY_HOP=""
+    elif [[ -n $v ]]; then LD_HY_HOP=$v
+    fi
   fi
   ld_port_conflict && return 1
+  if ld_hop_on; then
+    ld_valid_hop "$LD_HY_HOP" || return 1
+    pkg_install nftables || return 1
+    ld_hop_rules | nft -c -f - &>/dev/null ||
+      { err "nftables 无法加载规则（容器虚拟化常见，没有权限），不能开端口跳跃"; return 1; }
+    [[ -n $LD_HY_PUB && $LD_HY_PUB != "$LD_HY_PORT" ]] &&
+      warn "Hy2 用了 NAT 端口映射：跳跃范围 $LD_HY_HOP 需商家原样映射（公网与内网同号），否则只有主端口能用"
+  fi
 
   if ld_direct; then
     echo
@@ -4291,6 +4434,7 @@ EOF
   echo
   info "入站：$(ld_summary)"
   ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
+  ld_upstream && info "出站经上游落地机 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）"
   ld_direct && info "节点地址 $LD_ADDR"
   info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   confirm "应用？" Y || return
@@ -4298,6 +4442,8 @@ EOF
   ld_save
   ld_apply || return 1
   rm -f "$LD_LEGACY_XRAY"
+  # 终端二维码用，装不上不影响
+  ld_direct && ! command -v qrencode >/dev/null && { pkg_install qrencode &>/dev/null || true; }
   # 先删旧配置的防火墙规则，再按新配置放行
   [[ -n $old_conf ]] && ( ld_load <(printf '%s\n' "$old_conf"); ld_fw_all delete )
   if ld_fw_all allow; then
@@ -4309,6 +4455,7 @@ EOF
   fi
   ((LD_SS)) && warn "云厂商安全组需放行 TCP + UDP $LD_PORT$([[ -n $LD_ALLOW ]] && echo "（只对中转机 IP）")"
   ld_direct && warn "NAT 机需在商家面板把公网端口转发到上面的内网端口；普通 VPS 在安全组放行：$(ld_ports_list)"
+  ld_hop_on && warn "端口跳跃：云厂商安全组还需放行 UDP $LD_HY_HOP（本机防火墙不用，转发后按 Hy2 端口放行）"
   ((LD_SS)) && ld_ensure_ntp
   ld_show_info
   if v6_stack && ! v6_disabled && ! ld_direct; then
@@ -4343,22 +4490,105 @@ ld_relay_info() {
   echo "  中转机 Xray 不要把域名提前解析成 IP（路由 domainStrategy 保持 AsIs / IPIfNonMatch 即可），"
   echo "  让落地机自己解析，DNS 与出口地区才一致"
   echo "  中转机 3x-ui 依赖 Xray 的 Shadowsocks（新版已标记弃用）：升级前看更新说明，出问题可在面板首页切回旧版 Xray"
+  echo
+  echo "  ${C_W}不用 3x-ui 也行${C_0}：中转机直接运行下面这行，粘贴上面的 ss:// 链接，"
+  echo "  自动部署 sing-box 中转（VLESS-Reality / Hy2 等入站 → 本落地机）："
+  echo "    bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --relay"
+  [[ -n $LD_ALLOW ]] && echo "  本机 SS 只放行 $LD_ALLOW，中转机 IP 不在其中时到菜单 1 里加上"
 }
 
 ld_urlenc() { printf '%s' "$1" | jq -sRr @uri; }
+ld_urldec() { printf '%b' "${1//%/\\x}"; }
+# base64 / base64url，补齐 =
+ld_b64d() {
+  local s=${1//-/+}
+  s=${s//_//}
+  while ((${#s} % 4)); do s+="="; done
+  base64 -d <<<"$s" 2>/dev/null
+}
 
-# 客户端直连：分享链接 + mihomo 配置，同时存到 $LD_LINKS
+# ld_parse_ss 链接 → LD_UP_*：SIP002（userinfo 为 URL 编码明文或 base64url）与整段 base64 的旧格式都认
+ld_parse_ss() {
+  local s=${1#ss://} name="" ui hp
+  [[ $1 == ss://* ]] || return 1
+  if [[ $s == *'#'* ]]; then name=${s#*#}; s=${s%%#*}; fi
+  s=${s%%\?*}; s=${s%/}
+  [[ $s == *@* ]] || s=$(ld_b64d "$s") || return 1
+  ui=${s%@*} hp=${s##*@}
+  ui=$(ld_urldec "$ui")
+  [[ $ui == *:* ]] || ui=$(ld_b64d "$ui") || return 1
+  LD_UP_METHOD=${ui%%:*} LD_UP_KEY=${ui#*:}
+  if [[ $hp == \[* ]]; then
+    LD_UP_ADDR=${hp%%]*} LD_UP_PORT=${hp##*]:}; LD_UP_ADDR=${LD_UP_ADDR#[}
+  else
+    LD_UP_ADDR=${hp%:*} LD_UP_PORT=${hp##*:}
+  fi
+  LD_UP_NAME=$(ld_urldec "$name")
+  [[ -n $LD_UP_METHOD && -n $LD_UP_KEY && $LD_UP_KEY != *[[:space:]]* ]] && ld_valid_port "$LD_UP_PORT" &&
+    { valid_ip "$LD_UP_ADDR" || valid_domain "$LD_UP_ADDR"; }
+}
+
+# 本机作中转：客户端 → 本机（VLESS-Reality / Hy2 等）→ SS-2022 → 上游落地机
+ld_relay_setup() {
+  title "本机作中转（上游落地机）"
+  local link=${1:-} c
+  ld_load
+  if ld_upstream && [[ -z $link ]]; then
+    info "当前上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
+    echo "  1) 更换上游  2) 取消中转（恢复本机直连出站）"
+    read -rp "选择（回车返回）: " c
+    case $c in
+      1) ;;
+      2) ld_relay_off; return ;;
+      *) return 0 ;;
+    esac
+  fi
+  if [[ -z $link ]]; then
+    cat <<'EOF'
+  客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
+  在落地机上运行 v nat --info，复制「中转机配置」里的 ss:// 链接（落地机需先开 SS-2022）。
+EOF
+    read -rsp "粘贴上游落地机的 ss:// 链接（输入不回显）: " link || return 1
+    echo
+  fi
+  ld_parse_ss "$link" || { err "链接无法识别（要 ss://...@地址:端口 格式，不支持插件）"; return 1; }
+  info "上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
+  [[ $LD_UP_METHOD == 2022-* ]] || warn "上游不是 SS-2022 加密（$LD_UP_METHOD），能用但不推荐"
+  if timeout 5 bash -c ">/dev/tcp/$LD_UP_ADDR/$LD_UP_PORT" 2>/dev/null; then
+    ok "上游 TCP 端口可达"
+  else
+    warn "连不上上游 TCP $LD_UP_PORT：落地机若限制了 SS 来源，需在落地机 v nat → 1 里加入本机 IP（$(net_probe 4)）"
+    confirm "仍然继续？" N || return 1
+  fi
+  ld_deploy keep_up
+}
+
+ld_relay_off() {
+  ld_ready || return 1
+  confirm "取消中转，客户端流量改从本机直接出去？" Y || return 0
+  LD_UP_ADDR="" LD_UP_PORT="" LD_UP_METHOD="" LD_UP_KEY="" LD_UP_NAME=""
+  ld_save
+  ld_apply && ok "已恢复本机直连出站"
+}
+
+# 客户端直连：分享链接、mihomo 配置、sing-box 出站、base64 订阅，同时存到 $LD_LINKS；终端里可再看二维码
 ld_client_info() {
-  local h=$LD_ADDR fp=""
+  local h=$LD_ADDR fp="" cert="" rq links=()
   [[ $h == *:* ]] && h="[$h]"
-  ld_tls && [[ -s $LD_CERT ]] && fp=$(ld_cert_sha256)
+  if ld_tls && [[ -s $LD_CERT ]]; then fp=$(ld_cert_sha256); cert=$(<"$LD_CERT"); fi
+  rq="security=reality&sni=$LD_VL_SNI&fp=chrome&pbk=$LD_VL_PBK&sid=$LD_VL_SID&type=tcp"
+  ((LD_VL)) && links+=("vless://$LD_VL_UUID@$h:${LD_VL_PUB:-$LD_VL_PORT}?encryption=none&flow=xtls-rprx-vision&$rq#$(ld_urlenc "$LD_NAME-vless")")
+  if ((LD_AT && LD_AT_REALITY)); then
+    links+=("anytls://$LD_AT_PASS@$h:${LD_AT_PUB:-$LD_AT_PORT}/?$rq#$(ld_urlenc "$LD_NAME-anytls")")
+  elif ((LD_AT)); then
+    links+=("anytls://$LD_AT_PASS@$h:${LD_AT_PUB:-$LD_AT_PORT}/?sni=$LD_CN&insecure=1#$(ld_urlenc "$LD_NAME-anytls")")
+  fi
+  ((LD_HY)) && links+=("hysteria2://$LD_HY_PASS@$h:${LD_HY_PUB:-$LD_HY_PORT}/?sni=$LD_CN&alpn=h3&insecure=1&pinSHA256=$fp${LD_HY_HOP:+&mport=$LD_HY_HOP}#$(ld_urlenc "$LD_NAME-hy2")")
+  # SIP002：2022 系列的 userinfo 用 URL 编码明文（不用 base64）
+  ld_ss_client && links+=("ss://$LD_METHOD:$(ld_urlenc "$LD_KEY")@$h:${LD_SS_PUB:-$LD_PORT}#$(ld_urlenc "$LD_NAME-ss")")
   {
     title "客户端节点链接（v2rayN / NekoBox / Shadowrocket / Karing 等可直接导入）"
-    ((LD_VL)) && printf '%s\n\n' "vless://$LD_VL_UUID@$h:${LD_VL_PUB:-$LD_VL_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$LD_VL_SNI&fp=chrome&pbk=$LD_VL_PBK&sid=$LD_VL_SID&type=tcp#$(ld_urlenc "$LD_NAME-vless")"
-    ((LD_AT)) && printf '%s\n\n' "anytls://$LD_AT_PASS@$h:${LD_AT_PUB:-$LD_AT_PORT}/?sni=$LD_CN&insecure=1#$(ld_urlenc "$LD_NAME-anytls")"
-    ((LD_HY)) && printf '%s\n\n' "hysteria2://$LD_HY_PASS@$h:${LD_HY_PUB:-$LD_HY_PORT}/?sni=$LD_CN&alpn=h3&insecure=1&pinSHA256=$fp#$(ld_urlenc "$LD_NAME-hy2")"
-    # SIP002：2022 系列的 userinfo 用 URL 编码明文（不用 base64）
-    ld_ss_client && printf '%s\n\n' "ss://$LD_METHOD:$(ld_urlenc "$LD_KEY")@$h:${LD_SS_PUB:-$LD_PORT}#$(ld_urlenc "$LD_NAME-ss")"
+    printf '%s\n\n' "${links[@]}"
     title "mihomo / Clash Meta（proxies 段）"
     ((LD_VL)) && cat <<EOF
   - name: $LD_NAME-vless
@@ -4376,7 +4606,7 @@ ld_client_info() {
       public-key: $LD_VL_PBK
       short-id: $LD_VL_SID
 EOF
-    ((LD_AT)) && cat <<EOF
+    ((LD_AT && !LD_AT_REALITY)) && cat <<EOF
   - name: $LD_NAME-anytls
     type: anytls
     server: $LD_ADDR
@@ -4387,12 +4617,15 @@ EOF
     skip-cert-verify: true
     fingerprint: $fp
 EOF
+    ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持，未列出（用下面的 sing-box 配置或分享链接）"
     ((LD_HY)) && cat <<EOF
   - name: $LD_NAME-hy2
     type: hysteria2
     server: $LD_ADDR
     port: ${LD_HY_PUB:-$LD_HY_PORT}
-    password: $LD_HY_PASS
+${LD_HY_HOP:+    ports: $LD_HY_HOP
+    hop-interval: 30
+}    password: $LD_HY_PASS
     sni: $LD_CN
     alpn: [h3]
     skip-cert-verify: true
@@ -4407,10 +4640,52 @@ EOF
     password: "$LD_KEY"
     udp: true
 EOF
-    echo
+    title "sing-box 客户端（outbounds 段，SFA / SFI / SFM 等；自签证书已内嵌，无需跳过验证）"
+    ld_singbox_out "$cert"
+    title "订阅（base64：存成文件放到任意静态地址，即可当订阅链接导入 v2rayN / Shadowrocket 等）"
+    printf '%s\n' "${links[@]}" | base64 -w0
+    echo; echo
     [[ -n $fp ]] && echo "自签证书 SHA256：$fp（客户端支持固定证书时填上，比单纯跳过验证安全）"
   } | (umask 077; tee "$LD_LINKS")
   echo "以上内容已保存到 $LD_LINKS"
+  ld_qr "${links[@]}"
+}
+
+# sing-box 客户端出站 JSON；自签证书直接内嵌（certificate），不用 insecure
+ld_singbox_out() {
+  jq -n --arg name "$LD_NAME" --arg addr "$LD_ADDR" --arg cert "$1" --arg cn "$LD_CN" \
+    --argjson vl "$LD_VL" --arg vlp "${LD_VL_PUB:-$LD_VL_PORT}" --arg uuid "$LD_VL_UUID" \
+    --arg sni "$LD_VL_SNI" --arg pbk "$LD_VL_PBK" --arg sid "$LD_VL_SID" \
+    --argjson at "$LD_AT" --argjson atr "$LD_AT_REALITY" --arg atp "${LD_AT_PUB:-$LD_AT_PORT}" --arg atpass "$LD_AT_PASS" \
+    --argjson hy "$LD_HY" --arg hyp "${LD_HY_PUB:-$LD_HY_PORT}" --arg hypass "$LD_HY_PASS" --arg hop "$LD_HY_HOP" \
+    --argjson ss "$(ld_ss_client && echo 1 || echo 0)" --arg ssp "${LD_SS_PUB:-$LD_PORT}" \
+    --arg method "$LD_METHOD" --arg key "$LD_KEY" '
+    {enabled: true, server_name: $sni, utls: {enabled: true, fingerprint: "chrome"},
+     reality: {enabled: true, public_key: $pbk, short_id: $sid}} as $reality |
+    ({enabled: true, server_name: $cn} +
+     (if $cert != "" then {certificate: $cert} else {insecure: true} end)) as $tls |
+    {outbounds: (
+      (if $vl == 1 then [{type: "vless", tag: ($name + "-vless"), server: $addr, server_port: ($vlp | tonumber),
+                          uuid: $uuid, flow: "xtls-rprx-vision", tls: $reality}] else [] end) +
+      (if $at == 1 then [{type: "anytls", tag: ($name + "-anytls"), server: $addr, server_port: ($atp | tonumber),
+                          password: $atpass, tls: (if $atr == 1 then $reality else $tls end)}] else [] end) +
+      (if $hy == 1 then [{type: "hysteria2", tag: ($name + "-hy2"), server: $addr, server_port: ($hyp | tonumber),
+                          password: $hypass, tls: ($tls + {alpn: ["h3"]})} +
+                         (if $hop != "" then {server_ports: [$hop | sub("-"; ":")], hop_interval: "30s"} else {} end)]
+       else [] end) +
+      (if $ss == 1 then [{type: "shadowsocks", tag: ($name + "-ss"), server: $addr, server_port: ($ssp | tonumber),
+                          method: $method, password: $key}] else [] end))}'
+}
+
+# 终端二维码（手机扫码导入）：只在交互终端、装了 qrencode 时问
+ld_qr() {
+  [[ -t 0 && -t 1 ]] && command -v qrencode >/dev/null && (($#)) || return 0
+  confirm "显示二维码（手机扫码导入）？" N || return 0
+  local l
+  for l; do
+    echo; info "$(ld_urldec "${l##*#}")"
+    qrencode -t ANSIUTF8 -m 1 "$l"
+  done
 }
 
 ld_rotate_key() {
@@ -4418,9 +4693,8 @@ ld_rotate_key() {
   warn "将重新生成已启用入站的全部密钥（SS 密钥、UUID、Reality 密钥、密码、自签证书），旧链接 / 中转机出站立即失效"
   confirm "继续？" N || return
   ((LD_SS)) && LD_KEY=$(ld_gen_key)
-  if ((LD_VL)); then
-    LD_VL_UUID=$("$LD_BIN" generate uuid); ld_gen_reality || return 1; LD_VL_SID=$(ld_rand 8)
-  fi
+  ((LD_VL)) && LD_VL_UUID=$("$LD_BIN" generate uuid)
+  if ld_reality; then ld_gen_reality || return 1; LD_VL_SID=$(ld_rand 8); fi
   ((LD_AT)) && LD_AT_PASS=$(ld_rand 16)
   ((LD_HY)) && LD_HY_PASS=$(ld_rand 16)
   rm -f "$LD_CERT" "$LD_CERT_KEY"
@@ -4437,10 +4711,11 @@ ld_status() {
     info "sing-box $(ld_version)，服务$(ld_active && echo 运行中 || echo 未运行)${rss:+，内存 $rss}"
     info "入站：$(ld_summary)"
     ((LD_SS)) && info "SS-2022 来源 ${LD_ALLOW:-不限}，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
+    ld_upstream && info "中转模式：出站经上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
     info "出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   else
     info "未部署"
-    nn_detected && warn "检测到旧 nat-node.sh 的节点，可用 9) 迁移到本菜单（密钥与证书不变，客户端无需改动）"
+    nn_detected && warn "检测到旧 nat-node.sh 的节点，可用 10) 迁移到本菜单（密钥与证书不变，客户端无需改动）"
   fi
 }
 
@@ -4455,6 +4730,7 @@ ld_uninstall() {
     svc_daemon_reload
   fi
   ld_fw_all delete
+  ld_hop_off
   rm -rf "$LD_BIN" "$LD_LEGACY_XRAY" "$LD_DIR" "$LD_CONF"
   if id "$LD_USER" &>/dev/null; then
     if ((IS_ALPINE)); then deluser "$LD_USER" &>/dev/null; delgroup "$LD_USER" &>/dev/null
@@ -4516,27 +4792,29 @@ ld_import_natnode() {
 landing_menu() {
   title "落地机 / 直连节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）"
   ld_status
-  echo "  1) 部署 / 重新配置（选协议、端口、中转机 IP、IPv6 出站）"
-  echo "  2) 显示配置（中转机出站 JSON / 客户端链接与 mihomo 配置）"
+  echo "  1) 部署 / 重新配置（选协议、端口、中转机 IP、端口跳跃、IPv6 出站）"
+  echo "  2) 显示配置（中转机出站 / 客户端链接、mihomo、sing-box、订阅、二维码）"
   echo "  3) 更换密钥"
-  echo "  4) 升级 sing-box 到最新版（不兼容当前配置则保留旧版）"
-  echo "  5) 安装指定版本 / 回退"
-  echo "  6) 重启服务"
-  echo "  7) 最近日志"
-  echo "  8) 卸载"
-  nn_detected && echo "  9) 从旧 nat-node.sh 迁移"
+  echo "  4) 本机作中转（粘贴上游落地机 ss:// 链接）/ 取消中转"
+  echo "  5) 升级 sing-box 到最新版（不兼容当前配置则保留旧版）"
+  echo "  6) 安装指定版本 / 回退"
+  echo "  7) 重启服务"
+  echo "  8) 最近日志"
+  echo "  9) 卸载"
+  nn_detected && echo "  10) 从旧 nat-node.sh 迁移"
   local c
   read -rp "选择（回车返回）: " c
   case $c in
     1) ld_deploy ;;
     2) ld_ready && ld_show_info ;;
     3) ld_rotate_key ;;
-    4) ld_ready && ld_install_bin && ld_apply ;;
-    5) ld_pick_version ;;
-    6) ld_ready && svc_restart "$LD_UNIT" && sleep 2 && ld_active && ok "已重启" ;;
-    7) svc_logs "$LD_UNIT" 50 ;;
-    8) ld_uninstall ;;
-    9) ld_import_natnode ;;
+    4) ld_relay_setup ;;
+    5) ld_ready && ld_install_bin && ld_apply ;;
+    6) ld_pick_version ;;
+    7) ld_ready && svc_restart "$LD_UNIT" && sleep 2 && ld_active && ok "已重启" ;;
+    8) svc_logs "$LD_UNIT" 50 ;;
+    9) ld_uninstall ;;
+    10) ld_import_natnode ;;
   esac
 }
 
@@ -5358,7 +5636,7 @@ SSH 端口：$(ssh_ports | paste -sd' ')  密码登录：$(sshd_get passwordauth
   17) IPv4 优先 / IPv6 管理$( ((IS_ALPINE)) && echo "（musl 不支持 IPv4 优先，可禁用 IPv6）")
   18) EasyTier 私有组网 / 中继
   19) Nginx + 3x-ui（Reality 伪装站 + 订阅）
-  20) 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2，支持 NAT 端口映射，按内存调优）
+  20) 落地机 / 直连 / 中转节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2，NAT 端口映射，端口跳跃）
  ${C_B}其它${C_0}
   21) 安全状态检查
   22) 一键加固向导
@@ -5420,6 +5698,7 @@ main() {
     --xui) xui_menu ;;
     --landing) ensure_shortcut; landing_menu ;;
     --landing-info) ensure_shortcut; ld_ready && ld_show_info ;;
+    --relay) ensure_shortcut; ld_relay_setup ;;
     --swap) swap_menu ;;
     -h|--help)
       cat <<'EOF'
@@ -5434,6 +5713,7 @@ main() {
   --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
   --landing            落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
   --landing-info       打印节点链接 / 中转机配置
+  --relay              本机作中转：粘贴上游落地机 ss:// 链接，部署 sing-box 中转
   --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 EOF
       ;;

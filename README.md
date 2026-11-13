@@ -14,6 +14,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --easytier      # EasyTier �
 bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --xui           # Nginx + 3x-ui
 bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --landing       # 落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
 bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --landing-info  # 打印节点链接 / 中转机配置
+bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --relay         # 本机作中转（粘贴上游落地机 ss:// 链接）
 bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --swap          # Swap 虚拟内存（自动定大小）
 ```
 
@@ -62,7 +63,13 @@ apk add bash curl && bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
   SS-2022（TCP + UDP）供中转机 3x-ui 出站连接（可只放行中转机 IP，部署后打印 3x-ui 出站 JSON 和路由设置步骤），
   不限来源时也输出 ss:// 链接给客户端直连；VLESS-Reality、AnyTLS、Hysteria2 供客户端直连；
   每个协议填「内网端口:公网端口」适配 NAT 端口映射，Hy2 走 UDP 可与 VLESS 共用端口号，
-  AnyTLS / Hy2 用自签证书（内嵌配置）并给出指纹，打印分享链接与 mihomo 配置并存到 /etc/landing/links.txt；
+  AnyTLS 可选自签证书或 Reality（与 VLESS 共用目标网站与密钥；免证书免跳过验证，但 mihomo 不支持，只给 sing-box 核心客户端），
+  Hy2 用自签证书（内嵌配置）并给出指纹，可开端口跳跃（nftables 把一段 UDP 端口重定向到 Hy2 端口，随服务启停加载 / 删除，
+  客户端链接带 mport、mihomo 带 ports）；Reality 目标网站部署时实测 TLS1.3 + H2 与连接耗时，不合格时列出候选站耗时；
+  输出分享链接、mihomo 配置、sing-box 客户端出站（自签证书内嵌，无需 insecure）、base64 订阅，存到 /etc/landing/links.txt，
+  终端可显示二维码（qrencode）；
+  本机作中转（`--relay` 或菜单 4）：粘贴落地机 `v nat --info` 给出的 ss:// 链接，客户端入站的流量经 SS-2022 转给落地机，
+  不用 3x-ui 也能搭「中转机 → 落地机」，可随时取消恢复直连；
   可装指定版本回退，升级前先用新版校验配置、不兼容则保留旧版；Alpine 用 musl 静态版；
   出站默认仅 IPv4，屏蔽 BT / SMTP / 内网地址，不记访问日志；专用系统用户运行；
   按内存调优：≤1G 用 GOMEMLIMIT 限制 Go 堆（≤256M 48MiB、≤512M 64MiB、≤1G 128MiB），≤512M 再加 GOGC=50，
