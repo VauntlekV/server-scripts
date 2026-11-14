@@ -110,7 +110,7 @@ ld_fill() {
   mem_mb() { echo 1024; }
   LD_SS=0 LD_VL=0 LD_AT=0 LD_HY=0 LD_V6=0
   LD_PORT=30001 LD_KEY=$key LD_VL_PORT=30002 LD_VL_UUID=b7b5da0c-45f8-4900-866d-ec20c6750024
-  LD_VL_SNI=www.microsoft.com LD_VL_PRIV=6Fq8Vf3yDvX8cL0k4G8YtR4Hs5oZ1nQmPq2rS7tU9Wg
+  LD_VL_SNI=www.sony.jp LD_VL_PRIV=6Fq8Vf3yDvX8cL0k4G8YtR4Hs5oZ1nQmPq2rS7tU9Wg
   LD_VL_PBK=ZfLsKTCkuv64dNxfxwMZwj_IrbcGaqudh0ae6tUjEng LD_VL_SID=9776aaf33609b04f
   LD_AT_PORT=30003 LD_AT_PASS=atpass LD_HY_PORT=30004 LD_HY_PASS=hypass
   LD_ADDR=203.0.113.9 LD_CN=www.bing.com LD_NAME=test
@@ -120,12 +120,15 @@ ld_fill() {
       ss) LD_SS=1 ;; vl) LD_VL=1 ;; at) LD_AT=1 ;; atr) LD_AT=1 LD_AT_REALITY=1 ;;
       hy) LD_HY=1 ;; hop) LD_HY=1 LD_HY_HOP=40000-40100 ;; v6) LD_V6=1 ;;
       up) LD_UP_ADDR=198.51.100.7 LD_UP_PORT=8388 LD_UP_METHOD=2022-blake3-aes-128-gcm LD_UP_KEY=$key ;;
+      warp) LD_WARP=1 LD_WARP_PRIV=aGVsbG8gd29ybGQgdGhpcyBpcyAzMiBieXRlcyEhISE=
+            LD_WARP_PEER=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo= LD_WARP_EP=162.159.192.1 LD_WARP_PORT=2408
+            LD_WARP_V4=172.16.0.2 LD_WARP_V6=2606:4700:110:8a36::1 LD_WARP_RES=12,34,56 ;;
     esac
   done
 }
 
 if [[ -n ${SB:-} && -x $SB ]]; then
-  for combo in "ss" "vl" "at" "atr" "hy" "ss vl at hy" "vl atr hop v6" "vl hy up" "ss vl atr hop up"; do
+  for combo in "ss" "vl" "at" "atr" "hy" "ss vl at hy" "vl atr hop v6" "vl hy up" "ss vl atr hop up" "vl warp" "vl hy warp v6"; do
     ld_fill "$combo"
     rm -f "$LD_CERT" "$LD_CERT_KEY"
     if ! ld_ensure_cert || ! ld_config >"$TEST_TMP/srv.json"; then F "sing-box 服务端配置 [$combo]" "生成失败"; continue; fi
@@ -137,12 +140,30 @@ if [[ -n ${SB:-} && -x $SB ]]; then
   ld_fill "vl up"; ld_config >"$TEST_TMP/srv.json"
   eq "中转模式：final 走 upstream" "upstream|shadowsocks|198.51.100.7" \
     "$(jq -r '[.route.final, (.outbounds[] | select(.tag == "upstream") | .type, .server)] | join("|")' "$TEST_TMP/srv.json")"
+  ld_fill "vl warp"; ld_config >"$TEST_TMP/srv.json"
+  eq "WARP：final 走 warp，端点地址与 reserved" "warp|wireguard|172.16.0.2/32,2606:4700:110:8a36::1/128|12,34,56" \
+    "$(jq -r '[.route.final, (.endpoints[0] | .type, (.address | join(",")), (.peers[0].reserved | map(tostring) | join(",")))] | join("|")' "$TEST_TMP/srv.json")"
+  ld_fill "vl warp up"; ld_config >"$TEST_TMP/srv.json"
+  eq "WARP + 中转：中转优先，不生成 WARP 端点" "upstream|0" "$(jq -r '"\(.route.final)|\(.endpoints | length)"' "$TEST_TMP/srv.json")"
+  ld_fill "vl"; ld_config >"$TEST_TMP/srv.json"
+  eq "未开 WARP：final 走 direct，无端点" "direct|0" "$(jq -r '"\(.route.final)|\(.endpoints | length)"' "$TEST_TMP/srv.json")"
   ld_fill "vl atr"; ld_config >"$TEST_TMP/srv.json"
   eq "AnyTLS-Reality 与 VLESS 共用 Reality 配置" "true" \
     "$(jq '[.inbounds[] | .tls.reality] | (.[0] == .[1]) and (.[0].enabled == true)' "$TEST_TMP/srv.json")"
 else
   S "sing-box 配置校验（没有 sing-box：设 SING_BOX=路径，或 ./tests/run.sh --fetch）"
 fi
+
+# Reality 目标：微软系域名禁用，其它不误伤
+bad="" good=""
+for d in www.microsoft.com learn.microsoft.com www.microsoftonline.com www.bing.com login.live.com www.office.com azure.com www.xbox.com; do
+  ld_sni_banned "$d" || bad+=" $d"
+done
+for d in www.sony.jp www.chuo-u.ac.jp www.live.jp www.apple.com www.windowsforum.org; do
+  ld_sni_banned "$d" && good+=" $d"
+done
+eq "微软系 Reality 目标被拒" "" "$bad"
+eq "非微软域名不误伤" "" "$good"
 
 # 客户端输出（不依赖 sing-box：证书用假的）
 ld_fill "ss vl atr hop"

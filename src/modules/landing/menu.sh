@@ -12,6 +12,7 @@ landing_menu() {
   ui_item 8 "最近日志"
   ui_item 9 "卸载"
   nn_detected && ui_item 10 "从旧 nat-node.sh 迁移"
+  ui_item 11 "WARP 出站（本机 IP 被风控时，节点流量改从 Cloudflare WARP 出去）"
   local c
   ui_prompt c
   case $c in
@@ -25,6 +26,7 @@ landing_menu() {
     8) svc_logs "$LD_UNIT" 50 ;;
     9) ld_uninstall ;;
     10) ld_import_natnode ;;
+    11) ld_warp_menu ;;
   esac
 }
 

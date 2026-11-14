@@ -22,6 +22,7 @@ ld_status() {
     info "入站：$(ld_summary)"
     ((LD_SS)) && info "SS-2022 来源 ${LD_ALLOW:-不限}，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
     ld_upstream && info "中转模式：出站经上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
+    ld_warp && info "出站经 Cloudflare WARP"
     info "出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   else
     info "未部署"
@@ -34,6 +35,7 @@ ld_uninstall() {
   ld_installed || [[ -f $LD_UNIT_FILE || -e $LD_LEGACY_XRAY ]] || { info "未安装"; return 0; }
   confirm "停止服务并删除 sing-box 程序、配置、证书与防火墙规则？" N || return
   ld_load
+  ld_warp_unregister
   if [[ -f $LD_UNIT_FILE ]] && grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
     svc_disable_now "$LD_UNIT"
     rm -f "$LD_UNIT_FILE" "/var/log/$LD_UNIT.log"

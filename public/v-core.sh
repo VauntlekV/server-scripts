@@ -3848,6 +3848,7 @@ xui_menu() {
 #   VLESS-Reality / AnyTLS / Hysteria2：客户端直连，端口可填「内网端口:公网端口」适配 NAT 端口映射，
 #   Hysteria2 走 UDP，可与 VLESS 共用端口号，可开端口跳跃（nftables 把一段 UDP 端口重定向过来，随服务加载 / 删除）；
 #   AnyTLS 可选自签证书或 Reality（与 VLESS 共用密钥，mihomo 不支持），Hysteria2 用自签证书并给出指纹。
+# WARP 出站：sing-box WireGuard 端点直连 Cloudflare WARP，节点流量（route.final）从 WARP 出去，不装 wireproxy。
 # 本机作中转：粘贴上游落地机的 ss:// 链接，客户端入站的流量经 SS-2022 出站转给它（route.final = upstream）。
 # 输出分享链接、mihomo、sing-box 客户端出站（内嵌自签证书）、base64 订阅，终端可看二维码。
 # 二进制取自 SagerNet/sing-box Release（sha256 校验），可装指定版本回退；替换前先用新二进制
@@ -3882,7 +3883,8 @@ readonly LD_VARS=(LD_SS LD_PORT LD_SS_PUB LD_KEY LD_ALLOW LD_V6
   LD_AT LD_AT_PORT LD_AT_PUB LD_AT_PASS LD_AT_REALITY
   LD_HY LD_HY_PORT LD_HY_PUB LD_HY_PASS LD_HY_HOP
   LD_ADDR LD_CN LD_NAME
-  LD_UP_ADDR LD_UP_PORT LD_UP_METHOD LD_UP_KEY LD_UP_NAME)
+  LD_UP_ADDR LD_UP_PORT LD_UP_METHOD LD_UP_KEY LD_UP_NAME
+  LD_WARP LD_WARP_PRIV LD_WARP_PEER LD_WARP_EP LD_WARP_PORT LD_WARP_V4 LD_WARP_V6 LD_WARP_RES LD_WARP_ID LD_WARP_TOKEN)
 
 ld_installed() { [[ -x $LD_BIN ]]; }
 ld_version() { "${1:-$LD_BIN}" version 2>/dev/null | awk 'NR==1{print $3}'; }
@@ -3917,7 +3919,7 @@ ld_load() {
   [[ -r $f ]] && . "$f"
   # 旧版配置只有 SS-2022
   [[ -n $LD_SS ]] || { [[ -n $LD_PORT && -n $LD_KEY ]] && LD_SS=1 || LD_SS=0; }
-  : "${LD_V6:=0}" "${LD_VL:=0}" "${LD_AT:=0}" "${LD_HY:=0}" "${LD_AT_REALITY:=0}"
+  : "${LD_V6:=0}" "${LD_VL:=0}" "${LD_AT:=0}" "${LD_HY:=0}" "${LD_AT_REALITY:=0}" "${LD_WARP:=0}"
 }
 
 ld_save() {
@@ -4056,9 +4058,10 @@ ld_cert_sha256() { sed '/-----/d' "$LD_CERT" | base64 -d 2>/dev/null | sha256sum
 ld_listen() { if [[ -s /proc/net/if_inet6 ]]; then echo "::"; else echo "0.0.0.0"; fi; }
 
 ld_config() {
-  local cert="" key=""
+  local cert="" key="" warp=null
   if ld_tls; then cert=$(<"$LD_CERT") && key=$(<"$LD_CERT_KEY") || return 1; fi
-  jq -n --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
+  if ld_warp; then warp=$(ld_warp_json) || return 1; fi
+  jq -n --argjson warp "$warp" --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
     --argjson ss "$LD_SS" --arg port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" \
     --argjson vl "$LD_VL" --arg vlp "$LD_VL_PORT" --arg uuid "$LD_VL_UUID" --arg sni "$LD_VL_SNI" \
     --arg priv "$LD_VL_PRIV" --arg sid "$LD_VL_SID" \
@@ -4082,6 +4085,7 @@ ld_config() {
                           tls: (if $atr == 1 then $reality else $tls end)}] else [] end) +
       (if $hy == 1 then [{type: "hysteria2", tag: "hy2-in", listen: $l, listen_port: ($hyp | tonumber),
                           users: [{name: "user", password: $hypass}], tls: ($tls + {alpn: ["h3"]})}] else [] end)),
+    endpoints: (if $warp != null then [$warp] else [] end),
     outbounds: ([{type: "direct", tag: "direct"}] +
       (if $up != "" then [{type: "shadowsocks", tag: "upstream", server: $up, server_port: ($upp | tonumber),
                            method: $upm, password: $upk}] else [] end)),
@@ -4093,7 +4097,7 @@ ld_config() {
         {port: [25, 465, 587], action: "reject"},
         {ip_is_private: true, action: "reject"}
       ] + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end)),
-      final: (if $up != "" then "upstream" else "direct" end)
+      final: (if $up != "" then "upstream" elif $warp != null then "warp" else "direct" end)
     }
   }'
 }
@@ -4381,7 +4385,20 @@ ld_port_conflict() {
 }
 
 # Reality 目标网站检查：TLS1.3（+ HTTP/2，curl 支持时），顺带测本机到它的 TCP 连接耗时
-readonly LD_SNI_CANDS=(www.microsoft.com www.apple.com addons.mozilla.org www.amazon.com dl.google.com www.nvidia.com)
+# 默认 Sony 日本官网（相机）；微软系域名用的人太多、特征明显，不允许用；走 Cloudflare 的网站不推荐
+# （Reality 握手转发到 CF 节点，与本机 IP 段对不上）。最好挑本机附近、不走 CDN 的网站（如当地大学官网）。
+readonly LD_SNI_DEFAULT=www.sony.jp
+readonly LD_SNI_CANDS=(www.sony.jp www.apple.com addons.mozilla.org www.amazon.com dl.google.com www.nvidia.com)
+# 微软系域名：含 microsoft 的，以及 msn / bing / live / office / azure / windows / xbox 等的 .com / .net
+ld_sni_banned() {
+  local d=${1,,}
+  [[ $d == *microsoft* ]] ||
+    [[ $d =~ (^|\.)(msn|bing|live|office|office365|azure|azureedge|windows|windowsupdate|xbox|skype|msedge)\.(com|net)$ ]]
+}
+# 响应头带 cf-ray / server: cloudflare 即走 Cloudflare
+ld_sni_cf() {
+  curl -sI --max-time 5 "https://$1/" 2>/dev/null | grep -qiE '^(cf-ray:|server: *cloudflare)'
+}
 ld_curl_h2() { curl -V 2>/dev/null | grep -qw HTTP2; }
 # ld_sni_probe 域名 h2(0/1) → "HTTP版本 毫秒"
 ld_sni_probe() {
@@ -4400,6 +4417,7 @@ ld_sni_check() {
   ld_curl_h2 && h2=1
   r=$(ld_sni_probe "$1" "$h2") || { warn "$1 连不上或不支持 TLS1.3"; return 1; }
   if ((h2)) && [[ ${r%% *} != 2 ]]; then warn "$1 不支持 HTTP/2（协商到 HTTP/${r%% *}）"; return 1; fi
+  ld_sni_cf "$1" && { warn "$1 走 Cloudflare CDN，不适合作 Reality 目标"; return 1; }
   ok "$1 支持 TLS1.3$( ((h2)) && echo " + H2")，本机连接耗时 ${r#* }ms"
 }
 ld_sni_suggest() {
@@ -4416,11 +4434,14 @@ ld_sni_suggest() {
 }
 # Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
 ld_ask_reality() {
-  local v d=${LD_VL_SNI:-www.microsoft.com}
+  local v d=${LD_VL_SNI:-$LD_SNI_DEFAULT}
+  ld_sni_banned "$d" && { warn "当前目标 $d 是微软系域名，已不允许使用，请换一个"; d=$LD_SNI_DEFAULT; }
+  echo "Reality 目标网站：需支持 TLS1.3 + H2；最好选本机附近、不走 Cloudflare 等 CDN 的网站（如当地大学官网）"
   while :; do
-    read -rp "Reality 目标网站（需支持 TLS1.3 + H2，国外大站即可）[$d]: " v || return 1
+    read -rp "Reality 目标网站 [$d]: " v || return 1
     v=${v:-$d}
     valid_domain "$v" || { err "域名格式不对：$v"; continue; }
+    ld_sni_banned "$v" && { err "不允许使用微软系域名（$v）：用的人太多，特征明显"; continue; }
     ld_sni_check "$v" && break
     ld_sni_suggest
     confirm "仍然使用 $v？" N && break
@@ -4559,6 +4580,7 @@ EOF
   info "入站：$(ld_summary)"
   ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
   ld_upstream && info "出站经上游落地机 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）"
+  ld_warp && info "出站经 Cloudflare WARP（菜单 11 管理）"
   ld_direct && info "节点地址 $LD_ADDR"
   info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   confirm "应用？" Y || return
@@ -4815,6 +4837,191 @@ ld_relay_off() {
   ld_apply && ok "已恢复本机直连出站"
 }
 
+# ---- WARP 出站：sing-box 自带 WireGuard 端点连 Cloudflare WARP，节点流量从 WARP 出去 ----
+# 不装 wgcf / wireproxy / warp-cli：本脚本直接向 Cloudflare 注册免费账号，密钥存在 $LD_CONF（root 600）。
+# 只影响节点流量（route.final = warp），SSH 等本机流量仍走原网卡；关闭时保留账号，再开出口不变。
+# 本机作中转时出口是上游落地机，WARP 不生效。
+readonly LD_WARP_API=https://api.cloudflareclient.com/v0a2158
+readonly LD_WARP_TRACE=https://www.cloudflare.com/cdn-cgi/trace
+
+ld_warp() { ((LD_WARP)) && [[ -n $LD_WARP_PRIV ]] && ! ld_upstream; }
+
+# ld_warp_api 方法 路径 [JSON]：Authorization 头经 stdin 传给 curl，不出现在进程列表里
+ld_warp_api() {
+  local data=()
+  [[ -n ${3:-} ]] && data=(--data "$3")
+  # 用 if 而不是 &&：脚本开了 pipefail，没 token 时左侧返回 1 会让整条管道算失败
+  { if [[ -n $LD_WARP_TOKEN ]]; then printf 'header = "Authorization: Bearer %s"\n' "$LD_WARP_TOKEN"; fi; } |
+    curl -fsS --tlsv1.3 --max-time 15 -K - -X "$1" -H 'User-Agent: okhttp/3.12.1' -H 'CF-Client-Version: a-6.10-2158' \
+      -H 'Content-Type: application/json' "${data[@]}" "$LD_WARP_API$2"
+}
+
+# curl 报错 → 原因
+ld_warp_why() {
+  case $(cat "$1" 2>/dev/null) in
+    *" 429"*) echo "Cloudflare 限流（本机 IP 注册太频繁）" ;;
+    *" 4"[0-9][0-9]*) echo "接口拒绝（$(grep -o 'error: [0-9]*' "$1" | head -1)）" ;;
+    "") echo "返回内容无法识别" ;;
+    *) echo "连不上 api.cloudflareclient.com" ;;
+  esac
+}
+
+# 注册新账号 → LD_WARP_*（不改 LD_WARP 开关）
+ld_warp_register() {
+  local kp pub r v4 v6 ep res body i errf iid
+  info "注册 Cloudflare WARP 账号 ..."
+  errf=$(mktemp) || return 1
+  # 注册接口按来源 IP 限流（429 / error 1015），隔一会儿就能恢复：最多试 8 次，每次间隔 15 秒；
+  # 每次都换新密钥（同一公钥重复注册会 401）
+  for i in 1 2 3 4 5 6 7 8; do
+    kp=$("$LD_BIN" generate wg-keypair) || { err "生成 WireGuard 密钥失败"; rm -f "$errf"; return 1; }
+    pub=$(awk '/PublicKey/{print $2}' <<<"$kp")
+    # 与官方客户端一样带随机 install_id / fcm_token
+    iid=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 22)
+    body=$(jq -nc --arg k "$pub" --arg t "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" --arg iid "$iid" \
+      --arg fcm "$iid:APA91b$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 134)" \
+      '{key: $k, install_id: $iid, fcm_token: $fcm, tos: $t, model: "PC", serial_number: $iid, locale: "en-US"}')
+    r=$(ld_warp_api POST /reg "$body" 2>"$errf") && jq -e '.config.peers[0]' <<<"$r" &>/dev/null && break
+    r=""
+    ((i < 8)) || break
+    warn "注册未成功（$(ld_warp_why "$errf")），15 秒后重试（$i/7）..."
+    sleep 15
+  done
+  if [[ -z $r ]]; then
+    err "WARP 注册失败：$(ld_warp_why "$errf")"; rm -f "$errf"; return 1
+  fi
+  rm -f "$errf"
+  v4=$(jq -r '.config.interface.addresses.v4 // empty' <<<"$r")
+  v6=$(jq -r '.config.interface.addresses.v6 // empty' <<<"$r")
+  res=$(jq -r '.config.client_id // empty' <<<"$r" | base64 -d 2>/dev/null | od -An -tu1 | xargs | tr ' ' ',')
+  # 本机有 IPv4 出口就用 v4 端点，纯 IPv6 机器用 v6 端点
+  if [[ -n $(ip -4 route show default 2>/dev/null) ]]; then
+    ep=$(jq -r '.config.peers[0].endpoint.v4 // empty' <<<"$r"); ep=${ep%:*}
+  else
+    ep=$(jq -r '.config.peers[0].endpoint.v6 // empty' <<<"$r"); ep=${ep%:*}; ep=${ep#[}; ep=${ep%]}
+  fi
+  LD_WARP_PRIV=$(awk '/PrivateKey/{print $2}' <<<"$kp")
+  LD_WARP_PEER=$(jq -r '.config.peers[0].public_key // empty' <<<"$r")
+  LD_WARP_PORT=$(jq -r '.config.peers[0].endpoint.host // empty' <<<"$r"); LD_WARP_PORT=${LD_WARP_PORT##*:}
+  LD_WARP_EP=$ep LD_WARP_V4=$v4 LD_WARP_V6=$v6 LD_WARP_RES=$res
+  LD_WARP_ID=$(jq -r '.id // empty' <<<"$r") LD_WARP_TOKEN=$(jq -r '.token // empty' <<<"$r")
+  ld_valid_port "$LD_WARP_PORT" || LD_WARP_PORT=2408
+  if [[ -z $LD_WARP_PRIV || -z $LD_WARP_PEER || -z $LD_WARP_EP || -z $LD_WARP_V4 || ! $LD_WARP_RES =~ ^[0-9]+,[0-9]+,[0-9]+$ ]]; then
+    err "WARP 注册返回的格式无法识别"; ld_warp_clear; return 1
+  fi
+  ok "WARP 账号已注册"
+}
+
+ld_warp_clear() {
+  LD_WARP=0 LD_WARP_PRIV="" LD_WARP_PEER="" LD_WARP_EP="" LD_WARP_PORT="" LD_WARP_V4="" LD_WARP_V6=""
+  LD_WARP_RES="" LD_WARP_ID="" LD_WARP_TOKEN=""
+}
+
+# 注销账号（尽力而为，失败不影响本地清理）
+ld_warp_unregister() {
+  [[ -n $LD_WARP_ID && -n $LD_WARP_TOKEN ]] && ld_warp_api DELETE "/reg/$LD_WARP_ID" &>/dev/null
+  ld_warp_clear
+}
+
+# sing-box WireGuard 端点（1.12+ endpoints 格式）
+ld_warp_json() {
+  jq -n --arg priv "$LD_WARP_PRIV" --arg peer "$LD_WARP_PEER" --arg ep "$LD_WARP_EP" --arg port "$LD_WARP_PORT" \
+    --arg v4 "$LD_WARP_V4" --arg v6 "$LD_WARP_V6" --arg res "$LD_WARP_RES" '{
+    type: "wireguard", tag: "warp", mtu: 1280,
+    address: ([$v4 + "/32"] + (if $v6 != "" then [$v6 + "/128"] else [] end)),
+    private_key: $priv,
+    peers: [{address: $ep, port: ($port | tonumber), public_key: $peer,
+             allowed_ips: ["0.0.0.0/0", "::/0"], reserved: ($res | split(",") | map(tonumber)),
+             persistent_keepalive_interval: 25}]
+  }'
+}
+
+# 经 WARP 访问 Cloudflare trace：另起一个临时 sing-box（只含 WARP 端点 + 本机回环 SOCKS 入站），
+# 不碰正在运行的服务；WireGuard 握手需要一两秒，最多等 15 秒
+ld_warp_test() {
+  local tmp log port pid out="" i
+  tmp=$(mktemp) && log=$(mktemp) || return 1
+  port=$(rand_free_port)
+  (umask 077; jq -n --argjson w "$(ld_warp_json)" --argjson p "$port" '{
+    log: {level: "error"},
+    inbounds: [{type: "socks", tag: "test-in", listen: "127.0.0.1", listen_port: $p}],
+    endpoints: [$w], outbounds: [{type: "direct", tag: "direct"}], route: {final: "warp"}}' >"$tmp")
+  "$LD_BIN" run -c "$tmp" >"$log" 2>&1 &
+  pid=$!
+  for i in {1..15}; do
+    sleep 1
+    kill -0 "$pid" 2>/dev/null || break
+    out=$(curl -s --max-time 5 --socks5-hostname "127.0.0.1:$port" "$LD_WARP_TRACE" 2>/dev/null)
+    grep -qx 'warp=on' <<<"$out" && break
+  done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  rm -f "$tmp"
+  if grep -qx 'warp=on' <<<"$out"; then
+    rm -f "$log"
+    ok "WARP 出口正常：$(awk -F= '$1=="loc"{l=$2} $1=="colo"{c=$2} END{print "地区 " l "，Cloudflare 节点 " c}' <<<"$out")"
+  else
+    err "经 WARP 访问失败（UDP $LD_WARP_PORT 可能被云厂商或运营商拦截，可在本菜单重新注册再试）"
+    head -n 3 "$log" | sed 's/^/    /'
+    rm -f "$log"
+    return 1
+  fi
+}
+
+ld_warp_menu() {
+  title "WARP 出站（Cloudflare WARP 作节点出口）"
+  ld_ready || return 1
+  if ld_upstream; then
+    warn "本机作中转时出口是上游落地机，WARP 不生效；先在 4) 取消中转"
+    return 0
+  fi
+  local c
+  if ((LD_WARP)); then
+    info "WARP 出站已开启：节点流量从 Cloudflare WARP 出去"
+    echo
+    ui_item 1 "检测出口"
+    ui_item 2 "重新注册（换 WARP 账号与出口 IP）"
+    ui_item 3 "关闭（恢复本机直连出站，保留账号）"
+    ui_prompt c
+    case $c in
+      1) ld_warp_test ;;
+      2) ld_warp_reregister ;;
+      3) LD_WARP=0; ld_save; ld_apply && ok "已关闭 WARP 出站" ;;
+    esac
+    return
+  fi
+  cat <<'EOF'
+  本机 IP 被风控（验证码、AI / 流媒体拒绝访问）时，让节点流量改从 Cloudflare WARP 出去。
+  只影响节点流量，SSH 等本机流量不变；WARP 走 UDP（默认 2408），云厂商需允许出站 UDP。
+  WARP 出口是共享 IP，速度与稳定性不如直连，部分网站也会识别 WARP。
+EOF
+  confirm "开启 WARP 出站？" Y || return 0
+  if [[ -z $LD_WARP_PRIV ]]; then ld_warp_register || return 1; fi
+  # 先单独测通再切换，测不通不动正在运行的节点
+  ld_warp_test || { ld_save; warn "未开启 WARP 出站（账号已保存，可稍后重试）"; return 1; }
+  LD_WARP=1
+  ld_save
+  ld_apply || { LD_WARP=0; ld_save; ld_apply; return 1; }
+  ok "已开启 WARP 出站"
+}
+
+# 换账号：新账号测通后才切换并注销旧账号；失败则保持原样
+ld_warp_reregister() {
+  local old_id=$LD_WARP_ID old_token=$LD_WARP_TOKEN v saved=()
+  for v in LD_WARP_PRIV LD_WARP_PEER LD_WARP_EP LD_WARP_PORT LD_WARP_V4 LD_WARP_V6 LD_WARP_RES LD_WARP_ID LD_WARP_TOKEN; do
+    saved+=("$v=${!v}")
+  done
+  LD_WARP_TOKEN=""
+  if ! ld_warp_register || ! ld_warp_test; then
+    for v in "${saved[@]}"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done
+    LD_WARP=1; warn "已保留原 WARP 账号"; return 1
+  fi
+  LD_WARP=1
+  ld_save
+  ld_apply || return 1
+  # 注销旧账号
+  [[ -n $old_id && -n $old_token ]] && ( LD_WARP_TOKEN=$old_token; ld_warp_api DELETE "/reg/$old_id" &>/dev/null )
+  ok "已换用新的 WARP 账号"
+}
 ld_rotate_key() {
   ld_ready || return 1
   warn "将重新生成已启用入站的全部密钥（SS 密钥、UUID、Reality 密钥、密码、自签证书），旧链接 / 中转机出站立即失效"
@@ -4839,6 +5046,7 @@ ld_status() {
     info "入站：$(ld_summary)"
     ((LD_SS)) && info "SS-2022 来源 ${LD_ALLOW:-不限}，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
     ld_upstream && info "中转模式：出站经上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
+    ld_warp && info "出站经 Cloudflare WARP"
     info "出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   else
     info "未部署"
@@ -4851,6 +5059,7 @@ ld_uninstall() {
   ld_installed || [[ -f $LD_UNIT_FILE || -e $LD_LEGACY_XRAY ]] || { info "未安装"; return 0; }
   confirm "停止服务并删除 sing-box 程序、配置、证书与防火墙规则？" N || return
   ld_load
+  ld_warp_unregister
   if [[ -f $LD_UNIT_FILE ]] && grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
     svc_disable_now "$LD_UNIT"
     rm -f "$LD_UNIT_FILE" "/var/log/$LD_UNIT.log"
@@ -4930,6 +5139,7 @@ landing_menu() {
   ui_item 8 "最近日志"
   ui_item 9 "卸载"
   nn_detected && ui_item 10 "从旧 nat-node.sh 迁移"
+  ui_item 11 "WARP 出站（本机 IP 被风控时，节点流量改从 Cloudflare WARP 出去）"
   local c
   ui_prompt c
   case $c in
@@ -4943,6 +5153,7 @@ landing_menu() {
     8) svc_logs "$LD_UNIT" 50 ;;
     9) ld_uninstall ;;
     10) ld_import_natnode ;;
+    11) ld_warp_menu ;;
   esac
 }
 

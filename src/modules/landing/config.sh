@@ -17,9 +17,10 @@ ld_cert_sha256() { sed '/-----/d' "$LD_CERT" | base64 -d 2>/dev/null | sha256sum
 ld_listen() { if [[ -s /proc/net/if_inet6 ]]; then echo "::"; else echo "0.0.0.0"; fi; }
 
 ld_config() {
-  local cert="" key=""
+  local cert="" key="" warp=null
   if ld_tls; then cert=$(<"$LD_CERT") && key=$(<"$LD_CERT_KEY") || return 1; fi
-  jq -n --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
+  if ld_warp; then warp=$(ld_warp_json) || return 1; fi
+  jq -n --argjson warp "$warp" --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
     --argjson ss "$LD_SS" --arg port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" \
     --argjson vl "$LD_VL" --arg vlp "$LD_VL_PORT" --arg uuid "$LD_VL_UUID" --arg sni "$LD_VL_SNI" \
     --arg priv "$LD_VL_PRIV" --arg sid "$LD_VL_SID" \
@@ -43,6 +44,7 @@ ld_config() {
                           tls: (if $atr == 1 then $reality else $tls end)}] else [] end) +
       (if $hy == 1 then [{type: "hysteria2", tag: "hy2-in", listen: $l, listen_port: ($hyp | tonumber),
                           users: [{name: "user", password: $hypass}], tls: ($tls + {alpn: ["h3"]})}] else [] end)),
+    endpoints: (if $warp != null then [$warp] else [] end),
     outbounds: ([{type: "direct", tag: "direct"}] +
       (if $up != "" then [{type: "shadowsocks", tag: "upstream", server: $up, server_port: ($upp | tonumber),
                            method: $upm, password: $upk}] else [] end)),
@@ -54,7 +56,7 @@ ld_config() {
         {port: [25, 465, 587], action: "reject"},
         {ip_is_private: true, action: "reject"}
       ] + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end)),
-      final: (if $up != "" then "upstream" else "direct" end)
+      final: (if $up != "" then "upstream" elif $warp != null then "warp" else "direct" end)
     }
   }'
 }

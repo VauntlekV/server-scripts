@@ -4,6 +4,7 @@
 #   VLESS-Reality / AnyTLS / Hysteria2：客户端直连，端口可填「内网端口:公网端口」适配 NAT 端口映射，
 #   Hysteria2 走 UDP，可与 VLESS 共用端口号，可开端口跳跃（nftables 把一段 UDP 端口重定向过来，随服务加载 / 删除）；
 #   AnyTLS 可选自签证书或 Reality（与 VLESS 共用密钥，mihomo 不支持），Hysteria2 用自签证书并给出指纹。
+# WARP 出站：sing-box WireGuard 端点直连 Cloudflare WARP，节点流量（route.final）从 WARP 出去，不装 wireproxy。
 # 本机作中转：粘贴上游落地机的 ss:// 链接，客户端入站的流量经 SS-2022 出站转给它（route.final = upstream）。
 # 输出分享链接、mihomo、sing-box 客户端出站（内嵌自签证书）、base64 订阅，终端可看二维码。
 # 二进制取自 SagerNet/sing-box Release（sha256 校验），可装指定版本回退；替换前先用新二进制
@@ -38,7 +39,8 @@ readonly LD_VARS=(LD_SS LD_PORT LD_SS_PUB LD_KEY LD_ALLOW LD_V6
   LD_AT LD_AT_PORT LD_AT_PUB LD_AT_PASS LD_AT_REALITY
   LD_HY LD_HY_PORT LD_HY_PUB LD_HY_PASS LD_HY_HOP
   LD_ADDR LD_CN LD_NAME
-  LD_UP_ADDR LD_UP_PORT LD_UP_METHOD LD_UP_KEY LD_UP_NAME)
+  LD_UP_ADDR LD_UP_PORT LD_UP_METHOD LD_UP_KEY LD_UP_NAME
+  LD_WARP LD_WARP_PRIV LD_WARP_PEER LD_WARP_EP LD_WARP_PORT LD_WARP_V4 LD_WARP_V6 LD_WARP_RES LD_WARP_ID LD_WARP_TOKEN)
 
 ld_installed() { [[ -x $LD_BIN ]]; }
 ld_version() { "${1:-$LD_BIN}" version 2>/dev/null | awk 'NR==1{print $3}'; }
@@ -73,7 +75,7 @@ ld_load() {
   [[ -r $f ]] && . "$f"
   # 旧版配置只有 SS-2022
   [[ -n $LD_SS ]] || { [[ -n $LD_PORT && -n $LD_KEY ]] && LD_SS=1 || LD_SS=0; }
-  : "${LD_V6:=0}" "${LD_VL:=0}" "${LD_AT:=0}" "${LD_HY:=0}" "${LD_AT_REALITY:=0}"
+  : "${LD_V6:=0}" "${LD_VL:=0}" "${LD_AT:=0}" "${LD_HY:=0}" "${LD_AT_REALITY:=0}" "${LD_WARP:=0}"
 }
 
 ld_save() {

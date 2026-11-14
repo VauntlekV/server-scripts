@@ -37,6 +37,7 @@ FILES=(
   modules/landing/deploy.sh
   modules/landing/output.sh
   modules/landing/relay.sh
+  modules/landing/warp.sh
   modules/landing/manage.sh
   modules/landing/natnode.sh
   modules/landing/menu.sh

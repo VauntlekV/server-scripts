@@ -1,5 +1,18 @@
 # Reality 目标网站检查：TLS1.3（+ HTTP/2，curl 支持时），顺带测本机到它的 TCP 连接耗时
-readonly LD_SNI_CANDS=(www.microsoft.com www.apple.com addons.mozilla.org www.amazon.com dl.google.com www.nvidia.com)
+# 默认 Sony 日本官网（相机）；微软系域名用的人太多、特征明显，不允许用；走 Cloudflare 的网站不推荐
+# （Reality 握手转发到 CF 节点，与本机 IP 段对不上）。最好挑本机附近、不走 CDN 的网站（如当地大学官网）。
+readonly LD_SNI_DEFAULT=www.sony.jp
+readonly LD_SNI_CANDS=(www.sony.jp www.apple.com addons.mozilla.org www.amazon.com dl.google.com www.nvidia.com)
+# 微软系域名：含 microsoft 的，以及 msn / bing / live / office / azure / windows / xbox 等的 .com / .net
+ld_sni_banned() {
+  local d=${1,,}
+  [[ $d == *microsoft* ]] ||
+    [[ $d =~ (^|\.)(msn|bing|live|office|office365|azure|azureedge|windows|windowsupdate|xbox|skype|msedge)\.(com|net)$ ]]
+}
+# 响应头带 cf-ray / server: cloudflare 即走 Cloudflare
+ld_sni_cf() {
+  curl -sI --max-time 5 "https://$1/" 2>/dev/null | grep -qiE '^(cf-ray:|server: *cloudflare)'
+}
 ld_curl_h2() { curl -V 2>/dev/null | grep -qw HTTP2; }
 # ld_sni_probe 域名 h2(0/1) → "HTTP版本 毫秒"
 ld_sni_probe() {
@@ -18,6 +31,7 @@ ld_sni_check() {
   ld_curl_h2 && h2=1
   r=$(ld_sni_probe "$1" "$h2") || { warn "$1 连不上或不支持 TLS1.3"; return 1; }
   if ((h2)) && [[ ${r%% *} != 2 ]]; then warn "$1 不支持 HTTP/2（协商到 HTTP/${r%% *}）"; return 1; fi
+  ld_sni_cf "$1" && { warn "$1 走 Cloudflare CDN，不适合作 Reality 目标"; return 1; }
   ok "$1 支持 TLS1.3$( ((h2)) && echo " + H2")，本机连接耗时 ${r#* }ms"
 }
 ld_sni_suggest() {
@@ -34,11 +48,14 @@ ld_sni_suggest() {
 }
 # Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
 ld_ask_reality() {
-  local v d=${LD_VL_SNI:-www.microsoft.com}
+  local v d=${LD_VL_SNI:-$LD_SNI_DEFAULT}
+  ld_sni_banned "$d" && { warn "当前目标 $d 是微软系域名，已不允许使用，请换一个"; d=$LD_SNI_DEFAULT; }
+  echo "Reality 目标网站：需支持 TLS1.3 + H2；最好选本机附近、不走 Cloudflare 等 CDN 的网站（如当地大学官网）"
   while :; do
-    read -rp "Reality 目标网站（需支持 TLS1.3 + H2，国外大站即可）[$d]: " v || return 1
+    read -rp "Reality 目标网站 [$d]: " v || return 1
     v=${v:-$d}
     valid_domain "$v" || { err "域名格式不对：$v"; continue; }
+    ld_sni_banned "$v" && { err "不允许使用微软系域名（$v）：用的人太多，特征明显"; continue; }
     ld_sni_check "$v" && break
     ld_sni_suggest
     confirm "仍然使用 $v？" N && break
@@ -177,6 +194,7 @@ EOF
   info "入站：$(ld_summary)"
   ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
   ld_upstream && info "出站经上游落地机 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）"
+  ld_warp && info "出站经 Cloudflare WARP（菜单 11 管理）"
   ld_direct && info "节点地址 $LD_ADDR"
   info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   confirm "应用？" Y || return
