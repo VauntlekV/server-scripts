@@ -33,6 +33,7 @@ menu_items() {
 |--landing|cli_landing||落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2），同 v nat
 |--landing-info|cli_landing_info||打印节点链接 / 中转机配置，同 v nat --info
 |--relay|cli_relay||本机作中转：粘贴上游落地机 ss:// 链接，部署 sing-box 中转
+|--route|cli_route||分流：v --route '规则'（在 sh.vauntlek.cc/route 生成），不带规则打开分流管理
 @其它
 21|--status|security_status|安全状态检查|仅输出安全状态
 22||wizard|一键加固向导|
@@ -52,6 +53,7 @@ readonly MENU_FEATURED=22
 cli_landing() { ensure_shortcut; landing_menu; }
 cli_landing_info() { ensure_shortcut; ld_ready && ld_show_info; }
 cli_relay() { ensure_shortcut; ld_relay_setup; }
+cli_route() { ensure_shortcut; if (($#)); then ld_route_add "$*"; else ld_route_menu; fi; }
 
 # menu_rule 宽度：一条暗色分隔线
 menu_rule() {

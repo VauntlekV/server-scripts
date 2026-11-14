@@ -15,7 +15,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 - **SSH 加固** — 端口、公钥、禁用密码登录；变更未确认时自动回滚
 - **系统防护** — Fail2ban、UFW、自动安全更新、sysctl 加固、BBR
 - **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要
-- **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站
+- **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、分流（[规则生成器](https://sh.vauntlek.cc/route)）
 - **3x-ui** — Reality + 伪装站 + 订阅
 - **EasyTier** — 私有组网 / 中继
 - **其它** — Swap、IPv6 管理、重装 Debian 13
@@ -27,6 +27,7 @@ v                # 菜单
 v nat            # 节点管理
 v nat --info     # 节点链接与客户端配置
 v --relay        # 设为中转
+v --route '…'    # 分流（命令在 sh.vauntlek.cc/route 生成）
 v --status       # 安全状态
 v --help         # 全部参数
 ```

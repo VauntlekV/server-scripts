@@ -17,10 +17,13 @@ ld_cert_sha256() { sed '/-----/d' "$LD_CERT" | base64 -d 2>/dev/null | sha256sum
 ld_listen() { if [[ -s /proc/net/if_inet6 ]]; then echo "::"; else echo "0.0.0.0"; fi; }
 
 ld_config() {
-  local cert="" key="" warp=null
+  local cert="" key="" warp=null wfinal=0 routes
   if ld_tls; then cert=$(<"$LD_CERT") && key=$(<"$LD_CERT_KEY") || return 1; fi
-  if ld_warp; then warp=$(ld_warp_json) || return 1; fi
-  jq -n --argjson warp "$warp" --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
+  # WARP 端点：作默认出站，或有分流规则组用到它
+  ld_warp && wfinal=1
+  if [[ -n $LD_WARP_PRIV ]] && { ((wfinal)) || ld_routes_use_warp; }; then warp=$(ld_warp_json) || return 1; fi
+  routes=$(ld_route_json "$( ((LD_V6)) && echo prefer_ipv4 || echo ipv4_only)") || return 1
+  jq -n --argjson warp "$warp" --argjson wfinal "$wfinal" --argjson routes "$routes" --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
     --argjson ss "$LD_SS" --arg port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" \
     --argjson vl "$LD_VL" --arg vlp "$LD_VL_PORT" --arg uuid "$LD_VL_UUID" --arg sni "$LD_VL_SNI" \
     --arg priv "$LD_VL_PRIV" --arg sid "$LD_VL_SID" \
@@ -47,7 +50,7 @@ ld_config() {
     endpoints: (if $warp != null then [$warp] else [] end),
     outbounds: ([{type: "direct", tag: "direct"}] +
       (if $up != "" then [{type: "shadowsocks", tag: "upstream", server: $up, server_port: ($upp | tonumber),
-                           method: $upm, password: $upk}] else [] end)),
+                           method: $upm, password: $upk}] else [] end) + $routes.outbounds),
     route: {
       default_domain_resolver: {server: "local", strategy: $strategy},
       rules: ([
@@ -55,8 +58,9 @@ ld_config() {
         {protocol: ["bittorrent"], action: "reject"},
         {port: [25, 465, 587], action: "reject"},
         {ip_is_private: true, action: "reject"}
-      ] + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end)),
-      final: (if $up != "" then "upstream" elif $warp != null then "warp" else "direct" end)
+      ] + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end) + $routes.rules),
+      rule_set: $routes.rule_set,
+      final: (if $up != "" then "upstream" elif $wfinal == 1 then "warp" else "direct" end)
     }
   }'
 }

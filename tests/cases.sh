@@ -185,3 +185,100 @@ if command -v unshare >/dev/null && command -v nft >/dev/null && unshare -rn tru
 else
   S "端口跳跃 nft 规则（需要 unshare -rn 与 nft）"
 fi
+
+# ---------- 分流规则
+mkdir -p "$STATE_DIR" "$LD_DIR"
+ld_route_parse 'name:流媒体 template:stream geosite:netflix,Disney suffix:.example.com,foo.org keyword:openai ip:1.2.3.0/24 geoip:JP exit:warp'
+eq "分流：解析规则" 'template=stream|domain_suffix=.example.com,foo.org|domain_keyword=openai|geosite=disney,netflix|geoip=jp|ip_cidr=1.2.3.0/24|流媒体|warp' \
+  "$(jq -r 'to_entries | map(.key + "=" + (.value | join(","))) | join("|")' <<<"$R_MATCH")|$R_NAME|$R_EXIT"
+ld_route_parse 'foo:bar' 2>/dev/null && F "分流：未知类型报错" "没有报错" || T "分流：未知类型报错"
+ld_route_parse 'domain:a;rm' 2>/dev/null && F "分流：非法字符报错" "没有报错" || T "分流：非法字符报错"
+ld_route_parse 'exit:ss://x' 2>/dev/null && F "分流：exit 只收关键字" "没有报错" || T "分流：exit 只收关键字"
+ld_route_parse 'name:x' 2>/dev/null && F "分流：没有规则报错" "没有报错" || T "分流：没有规则报错"
+
+# 出口链接 → sing-box 出站
+declare -A exits=(
+  [ss]="ss://$(printf '2022-blake3-aes-128-gcm:%s' "$key" | base64 -w0)@198.51.100.7:8388#up"
+  [socks]="socks5://u:p%40ss@198.51.100.8:1080"
+  [http]="https://u:p@proxy.example.com:443"
+  [vless]="vless://b7b5da0c-45f8-4900-866d-ec20c6750024@203.0.113.5:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.sony.jp&fp=chrome&pbk=ZfLsKTCkuv64dNxfxwMZwj_IrbcGaqudh0ae6tUjEng&sid=9776aaf33609b04f&type=tcp#v"
+  [trojan]="trojan://pw@trojan.example.com:443?sni=trojan.example.com&allowInsecure=1"
+  [hy2]="hysteria2://hypass@[2001:db8::1]:443/?sni=www.bing.com&alpn=h3&insecure=1&obfs=salamander&obfs-password=ob&mport=40000-40100#h"
+  [anytls]="anytls://atpass@203.0.113.9:30003/?sni=www.bing.com&insecure=1#a"
+)
+declare -A want=(
+  [ss]="shadowsocks|198.51.100.7|8388" [socks]="socks|198.51.100.8|1080|p@ss" [http]="http|proxy.example.com|443|true"
+  [vless]="vless|203.0.113.5|443|ZfLsKTCkuv64dNxfxwMZwj_IrbcGaqudh0ae6tUjEng" [trojan]="trojan|trojan.example.com|443|true"
+  [hy2]="hysteria2|2001:db8::1|443|40000:40100|salamander" [anytls]="anytls|203.0.113.9|30003|true"
+)
+declare -A pick=(
+  [ss]='[.type, .server, .server_port]' [socks]='[.type, .server, .server_port, .password]'
+  [http]='[.type, .server, .server_port, .tls.enabled]' [vless]='[.type, .server, .server_port, .tls.reality.public_key]'
+  [trojan]='[.type, .server, .server_port, .tls.insecure]' [hy2]='[.type, .server, .server_port, .server_ports[0], .obfs.type]'
+  [anytls]='[.type, .server, .server_port, .tls.insecure]'
+)
+outs="[]"
+for k in ss socks http vless trojan hy2 anytls; do
+  if o=$(ld_parse_exit "${exits[$k]}" 2>&1); then
+    eq "出口链接解析：$k" "${want[$k]}" "$(jq -r "${pick[$k]} | map(tostring) | join(\"|\")" <<<"$o")"
+    outs=$(jq --argjson o "$o" '. + [$o]' <<<"$outs")
+  else
+    F "出口链接解析：$k" "$o"
+  fi
+done
+ld_parse_exit "vless://u@h.example.com:443?type=ws" &>/dev/null && F "出口：VLESS ws 拒绝" "没有报错" || T "出口：VLESS ws 拒绝"
+ld_parse_exit "foo://bar" &>/dev/null && F "出口：未知协议拒绝" "没有报错" || T "出口：未知协议拒绝"
+
+# 规则组 → 配置：每种出口各一组，外加 direct / warp / block
+jq -n --argjson outs "$outs" '[($outs | to_entries[] | {name: ("g" + (.key | tostring)), match: {domain_suffix: ["e\(.key).com"]}, exit: .value}),
+  {name: "tpl", match: {template: ["stream"], geosite: ["netflix"]}, exit: "direct"},
+  {name: "ai", match: {domain_keyword: ["openai"], ip_cidr: ["1.2.3.0/24"], geoip: ["jp"]}, exit: "warp"},
+  {name: "ads", match: {domain: ["ads.example.com"]}, exit: "block"}]' >"$LD_ROUTES"
+eq "规则组：用到 WARP" "0" "$(ld_routes_use_warp; echo $?)"
+mkdir -p "$LD_RULES"
+printf '%s\n' '{"version": 2, "rules": [{"domain_suffix": ["netflix.com"]}]}' >"$LD_RULES/template-stream.json"
+rj=$(ld_route_json ipv4_only)
+eq "规则组：出站数（每个链接出口一个）" "7" "$(jq '.outbounds | length' <<<"$rj")"
+eq "规则组：IP 规则前先 resolve" "resolve" "$(jq -r '[.rules[] | select(.action == "resolve")][0].action' <<<"$rj")"
+eq "规则组：规则集 template / geosite / geoip" "template-stream,geosite-netflix,geoip-jp" "$(jq -r '[.rule_set[].tag] | join(",")' <<<"$rj")"
+eq "规则组：block 用 reject" "reject" "$(jq -r '.rules[] | select(.domain == ["ads.example.com"]) | .action' <<<"$rj")"
+if [[ -n ${SB:-} && -x $SB ]]; then
+  for t in geosite-netflix geoip-jp; do
+    printf '%s\n' '{"version": 2, "rules": [{"domain_suffix": ["x.com"]}]}' >"$TEST_TMP/$t.json"
+    "$SB" rule-set compile -o "$LD_RULES/$t.srs" "$TEST_TMP/$t.json" &>/dev/null
+  done
+  ld_fill "vl hy warp"
+  rm -f "$LD_CERT" "$LD_CERT_KEY"; ld_ensure_cert && ld_config >"$TEST_TMP/srv.json"
+  if out=$("$SB" check -c "$TEST_TMP/srv.json" 2>&1); then T "sing-box 配置：分流（7 种出口 + 模板 / geosite / geoip + WARP）"
+  else F "sing-box 配置：分流（7 种出口 + 模板 / geosite / geoip + WARP）" "$out"; fi
+  ld_fill "vl"   # WARP 未开为默认出站，但分流用到 warp：仍要有端点，final 仍是 direct
+  LD_WARP_PRIV=aGVsbG8gd29ybGQgdGhpcyBpcyAzMiBieXRlcyEhISE= LD_WARP_PEER=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
+  LD_WARP_EP=162.159.192.1 LD_WARP_PORT=2408 LD_WARP_V4=172.16.0.2 LD_WARP_RES=1,2,3
+  ld_config >"$TEST_TMP/srv.json"
+  eq "分流用 WARP、默认直连：有端点，final=direct" "direct|1" "$(jq -r '"\(.route.final)|\(.endpoints | length)"' "$TEST_TMP/srv.json")"
+  if out=$("$SB" check -c "$TEST_TMP/srv.json" 2>&1); then T "sing-box 配置：分流用 WARP、默认直连"; else F "sing-box 配置：分流用 WARP、默认直连" "$out"; fi
+else
+  S "sing-box 配置：分流（没有 sing-box）"
+fi
+rm -f "$LD_ROUTES"
+
+# 规则集每日更新脚本：用本地 file:// 源，验证「有变化才替换、校验失败恢复」
+upd=$TEST_TMP/upd
+mkdir -p "$upd/rules" "$upd/src/rules"
+printf 'old\n' >"$upd/rules/geosite-netflix.srs"
+printf 'same\n' >"$upd/rules/geoip-jp.srs"; printf 'same\n' >"$upd/src/geoip-jp.srs"
+printf 'new\n' >"$upd/src/geosite-netflix.srs"
+printf '{"version": 2, "rules": [{"domain_suffix": ["a.com"]}]}\n' >"$upd/rules/template-stream.json"
+printf '# c\na.com\n.b.com\nbad line\n' >"$upd/src/rules/stream.txt"
+printf '#!/bin/sh\n[ -f %q ] || exit 0\nexit 1\n' "$upd/fail" >"$upd/sb"; chmod +x "$upd/sb"
+tpl_render landing_rules_update RULES="$upd/rules" JSON=/dev/null BIN="$upd/sb" USER="$(id -gn)" \
+  GEOSITE_URL="file://$upd/src" GEOIP_URL="file://$upd/src" TPL_URL="file://$upd/src/rules" \
+  RESTART="touch $upd/restarted" >"$upd/run.sh"
+out=$(sh "$upd/run.sh" 2>&1)
+eq "规则更新：有变化替换并重启" "new|same|a.com,b.com|1" \
+  "$(cat "$upd/rules/geosite-netflix.srs")|$(cat "$upd/rules/geoip-jp.srs")|$(jq -r '.rules[0].domain_suffix | join(",")' "$upd/rules/template-stream.json")|$([[ -f $upd/restarted ]] && echo 1)"
+rm -f "$upd/restarted"; out=$(sh "$upd/run.sh" 2>&1)
+eq "规则更新：没变化不重启" "" "$([[ -f $upd/restarted ]] && echo 1)"
+printf 'newer\n' >"$upd/src/geosite-netflix.srs"; touch "$upd/fail"
+sh "$upd/run.sh" &>/dev/null
+eq "规则更新：校验失败恢复旧文件、不重启" "new|" "$(cat "$upd/rules/geosite-netflix.srs")|$([[ -f $upd/restarted ]] && echo 1)"

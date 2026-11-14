@@ -97,33 +97,13 @@ ld_warp_json() {
   }'
 }
 
-# 经 WARP 访问 Cloudflare trace：另起一个临时 sing-box（只含 WARP 端点 + 本机回环 SOCKS 入站），
-# 不碰正在运行的服务；WireGuard 握手需要一两秒，最多等 15 秒
+# 经 WARP 访问 Cloudflare trace（临时 sing-box，见 ld_sb_probe）
 ld_warp_test() {
-  local tmp log port pid out="" i
-  tmp=$(mktemp) && log=$(mktemp) || return 1
-  port=$(rand_free_port)
-  (umask 077; jq -n --argjson w "$(ld_warp_json)" --argjson p "$port" '{
-    log: {level: "error"},
-    inbounds: [{type: "socks", tag: "test-in", listen: "127.0.0.1", listen_port: $p}],
-    endpoints: [$w], outbounds: [{type: "direct", tag: "direct"}], route: {final: "warp"}}' >"$tmp")
-  "$LD_BIN" run -c "$tmp" >"$log" 2>&1 &
-  pid=$!
-  for i in {1..15}; do
-    sleep 1
-    kill -0 "$pid" 2>/dev/null || break
-    out=$(curl -s --max-time 5 --socks5-hostname "127.0.0.1:$port" "$LD_WARP_TRACE" 2>/dev/null)
-    grep -qx 'warp=on' <<<"$out" && break
-  done
-  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-  rm -f "$tmp"
-  if grep -qx 'warp=on' <<<"$out"; then
-    rm -f "$log"
+  local out
+  if out=$(ld_sb_probe "$(ld_warp_json)" endpoint) && grep -qx 'warp=on' <<<"$out"; then
     ok "WARP 出口正常：$(awk -F= '$1=="loc"{l=$2} $1=="colo"{c=$2} END{print "地区 " l "，Cloudflare 节点 " c}' <<<"$out")"
   else
     err "经 WARP 访问失败（UDP $LD_WARP_PORT 可能被云厂商或运营商拦截，可在本菜单重新注册再试）"
-    head -n 3 "$log" | sed 's/^/    /'
-    rm -f "$log"
     return 1
   fi
 }

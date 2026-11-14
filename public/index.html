@@ -364,6 +364,7 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
 <header class="top">
   <a class="brand" href="/"><img src="/favicon.svg" alt="">v<span class="brand-sub">服务器工具箱</span></a>
   <nav>
+    <a class="link" href="/route">分流</a>
     <button class="link" type="button" data-open>参数</button>
     <a class="link hide-sm" href="/v-core.sh">查看源码</a>
     <div class="theme" role="group" aria-label="主题">
@@ -435,7 +436,7 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
   <li><span class="n">01</span><h3>SSH 加固</h3><p>端口、公钥、禁用密码登录，未确认自动回滚</p></li>
   <li><span class="n">02</span><h3>系统防护</h3><p>Fail2ban、UFW、自动安全更新、BBR</p></li>
   <li><span class="n">03</span><h3>Telegram 通知</h3><p>登录、服务异常、资源、证书、流量</p></li>
-  <li><span class="n">04</span><h3>sing-box 节点</h3><p>SS-2022、Reality、AnyTLS、Hy2、中转</p></li>
+  <li><span class="n">04</span><h3>sing-box 节点</h3><p>SS-2022、Reality、AnyTLS、Hy2、中转、WARP、分流</p></li>
   <li><span class="n">05</span><h3>3x-ui</h3><p>Reality、伪装站、订阅</p></li>
   <li><span class="n">06</span><h3>组网与系统</h3><p>EasyTier、Swap、IPv6、重装 Debian 13</p></li>
 </ol>
@@ -464,6 +465,7 @@ dialog::backdrop { background: rgba(25, 20, 14, .42); -webkit-backdrop-filter: b
       <dt>--landing</dt><dd>sing-box 节点，即 <code>v nat</code></dd>
       <dt>--landing-info</dt><dd>节点链接与客户端配置，即 <code>v nat --info</code></dd>
       <dt>--relay</dt><dd>设为中转</dd>
+      <dt>--route</dt><dd>分流规则，用 <a href="/route">分流生成器</a> 生成命令</dd>
       <dt>--swap</dt><dd>Swap</dd>
     </dl>
   </div>

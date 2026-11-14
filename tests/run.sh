@@ -43,6 +43,10 @@ if [[ -n $SC ]]; then
   if out=$("$SC" -s bash -S warning -e SC2154,SC1102,SC1105,SC2211,SC2288 src/templates/notify-agent.sh 2>&1); then
     pass "templates/notify-agent.sh"
   else fail "templates/notify-agent.sh" "$out"; fi
+  # 占位符换成合法值再检查（@@X@@ 本身不是合法 shell）
+  if out=$(sed 's/@@[A-Z_]*@@/x/g' src/templates/landing-rules-update.sh | "$SC" -s sh -S warning - 2>&1); then
+    pass "templates/landing-rules-update.sh"
+  else fail "templates/landing-rules-update.sh" "$out"; fi
 else
   skip "没有 shellcheck（pip install shellcheck-py 或设 SHELLCHECK=路径）"
 fi

@@ -7,7 +7,7 @@ main() {
     -h|--help) menu_help ;;
     --*)
       fn=$(menu_lookup "$1") || { err "未知参数：$1（v --help 查看）"; exit 1; }
-      "$fn"
+      "$fn" "${@:2}"
       ;;
     *) err "未知参数：$1（v --help 查看）"; exit 1 ;;
   esac

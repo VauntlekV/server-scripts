@@ -13,6 +13,7 @@ landing_menu() {
   ui_item 9 "卸载"
   nn_detected && ui_item 10 "从旧 nat-node.sh 迁移"
   ui_item 11 "WARP 出站（本机 IP 被风控时，节点流量改从 Cloudflare WARP 出去）"
+  ui_item 12 "分流规则（部分网站走其它出口；规则可在 sh.vauntlek.cc/route 生成）"
   local c
   ui_prompt c
   case $c in
@@ -27,6 +28,7 @@ landing_menu() {
     9) ld_uninstall ;;
     10) ld_import_natnode ;;
     11) ld_warp_menu ;;
+    12) ld_route_menu ;;
   esac
 }
 
