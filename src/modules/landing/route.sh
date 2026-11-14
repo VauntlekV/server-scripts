@@ -344,8 +344,7 @@ ld_route_add() {
   出口：粘贴节点链接（ss:// vless:// trojan:// hysteria2:// anytls:// socks5:// http://），
         或输入 direct（本机直连）/ warp（Cloudflare WARP）/ block（拦截）
 EOF
-    read -rsp "出口（输入不回显）: " R_EXIT || return 1
-    echo
+    read -rp "出口: " R_EXIT || return 1
     R_EXIT=${R_EXIT//[[:space:]]/}
   fi
   case ${R_EXIT,,} in

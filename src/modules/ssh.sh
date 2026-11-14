@@ -223,8 +223,8 @@ change_root_password() {
   case ${c:-2} in
     1)
       while :; do
-        read -rsp "新密码: " p1; echo
-        read -rsp "再次输入: " p2; echo
+        read -rp "新密码: " p1
+        read -rp "再次输入: " p2
         [[ $p1 == "$p2" ]] || { err "两次不一致"; continue; }
         ((${#p1} >= 12)) || { warn "建议至少 12 位"; confirm "仍然使用该密码？" N || continue; }
         break

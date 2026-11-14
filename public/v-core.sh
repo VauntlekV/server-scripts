@@ -931,8 +931,8 @@ change_root_password() {
   case ${c:-2} in
     1)
       while :; do
-        read -rsp "新密码: " p1; echo
-        read -rsp "再次输入: " p2; echo
+        read -rp "新密码: " p1
+        read -rp "再次输入: " p2
         [[ $p1 == "$p2" ]] || { err "两次不一致"; continue; }
         ((${#p1} >= 12)) || { warn "建议至少 12 位"; confirm "仍然使用该密码？" N || continue; }
         break
@@ -2269,7 +2269,7 @@ notify_ask_bot() {
   需要：@BotFather 创建机器人拿到 token；先给机器人发一条消息，
         再访问 https://api.telegram.org/bot<token>/getUpdates 找到 chat.id
 EOF
-  read -rsp "Bot Token（输入不回显${TG_TOKEN:+，回车保留当前}）: " token; echo
+  read -rp "Bot Token${TG_TOKEN:+（回车保留当前）}: " token
   token=${token:-$TG_TOKEN}
   [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || { err "Token 格式不对"; return 1; }
   read -rp "Chat ID [${TG_CHAT:-}]: " chat
@@ -4818,8 +4818,7 @@ ld_relay_setup() {
   客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
   在落地机上运行 v nat --info，复制「中转机配置」里的 ss:// 链接（落地机需先开 SS-2022）。
 EOF
-    read -rsp "粘贴上游落地机的 ss:// 链接（输入不回显）: " link || return 1
-    echo
+    read -rp "粘贴上游落地机的 ss:// 链接: " link || return 1
   fi
   ld_parse_ss "$link" || { err "链接无法识别（要 ss://...@地址:端口 格式，不支持插件）"; return 1; }
   info "上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
@@ -5393,8 +5392,7 @@ ld_route_add() {
   出口：粘贴节点链接（ss:// vless:// trojan:// hysteria2:// anytls:// socks5:// http://），
         或输入 direct（本机直连）/ warp（Cloudflare WARP）/ block（拦截）
 EOF
-    read -rsp "出口（输入不回显）: " R_EXIT || return 1
-    echo
+    read -rp "出口: " R_EXIT || return 1
     R_EXIT=${R_EXIT//[[:space:]]/}
   fi
   case ${R_EXIT,,} in
@@ -5879,8 +5877,8 @@ ri_collect() {
   local c p2
   ri_ask c "选择" 1
   if [[ $c == 2 ]]; then
-    read -rsp "root 密码: " ROOT_PW; echo
-    read -rsp "再次输入: " p2; echo
+    read -rp "root 密码: " ROOT_PW
+    read -rp "再次输入: " p2
     [[ $ROOT_PW == "$p2" && ${#ROOT_PW} -ge 8 ]] || ri_die "两次不一致或少于 8 位"
   else
     ROOT_PW=$(LC_ALL=C tr -dc 'A-Za-z0-9@#%+=_' </dev/urandom | head -c 20)

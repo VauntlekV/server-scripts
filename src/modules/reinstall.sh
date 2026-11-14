@@ -140,8 +140,8 @@ ri_collect() {
   local c p2
   ri_ask c "选择" 1
   if [[ $c == 2 ]]; then
-    read -rsp "root 密码: " ROOT_PW; echo
-    read -rsp "再次输入: " p2; echo
+    read -rp "root 密码: " ROOT_PW
+    read -rp "再次输入: " p2
     [[ $ROOT_PW == "$p2" && ${#ROOT_PW} -ge 8 ]] || ri_die "两次不一致或少于 8 位"
   else
     ROOT_PW=$(LC_ALL=C tr -dc 'A-Za-z0-9@#%+=_' </dev/urandom | head -c 20)

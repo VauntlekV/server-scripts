@@ -269,7 +269,7 @@ notify_ask_bot() {
   需要：@BotFather 创建机器人拿到 token；先给机器人发一条消息，
         再访问 https://api.telegram.org/bot<token>/getUpdates 找到 chat.id
 EOF
-  read -rsp "Bot Token（输入不回显${TG_TOKEN:+，回车保留当前}）: " token; echo
+  read -rp "Bot Token${TG_TOKEN:+（回车保留当前）}: " token
   token=${token:-$TG_TOKEN}
   [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]] || { err "Token 格式不对"; return 1; }
   read -rp "Chat ID [${TG_CHAT:-}]: " chat
