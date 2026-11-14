@@ -1,6 +1,6 @@
 #!/bin/sh
 # v — sh.vauntlek.cc 快捷启动器：运行最新版 v-core.sh，网络不通时用本地缓存
-# v-launcher-version: 4
+# v-launcher-version: 5
 #
 # 由 v-core.sh 自动安装到 /usr/local/bin/v（POSIX sh，Debian / Ubuntu / Alpine 通用，
 # Alpine 上缺 bash 时自动 apk add bash）：
@@ -38,8 +38,11 @@ tmp=$(mktemp) || exit 1
 if fetch "$base/$name" "$tmp" && head -n1 "$tmp" | grep -q '^#!' && bash -n "$tmp" 2>/dev/null; then
   cp -f "$tmp" "$cache/$name" && chmod 700 "$cache/$name"
 else
-  echo "[!] 无法获取最新版 $name，使用本地缓存" >&2
+  rm -f "$tmp"
+  [ -s "$cache/$name" ] || { echo "[✗] 无法获取 $base/$name，也没有本地缓存，请检查网络后重试" >&2; exit 1; }
+  ver=$(sed -n 's/^readonly SCRIPT_VERSION="\(.*\)"$/\1/p' "$cache/$name" | head -n1)
+  when=$(date -r "$cache/$name" '+%Y-%m-%d %H:%M' 2>/dev/null)
+  echo "[!] 无法获取最新版 $base/$name，本次使用本地缓存 v${ver:-?}${when:+（缓存于 $when）}，可能不是最新版" >&2
 fi
 rm -f "$tmp"
-[ -s "$cache/$name" ] || { echo "[✗] 没有 $name 的本地缓存，请检查网络后重试" >&2; exit 1; }
 exec bash "$cache/$name" "$@"
