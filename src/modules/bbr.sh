@@ -2,7 +2,8 @@
 # 方案写在 $BBR_FILE 里，第二行「# profile: 名称」标记当前方案。
 # 首次应用前把要改的参数原值存到 $BBR_ORIG，「恢复默认」和切换方案时先还原，避免旧方案的参数残留。
 # 缓冲区上限按内存定（tcp_mem 由内核按内存自动限制总量，这里只放开单连接上限）：
-#   均衡 / 低延迟：<2G 8MB，2-4G 16MB，≥4G 32MB；跨境 / 定制上限：<512M 16MB，<2G 32MB，≥2G 64MB
+#   均衡 / 低延迟：<512M 16MB，其余 32MB；跨境 / 定制上限：<512M 16MB，<2G 32MB，≥2G 64MB
+#   （实测干净线路单连接速度≈缓冲区 / RTT：8MB 在 135ms 下只能跑约 500Mbps，所以均衡档不再给 8MB）
 # rmem_max ≥ 8MB 同时满足 Hysteria2（quic-go 需要约 7MB 的 UDP 接收缓冲）。
 readonly BBR_ORIG=$STATE_DIR/bbr.orig
 readonly BBR_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max
@@ -29,7 +30,7 @@ bbr_buf_cap() {
   if [[ ${2:-} == big ]]; then
     if ((mem < 512)); then mb=16; elif ((mem < 2048)); then mb=32; else mb=64; fi
   else
-    if ((mem < 2048)); then mb=8; elif ((mem < 4096)); then mb=16; else mb=32; fi
+    if ((mem < 512)); then mb=16; else mb=32; fi
   fi
   echo $((mb << 20))
 }

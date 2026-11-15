@@ -284,7 +284,8 @@ sh "$upd/run.sh" &>/dev/null
 eq "规则更新：校验失败恢复旧文件、不重启" "new|" "$(cat "$upd/rules/geosite-netflix.srs")|$([[ -f $upd/restarted ]] && echo 1)"
 
 # ---------- BBR 方案
-eq "bbr_buf_cap 小内存" $((8 << 20)) "$(bbr_buf_cap 512)"
+eq "bbr_buf_cap 小内存" $((16 << 20)) "$(bbr_buf_cap 256)"
+eq "bbr_buf_cap 512M" $((32 << 20)) "$(bbr_buf_cap 512)"
 eq "bbr_buf_cap 4G" $((32 << 20)) "$(bbr_buf_cap 4096)"
 eq "bbr_buf_cap big 256M" $((16 << 20)) "$(bbr_buf_cap 256 big)"
 eq "bbr_buf_cap big 2G" $((64 << 20)) "$(bbr_buf_cap 2048 big)"
@@ -296,7 +297,7 @@ out=$(bbr_conf custom 2048 500 160)
 [[ $out == *"# profile: custom 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
   T "bbr_conf custom" || F "bbr_conf custom" "$out"
 out=$(bbr_conf lowlat 1024)
-[[ $out == *"tcp_notsent_lowat = 16384"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf lowlat" || F "bbr_conf lowlat" "$out"
+[[ $out == *"tcp_notsent_lowat = 16384"* && $out == *"rmem_max = $((32 << 20))"* ]] && T "bbr_conf lowlat" || F "bbr_conf lowlat" "$out"
 bbr_conf nope 1024 >/dev/null && F "bbr_conf 未知方案" "应失败" || T "bbr_conf 未知方案"
 for p in balanced longhaul lowlat "custom 1Mbps/1ms"; do
   keys=$(bbr_conf "${p%% *}" 1024 1 1 | sed -n 's/^\([a-z0-9._]*\) = .*/\1/p')
