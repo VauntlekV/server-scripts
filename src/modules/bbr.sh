@@ -73,6 +73,13 @@ bbr_save_orig() {
   local k v
   for k in $BBR_KEYS; do
     v=$(sysctl -n "$k" 2>/dev/null) || continue
+    # 旧版本已开过 BBR（有 $BBR_FILE 但没存原值）：当前值是我们改的，记为内核默认
+    if [[ -f $BBR_FILE ]]; then
+      case $k in
+        net.ipv4.tcp_congestion_control) v=cubic ;;
+        net.core.default_qdisc) v=fq_codel ;;
+      esac
+    fi
     printf '%s = %s\n' "$k" "${v//$'\t'/ }"
   done >"$BBR_ORIG"
 }
