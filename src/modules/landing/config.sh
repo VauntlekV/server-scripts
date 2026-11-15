@@ -86,6 +86,7 @@ ld_tune_desc() {
   echo "内存 $(mem_mb)M：Go 堆上限 $lim${gc:+，GOGC=$gc}，日志 $(ld_loglevel)"
 }
 ld_udp_buf() {
+  rm -f "$LD_SYSCTL_OLD"
   if ((LD_HY)) && (($(mem_mb) >= 256)); then
     printf '# 由 v（server-harden） 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
     sysctl -p "$LD_SYSCTL" &>/dev/null
@@ -93,7 +94,11 @@ ld_udp_buf() {
   elif [[ -f $LD_SYSCTL ]]; then
     rm -f "$LD_SYSCTL"
     sysctl -qw net.core.rmem_max=212992 net.core.wmem_max=212992 &>/dev/null
+  else
+    return 0
   fi
+  # 再套一遍 BBR 方案，它设的缓冲更大时以它为准
+  [[ -f $BBR_FILE ]] && sysctl -p "$BBR_FILE" &>/dev/null
   return 0
 }
 

@@ -26,7 +26,9 @@ readonly LD_METHOD=2022-blake3-aes-128-gcm
 readonly LD_CERT=$LD_DIR/cert.pem
 readonly LD_CERT_KEY=$LD_DIR/key.pem
 readonly LD_LINKS=$LD_DIR/links.txt
-readonly LD_SYSCTL=/etc/sysctl.d/93-server-harden-landing.conf
+# 排在 BBR（91-）之前加载：BBR 方案设了更大的缓冲时以 BBR 为准
+readonly LD_SYSCTL=/etc/sysctl.d/89-server-harden-landing.conf
+readonly LD_SYSCTL_OLD=/etc/sysctl.d/93-server-harden-landing.conf
 # Hysteria2 端口跳跃：nftables 把一段 UDP 端口重定向到 Hy2 端口，随服务启停加载 / 删除
 readonly LD_HOP_NFT=$LD_DIR/hop.nft
 readonly LD_HOP_TABLE=landing_hop

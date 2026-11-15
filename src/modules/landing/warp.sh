@@ -153,6 +153,8 @@ ld_warp_reregister() {
   done
   LD_WARP_TOKEN=""
   if ! ld_warp_register || ! ld_warp_test; then
+    # 新账号已注册但测不通：注销它，别留下孤儿账号
+    [[ -n $LD_WARP_ID && $LD_WARP_ID != "$old_id" && -n $LD_WARP_TOKEN ]] && ld_warp_api DELETE "/reg/$LD_WARP_ID" &>/dev/null
     for v in "${saved[@]}"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done
     LD_WARP=1; warn "已保留原 WARP 账号"; return 1
   fi

@@ -1,5 +1,5 @@
 # ---- 分流规则：按域名 / 关键词 / geosite / geoip / IP 段，把部分流量分到指定出口 ----
-# 没命中的流量仍走默认出站（直连 / WARP / 上游落地机）。规则组可有多组，按添加顺序匹配。
+# 没命中的流量仍走默认出站（直连 / WARP / 上游落地机）。规则组可有多组：域名类规则先于 IP 类规则匹配（避免每个连接都解析 DNS），同类规则按添加顺序。
 # 规则组存 $LD_ROUTES（JSON 数组，root 600）：[{name, match: {domain, domain_suffix, domain_keyword,
 #   geosite, geoip, ip_cidr}, exit}]，exit 是 sing-box 出站对象（不含 tag），或 "direct" / "warp" / "block"。
 # geosite / geoip 规则集（.srs）由本脚本下载到 $LD_RULES，配置里作本地 rule_set，sing-box 运行时不联网拉规则。
@@ -258,7 +258,7 @@ ld_route_list() {
   local n
   n=$(ld_routes | jq length)
   if ((n == 0)); then info "还没有分流规则：全部流量走默认出站"; return; fi
-  info "分流规则（按顺序匹配，没命中的走默认出站；规则集每天 $LD_RULES_AT（$LD_RULES_TZ）自动更新）："
+  info "分流规则（域名规则优先于 IP 规则，同类按顺序；没命中的走默认出站；规则集每天 $LD_RULES_AT（$LD_RULES_TZ）自动更新）："
   ld_routes | jq -c '.[]' | {
     local i=0 g
     while IFS= read -r g; do

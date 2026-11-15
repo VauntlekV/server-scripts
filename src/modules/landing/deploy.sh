@@ -191,8 +191,13 @@ EOF
     ld_tls && [[ -z $LD_CN ]] && LD_CN=www.bing.com
   fi
 
-  read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$([[ $LD_V6 == 1 ]] && echo y || echo n)]: " v
-  case ${v:-$([[ $LD_V6 == 1 ]] && echo y || echo n)} in
+  local v6def=n
+  [[ $LD_V6 == 1 ]] && v6def=y
+  if [[ -z $(ip -4 route show default 2>/dev/null) ]] && ! ld_warp; then
+    v6def=y; warn "本机没有 IPv4 出口：出站必须允许 IPv6（或开启 WARP），否则节点不通"
+  fi
+  read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$v6def]: " v
+  case ${v:-$v6def} in
     [Yy]*) LD_V6=1 ;; *) LD_V6=0 ;;
   esac
 
@@ -206,7 +211,14 @@ EOF
   confirm "应用？" Y || return
 
   ld_save
-  ld_apply || return 1
+  if ! ld_apply; then
+    if [[ -n $old_conf ]]; then
+      (umask 077; printf '%s\n' "$old_conf" >"$LD_CONF")
+      ld_load; ld_apply &>/dev/null
+      err "应用失败，已恢复原配置"
+    fi
+    return 1
+  fi
   rm -f "$LD_LEGACY_XRAY"
   # 终端二维码用，装不上不影响
   ld_direct && ! command -v qrencode >/dev/null && { pkg_install qrencode &>/dev/null || true; }

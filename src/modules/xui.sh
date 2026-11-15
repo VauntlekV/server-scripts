@@ -242,7 +242,7 @@ ${v6:+    listen [::]:80;
 EOF
   [[ -s $cert/fullchain.pem ]] || return 0
   # nginx 1.25.1 起 http2 改为独立指令
-  if [[ $(printf '%s\n' 1.25.1 "$(nginx -v 2>&1 | grep -o '[0-9.]*$')" | sort -V | head -1) == 1.25.1 ]]; then
+  if [[ $(printf '%s\n' 1.25.1 "$(nginx -v 2>&1 | grep -o 'nginx/[0-9.]*' | cut -d/ -f2)" | sort -V | head -1) == 1.25.1 ]]; then
     http2_on="    http2 on;"
   else
     http2_listen=" http2"
@@ -358,7 +358,7 @@ xui_install_bin() {
     [[ $(xui_version) == "${tag#v}" ]] && { confirm "已是最新版，仍要重新安装？" N || return 0; }
   fi
 
-  tmp=$(mktemp -d)
+  tmp=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d)   # /tmp 可能是小内存盘
   info "下载 3x-ui $tag ..."
   if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/x.tgz" "$url"; then
     err "下载失败"; rm -rf "$tmp"; return 1
@@ -389,7 +389,11 @@ xui_install_bin() {
   xui_active && svc_stop "$XUI_UNIT"
   rm -rf "$XUI_DIR.old"
   [[ -d $XUI_DIR ]] && mv "$XUI_DIR" "$XUI_DIR.old"
-  mv "$tmp/x-ui" "$XUI_DIR"
+  if ! mv "$tmp/x-ui" "$XUI_DIR"; then
+    rm -rf "$XUI_DIR" "$tmp"
+    [[ -d $XUI_DIR.old ]] && mv "$XUI_DIR.old" "$XUI_DIR" && svc_start "$XUI_UNIT"
+    err "安装失败（磁盘空间不足？），已恢复原版本"; return 1
+  fi
   rm -rf "$tmp" "$XUI_DIR.old"
   if ((IS_ALPINE)); then
     tpl_write "$XUI_UNIT_FILE" xui_initd || return 1
@@ -446,6 +450,7 @@ xui_apply_settings() {
   xui_db_set subClashURI "https://$XUI_DOMAIN$XUI_CLASH_PATH"
   xui_db_set subClashAutoDetect true
   xui_db_set subClashUserAgentRegex ""
+  xui_sync_inbound
   svc_restart "$XUI_UNIT"
   sleep 2
   if xui_active; then
@@ -475,10 +480,11 @@ xui_reset_login() {
 readonly XUI_TOKEN_NAME=server-harden-setup
 XUI_TOKEN=""
 
-xui_api() {  # 方法 路径 [JSON]
-  local args=(-fsS --max-time 30 -X "$1" -H "Authorization: Bearer $XUI_TOKEN")
+xui_api() {  # 方法 路径 [JSON]；token 经 stdin 传给 curl，不出现在进程参数里
+  local args=(-fsS --max-time 30 -K - -X "$1")
   [[ -n ${3:-} ]] && args+=(-H 'Content-Type: application/json' --data-binary "$3")
-  curl "${args[@]}" "http://127.0.0.1:$XUI_PANEL_PORT/panel/api$2"
+  printf 'header = "Authorization: Bearer %s"\n' "$XUI_TOKEN" |
+    curl "${args[@]}" "http://127.0.0.1:$XUI_PANEL_PORT/panel/api$2"
 }
 
 xui_token_drop() {
@@ -505,6 +511,21 @@ xui_token_get() {
 
 # 已有监听 443 的入站时不重复创建
 xui_inbound_443() { xui_sql "SELECT id FROM inbounds WHERE port=443 LIMIT 1;"; }
+
+# 改了域名 / nginx 端口后，同步已有 443 入站的 Reality Target 与 SNI（服务停止时调用）。
+# 只改 Target 指向本机的入站（本脚本创建的形式），手工改成别的目标的不动。
+xui_sync_inbound() {
+  local t="127.0.0.1:$XUI_TLS_PORT" n
+  n=$(xui_sql "UPDATE inbounds SET stream_settings = json_set(stream_settings,
+      '\$.realitySettings.target', '$t', '\$.realitySettings.serverNames', json_array('$XUI_DOMAIN'))
+    WHERE port=443 AND json_valid(stream_settings)
+      AND json_extract(stream_settings, '\$.realitySettings.target') LIKE '127.0.0.1:%'
+      AND (json_extract(stream_settings, '\$.realitySettings.target') != '$t'
+        OR json_extract(stream_settings, '\$.realitySettings.serverNames') != json_array('$XUI_DOMAIN'));
+    SELECT changes();")
+  ((${n:-0} > 0)) && warn "已把 443 入站的 Reality Target / SNI 改为 $t / $XUI_DOMAIN，客户端需重新拉取订阅"
+  return 0
+}
 
 xui_provision() {
   if [[ -n $(xui_inbound_443) ]]; then
@@ -629,7 +650,7 @@ EOF
   local has_inbound=""
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
   if [[ -n $has_inbound ]]; then
-    info "面板里已有 443 入站，节点与客户端保持不变"
+    info "面板里已有 443 入站，节点与客户端保持不变（域名 / TLS 端口有变化时自动同步）"
   else
     echo
     echo "  节点信息（自动创建 VLESS + Reality 入站和一个客户端）"

@@ -2508,6 +2508,9 @@ bbr_restore_orig() {
   else  # 旧版本开启的 BBR 没有存原值
     sysctl -qw net.ipv4.tcp_congestion_control=cubic net.core.default_qdisc=fq_codel &>/dev/null
   fi
+  # 原值里的缓冲可能比 Hysteria2 需要的小：重新套用节点的 UDP 缓冲设置
+  [[ -f $LD_SYSCTL ]] && sysctl -p "$LD_SYSCTL" &>/dev/null
+  return 0
 }
 
 # 其它 sysctl 文件里同名的设置会覆盖本方案（按文件名排序，后加载的生效；/etc/sysctl.conf 最后加载）
@@ -3058,7 +3061,7 @@ et_install() {
     [[ $(et_version) == "${tag#v}-"* ]] && { confirm "已是最新版，仍要重新安装？" N || return 0; }
   fi
 
-  tmp=$(mktemp -d)
+  tmp=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d)   # /tmp 可能是小内存盘
   dir=$tmp/easytier-linux-$arch
   info "下载 $asset ..."
   if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/et.zip" "$url"; then
@@ -3118,7 +3121,7 @@ EOF
   [[ -n $ET_SECRET ]] || ET_SECRET=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
   read -rp "网络密钥（所有节点相同，首个节点可直接回车用随机值）[$ET_SECRET]: " v
   ET_SECRET=${v:-$ET_SECRET}
-  [[ $ET_SECRET =~ ^[[:graph:]]{8,128}$ && $ET_SECRET != *[\"\\]* ]] ||
+  [[ $ET_SECRET =~ ^[[:graph:]]{8,128}$ && $ET_SECRET != *[\"\'\\]* ]] ||
     { err "密钥需 8-128 位可见字符，不含引号和反斜杠"; return 1; }
 
   if [[ $ET_ROLE == node ]]; then
@@ -3527,7 +3530,7 @@ ${v6:+    listen [::]:80;
 EOF
   [[ -s $cert/fullchain.pem ]] || return 0
   # nginx 1.25.1 起 http2 改为独立指令
-  if [[ $(printf '%s\n' 1.25.1 "$(nginx -v 2>&1 | grep -o '[0-9.]*$')" | sort -V | head -1) == 1.25.1 ]]; then
+  if [[ $(printf '%s\n' 1.25.1 "$(nginx -v 2>&1 | grep -o 'nginx/[0-9.]*' | cut -d/ -f2)" | sort -V | head -1) == 1.25.1 ]]; then
     http2_on="    http2 on;"
   else
     http2_listen=" http2"
@@ -3643,7 +3646,7 @@ xui_install_bin() {
     [[ $(xui_version) == "${tag#v}" ]] && { confirm "已是最新版，仍要重新安装？" N || return 0; }
   fi
 
-  tmp=$(mktemp -d)
+  tmp=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d)   # /tmp 可能是小内存盘
   info "下载 3x-ui $tag ..."
   if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/x.tgz" "$url"; then
     err "下载失败"; rm -rf "$tmp"; return 1
@@ -3674,7 +3677,11 @@ xui_install_bin() {
   xui_active && svc_stop "$XUI_UNIT"
   rm -rf "$XUI_DIR.old"
   [[ -d $XUI_DIR ]] && mv "$XUI_DIR" "$XUI_DIR.old"
-  mv "$tmp/x-ui" "$XUI_DIR"
+  if ! mv "$tmp/x-ui" "$XUI_DIR"; then
+    rm -rf "$XUI_DIR" "$tmp"
+    [[ -d $XUI_DIR.old ]] && mv "$XUI_DIR.old" "$XUI_DIR" && svc_start "$XUI_UNIT"
+    err "安装失败（磁盘空间不足？），已恢复原版本"; return 1
+  fi
   rm -rf "$tmp" "$XUI_DIR.old"
   if ((IS_ALPINE)); then
     tpl_write "$XUI_UNIT_FILE" xui_initd || return 1
@@ -3754,6 +3761,7 @@ xui_apply_settings() {
   xui_db_set subClashURI "https://$XUI_DOMAIN$XUI_CLASH_PATH"
   xui_db_set subClashAutoDetect true
   xui_db_set subClashUserAgentRegex ""
+  xui_sync_inbound
   svc_restart "$XUI_UNIT"
   sleep 2
   if xui_active; then
@@ -3783,10 +3791,11 @@ xui_reset_login() {
 readonly XUI_TOKEN_NAME=server-harden-setup
 XUI_TOKEN=""
 
-xui_api() {  # 方法 路径 [JSON]
-  local args=(-fsS --max-time 30 -X "$1" -H "Authorization: Bearer $XUI_TOKEN")
+xui_api() {  # 方法 路径 [JSON]；token 经 stdin 传给 curl，不出现在进程参数里
+  local args=(-fsS --max-time 30 -K - -X "$1")
   [[ -n ${3:-} ]] && args+=(-H 'Content-Type: application/json' --data-binary "$3")
-  curl "${args[@]}" "http://127.0.0.1:$XUI_PANEL_PORT/panel/api$2"
+  printf 'header = "Authorization: Bearer %s"\n' "$XUI_TOKEN" |
+    curl "${args[@]}" "http://127.0.0.1:$XUI_PANEL_PORT/panel/api$2"
 }
 
 xui_token_drop() {
@@ -3813,6 +3822,21 @@ xui_token_get() {
 
 # 已有监听 443 的入站时不重复创建
 xui_inbound_443() { xui_sql "SELECT id FROM inbounds WHERE port=443 LIMIT 1;"; }
+
+# 改了域名 / nginx 端口后，同步已有 443 入站的 Reality Target 与 SNI（服务停止时调用）。
+# 只改 Target 指向本机的入站（本脚本创建的形式），手工改成别的目标的不动。
+xui_sync_inbound() {
+  local t="127.0.0.1:$XUI_TLS_PORT" n
+  n=$(xui_sql "UPDATE inbounds SET stream_settings = json_set(stream_settings,
+      '\$.realitySettings.target', '$t', '\$.realitySettings.serverNames', json_array('$XUI_DOMAIN'))
+    WHERE port=443 AND json_valid(stream_settings)
+      AND json_extract(stream_settings, '\$.realitySettings.target') LIKE '127.0.0.1:%'
+      AND (json_extract(stream_settings, '\$.realitySettings.target') != '$t'
+        OR json_extract(stream_settings, '\$.realitySettings.serverNames') != json_array('$XUI_DOMAIN'));
+    SELECT changes();")
+  ((${n:-0} > 0)) && warn "已把 443 入站的 Reality Target / SNI 改为 $t / $XUI_DOMAIN，客户端需重新拉取订阅"
+  return 0
+}
 
 xui_provision() {
   if [[ -n $(xui_inbound_443) ]]; then
@@ -3937,7 +3961,7 @@ EOF
   local has_inbound=""
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
   if [[ -n $has_inbound ]]; then
-    info "面板里已有 443 入站，节点与客户端保持不变"
+    info "面板里已有 443 入站，节点与客户端保持不变（域名 / TLS 端口有变化时自动同步）"
   else
     echo
     echo "  节点信息（自动创建 VLESS + Reality 入站和一个客户端）"
@@ -4130,7 +4154,9 @@ readonly LD_METHOD=2022-blake3-aes-128-gcm
 readonly LD_CERT=$LD_DIR/cert.pem
 readonly LD_CERT_KEY=$LD_DIR/key.pem
 readonly LD_LINKS=$LD_DIR/links.txt
-readonly LD_SYSCTL=/etc/sysctl.d/93-server-harden-landing.conf
+# 排在 BBR（91-）之前加载：BBR 方案设了更大的缓冲时以 BBR 为准
+readonly LD_SYSCTL=/etc/sysctl.d/89-server-harden-landing.conf
+readonly LD_SYSCTL_OLD=/etc/sysctl.d/93-server-harden-landing.conf
 # Hysteria2 端口跳跃：nftables 把一段 UDP 端口重定向到 Hy2 端口，随服务启停加载 / 删除
 readonly LD_HOP_NFT=$LD_DIR/hop.nft
 readonly LD_HOP_TABLE=landing_hop
@@ -4387,6 +4413,7 @@ ld_tune_desc() {
   echo "内存 $(mem_mb)M：Go 堆上限 $lim${gc:+，GOGC=$gc}，日志 $(ld_loglevel)"
 }
 ld_udp_buf() {
+  rm -f "$LD_SYSCTL_OLD"
   if ((LD_HY)) && (($(mem_mb) >= 256)); then
     printf '# 由 v（server-harden） 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
     sysctl -p "$LD_SYSCTL" &>/dev/null
@@ -4394,7 +4421,11 @@ ld_udp_buf() {
   elif [[ -f $LD_SYSCTL ]]; then
     rm -f "$LD_SYSCTL"
     sysctl -qw net.core.rmem_max=212992 net.core.wmem_max=212992 &>/dev/null
+  else
+    return 0
   fi
+  # 再套一遍 BBR 方案，它设的缓冲更大时以它为准
+  [[ -f $BBR_FILE ]] && sysctl -p "$BBR_FILE" &>/dev/null
   return 0
 }
 
@@ -4842,8 +4873,13 @@ EOF
     ld_tls && [[ -z $LD_CN ]] && LD_CN=www.bing.com
   fi
 
-  read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$([[ $LD_V6 == 1 ]] && echo y || echo n)]: " v
-  case ${v:-$([[ $LD_V6 == 1 ]] && echo y || echo n)} in
+  local v6def=n
+  [[ $LD_V6 == 1 ]] && v6def=y
+  if [[ -z $(ip -4 route show default 2>/dev/null) ]] && ! ld_warp; then
+    v6def=y; warn "本机没有 IPv4 出口：出站必须允许 IPv6（或开启 WARP），否则节点不通"
+  fi
+  read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$v6def]: " v
+  case ${v:-$v6def} in
     [Yy]*) LD_V6=1 ;; *) LD_V6=0 ;;
   esac
 
@@ -4857,7 +4893,14 @@ EOF
   confirm "应用？" Y || return
 
   ld_save
-  ld_apply || return 1
+  if ! ld_apply; then
+    if [[ -n $old_conf ]]; then
+      (umask 077; printf '%s\n' "$old_conf" >"$LD_CONF")
+      ld_load; ld_apply &>/dev/null
+      err "应用失败，已恢复原配置"
+    fi
+    return 1
+  fi
   rm -f "$LD_LEGACY_XRAY"
   # 终端二维码用，装不上不影响
   ld_direct && ! command -v qrencode >/dev/null && { pkg_install qrencode &>/dev/null || true; }
@@ -4892,7 +4935,8 @@ ld_relay_info() {
   local ip name link port=${LD_SS_PUB:-$LD_PORT}
   ip=${LD_ADDR:-$(net_probe 4)}; ip=${ip:-$(local_ip4)}
   name="landing-$(hostname -s)"
-  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$ip:$port#$name"
+  local h=$ip; [[ $h == *:* ]] && h="[$h]"
+  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$h:$port#$name"
   title "中转机（3x-ui）配置"
   echo "  地址 $ip  端口 $port  加密 $LD_METHOD"
   echo "  密钥 $LD_KEY"
@@ -5262,6 +5306,8 @@ ld_warp_reregister() {
   done
   LD_WARP_TOKEN=""
   if ! ld_warp_register || ! ld_warp_test; then
+    # 新账号已注册但测不通：注销它，别留下孤儿账号
+    [[ -n $LD_WARP_ID && $LD_WARP_ID != "$old_id" && -n $LD_WARP_TOKEN ]] && ld_warp_api DELETE "/reg/$LD_WARP_ID" &>/dev/null
     for v in "${saved[@]}"; do printf -v "${v%%=*}" '%s' "${v#*=}"; done
     LD_WARP=1; warn "已保留原 WARP 账号"; return 1
   fi
@@ -5273,7 +5319,7 @@ ld_warp_reregister() {
   ok "已换用新的 WARP 账号"
 }
 # ---- 分流规则：按域名 / 关键词 / geosite / geoip / IP 段，把部分流量分到指定出口 ----
-# 没命中的流量仍走默认出站（直连 / WARP / 上游落地机）。规则组可有多组，按添加顺序匹配。
+# 没命中的流量仍走默认出站（直连 / WARP / 上游落地机）。规则组可有多组：域名类规则先于 IP 类规则匹配（避免每个连接都解析 DNS），同类规则按添加顺序。
 # 规则组存 $LD_ROUTES（JSON 数组，root 600）：[{name, match: {domain, domain_suffix, domain_keyword,
 #   geosite, geoip, ip_cidr}, exit}]，exit 是 sing-box 出站对象（不含 tag），或 "direct" / "warp" / "block"。
 # geosite / geoip 规则集（.srs）由本脚本下载到 $LD_RULES，配置里作本地 rule_set，sing-box 运行时不联网拉规则。
@@ -5532,7 +5578,7 @@ ld_route_list() {
   local n
   n=$(ld_routes | jq length)
   if ((n == 0)); then info "还没有分流规则：全部流量走默认出站"; return; fi
-  info "分流规则（按顺序匹配，没命中的走默认出站；规则集每天 $LD_RULES_AT（$LD_RULES_TZ）自动更新）："
+  info "分流规则（域名规则优先于 IP 规则，同类按顺序；没命中的走默认出站；规则集每天 $LD_RULES_AT（$LD_RULES_TZ）自动更新）："
   ld_routes | jq -c '.[]' | {
     local i=0 g
     while IFS= read -r g; do
@@ -5716,6 +5762,8 @@ ld_rotate_key() {
   ld_ready || return 1
   warn "将重新生成已启用入站的全部密钥（SS 密钥、UUID、Reality 密钥、密码、自签证书），旧链接 / 中转机出站立即失效"
   confirm "继续？" N || return
+  local old_conf
+  old_conf=$(cat "$LD_CONF")
   ((LD_SS)) && LD_KEY=$(ld_gen_key)
   ((LD_VL)) && LD_VL_UUID=$("$LD_BIN" generate uuid)
   if ld_reality; then ld_gen_reality || return 1; LD_VL_SID=$(ld_rand 8); fi
@@ -5723,7 +5771,12 @@ ld_rotate_key() {
   ((LD_HY)) && LD_HY_PASS=$(ld_rand 16)
   rm -f "$LD_CERT" "$LD_CERT_KEY"
   ld_save
-  ld_apply && ld_show_info
+  if ! ld_apply; then
+    (umask 077; printf '%s\n' "$old_conf" >"$LD_CONF")
+    ld_load; ld_apply &>/dev/null
+    err "应用失败，已恢复原密钥（自签证书已重新生成）"; return 1
+  fi
+  ld_show_info
 }
 
 ld_status() {
@@ -5765,7 +5818,7 @@ ld_uninstall() {
     if ((IS_ALPINE)); then deluser "$LD_USER" &>/dev/null; delgroup "$LD_USER" &>/dev/null
     else userdel "$LD_USER" &>/dev/null; groupdel "$LD_USER" &>/dev/null; fi
   fi
-  [[ -f $LD_SYSCTL ]] && { rm -f "$LD_SYSCTL"; sysctl -qw net.core.rmem_max=212992 net.core.wmem_max=212992 &>/dev/null; }
+  LD_HY=0 ld_udp_buf
   ok "已卸载"
 }
 

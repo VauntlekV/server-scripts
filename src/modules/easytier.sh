@@ -178,7 +178,7 @@ et_install() {
     [[ $(et_version) == "${tag#v}-"* ]] && { confirm "已是最新版，仍要重新安装？" N || return 0; }
   fi
 
-  tmp=$(mktemp -d)
+  tmp=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d)   # /tmp 可能是小内存盘
   dir=$tmp/easytier-linux-$arch
   info "下载 $asset ..."
   if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/et.zip" "$url"; then
@@ -238,7 +238,7 @@ EOF
   [[ -n $ET_SECRET ]] || ET_SECRET=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
   read -rp "网络密钥（所有节点相同，首个节点可直接回车用随机值）[$ET_SECRET]: " v
   ET_SECRET=${v:-$ET_SECRET}
-  [[ $ET_SECRET =~ ^[[:graph:]]{8,128}$ && $ET_SECRET != *[\"\\]* ]] ||
+  [[ $ET_SECRET =~ ^[[:graph:]]{8,128}$ && $ET_SECRET != *[\"\'\\]* ]] ||
     { err "密钥需 8-128 位可见字符，不含引号和反斜杠"; return 1; }
 
   if [[ $ET_ROLE == node ]]; then

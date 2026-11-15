@@ -2,6 +2,8 @@ ld_rotate_key() {
   ld_ready || return 1
   warn "将重新生成已启用入站的全部密钥（SS 密钥、UUID、Reality 密钥、密码、自签证书），旧链接 / 中转机出站立即失效"
   confirm "继续？" N || return
+  local old_conf
+  old_conf=$(cat "$LD_CONF")
   ((LD_SS)) && LD_KEY=$(ld_gen_key)
   ((LD_VL)) && LD_VL_UUID=$("$LD_BIN" generate uuid)
   if ld_reality; then ld_gen_reality || return 1; LD_VL_SID=$(ld_rand 8); fi
@@ -9,7 +11,12 @@ ld_rotate_key() {
   ((LD_HY)) && LD_HY_PASS=$(ld_rand 16)
   rm -f "$LD_CERT" "$LD_CERT_KEY"
   ld_save
-  ld_apply && ld_show_info
+  if ! ld_apply; then
+    (umask 077; printf '%s\n' "$old_conf" >"$LD_CONF")
+    ld_load; ld_apply &>/dev/null
+    err "应用失败，已恢复原密钥（自签证书已重新生成）"; return 1
+  fi
+  ld_show_info
 }
 
 ld_status() {
@@ -51,7 +58,7 @@ ld_uninstall() {
     if ((IS_ALPINE)); then deluser "$LD_USER" &>/dev/null; delgroup "$LD_USER" &>/dev/null
     else userdel "$LD_USER" &>/dev/null; groupdel "$LD_USER" &>/dev/null; fi
   fi
-  [[ -f $LD_SYSCTL ]] && { rm -f "$LD_SYSCTL"; sysctl -qw net.core.rmem_max=212992 net.core.wmem_max=212992 &>/dev/null; }
+  LD_HY=0 ld_udp_buf
   ok "已卸载"
 }
 

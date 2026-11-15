@@ -9,7 +9,8 @@ ld_relay_info() {
   local ip name link port=${LD_SS_PUB:-$LD_PORT}
   ip=${LD_ADDR:-$(net_probe 4)}; ip=${ip:-$(local_ip4)}
   name="landing-$(hostname -s)"
-  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$ip:$port#$name"
+  local h=$ip; [[ $h == *:* ]] && h="[$h]"
+  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$h:$port#$name"
   title "中转机（3x-ui）配置"
   echo "  地址 $ip  端口 $port  加密 $LD_METHOD"
   echo "  密钥 $LD_KEY"
