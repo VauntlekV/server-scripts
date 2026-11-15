@@ -1556,6 +1556,7 @@ notify_tz1() { local t=${TG_TZ:-UTC}; echo "${t%% *}"; }
 notify_load() {
   TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=1 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
+  TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=5 TG_XR_GB=10
   # shellcheck disable=SC1090
   [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
 }
@@ -1563,7 +1564,9 @@ notify_load() {
 notify_save() {
   (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
     "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
-    "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF")
+    "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
+   printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\n' \
+    "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" >>"$NOTIFY_CONF")
   chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
 }
 
@@ -1577,7 +1580,7 @@ tg_send() {
 notify_helper() {
   echo '#!/bin/bash'
   echo '# 由 v（server-harden） 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
-  printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE"
+  printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\nXUI_DB=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE" "$XUI_DB"
   # 与主脚本共用：日志读取、服务状态
   declare -f has_systemd syslog_files ssh_log svc_logs
   cat <<'__TPL__'
@@ -1871,6 +1874,125 @@ certbot 自动续期可能失败，检查：certbot renew --dry-run" && S[$key]=
   done
 }
 
+# ---------- 3x-ui 代理用户滥用监控（只告警） ----------
+# 每次检查读 Xray 访问日志里上次之后新增的部分，按用户（客户端 email）统计；流量取 3x-ui 的 client_traffics。
+# 3x-ui 每天清空访问日志、超过 64 MB 时截断：文件变小或 inode 变了就从头读。
+readonly XR_COOL=21600      # 同一用户同一类告警 6 小时内只推一次
+readonly XR_MAXREAD=33554432  # 单次最多读 32 MB（定时器停过很久时只看最近的）
+
+xr_key() { echo "${1//[^A-Za-z0-9_.@-]/_}"; }
+xr_skip() { [[ " ${TG_XR_SKIP:-} " == *" $1 "* ]]; }
+xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
+
+# 算出上次检查以来新增的日志范围（XR_FROM 起 XR_LEN 字节）；首次只记下位置，不回看旧日志。
+# 必须在当前 shell 里调用（要更新状态），不能放进管道 / 进程替换
+xr_range() {
+  local log=${TG_XR_LOG:-} size ino pino=${S[xr_ino]:-} poff=${S[xr_off]:-}
+  XR_FROM=0 XR_LEN=0
+  [[ -n $log && -r $log ]] || return 0
+  read -r size ino < <(stat -c '%s %i' "$log" 2>/dev/null) || return 0
+  [[ $size =~ ^[0-9]+$ ]] || return 0
+  S[xr_off]=$size S[xr_ino]=$ino
+  [[ -n $poff ]] || return 0
+  [[ $pino == "$ino" ]] && ((size >= poff)) || poff=0
+  ((size - poff > XR_MAXREAD)) && poff=$((size - XR_MAXREAD))
+  XR_FROM=$poff XR_LEN=$((size - poff))
+}
+
+# 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
+# 每个用户输出一行：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
+xr_scan() {
+  awk -v skip=" ${TG_XR_SKIP:-} " '
+    function top(e, arr, keys,   k, p, best, bv, out, n, i, used) {
+      out = ""
+      for (n = 0; n < 5; n++) {
+        best = ""; bv = 0
+        for (i = 1; i <= keys[e]; i++) {
+          p = KL[e, i]
+          if (((e, p) in arr) && arr[e, p] > bv && !((e, p) in used)) { best = p; bv = arr[e, p] }
+        }
+        if (best == "") break
+        used[e, best] = 1
+        out = out (out == "" ? "" : " ") best "×" bv
+      }
+      return out
+    }
+    {
+      i = index($0, " email: "); if (!i) next
+      e = substr($0, i + 8); sub(/[ \t\r].*$/, "", e)
+      if (e == "" || index(skip, " " e " ")) next
+      for (f = 1; f < NF; f++) if ($f == "from") break
+      if (f + 3 > NF) next
+      src = $(f + 1); st = $(f + 2); dst = $(f + 3)
+      sub(/^(tcp|udp):/, "", src); sub(/:[0-9]+$/, "", src); gsub(/[\[\]]/, "", src)
+      sub(/^(tcp|udp):/, "", dst)
+      port = dst; sub(/^.*:/, "", port)
+      host = dst; sub(/:[0-9]+$/, "", host); gsub(/[\[\]]/, "", host)
+      out = ""; b = index($0, " ["); if (b) { d = substr($0, b + 2); c = index(d, "]"); if (c) { d = substr(d, 1, c - 1); n = split(d, a, " "); out = a[n] } }
+      if (!(e in N)) { U[++nu] = e }
+      N[e]++
+      if (!((e, src) in SS)) { SS[e, src] = 1; NS[e]++ }
+      if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
+      PC[e, port]++
+      if (host ~ /^[0-9.]+$/ || host ~ /:/) if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
+      if (st == "rejected" || out == "blocked") { NB[e]++; BC[e, port]++; if (!(e in BX)) BX[e] = dst }
+    }
+    END {
+      for (j = 1; j <= nu; j++) {
+        e = U[j]
+        printf "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n", e, N[e], NS[e], NP[e], NH[e], NB[e], top(e, PC, NP), top(e, BC, NP), BX[e]
+      }
+    }'
+}
+
+chk_xray() {
+  local -A msg=() kinds=()
+  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN
+  xr_range
+  while IFS=$'\t' read -r e n ns np nh nb tp bp bx; do
+    [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
+    if ((nh >= ${TG_XR_DST:-300} || np >= ${TG_XR_PORTS:-100})) && ! xr_cooling "$e" scan; then
+      msg[$e]+="🔍 疑似扫描：$n 个连接，$nh 个不同目标 IP、$np 个不同端口
+　　常见端口：$tp
+"; kinds[$e]+=" scan"
+    fi
+    if ((nb >= ${TG_XR_BLOCK:-20})) && ! xr_cooling "$e" block; then
+      msg[$e]+="⛔ 撞到拦截规则 $nb 次（BT / 邮件端口 / 内网等）
+　　端口：$bp
+　　例：$bx
+"; kinds[$e]+=" block"
+    fi
+    if ((ns >= ${TG_XR_SRC:-5})) && ! xr_cooling "$e" src; then
+      msg[$e]+="👥 来源 IP $ns 个（链接可能被分享 / 转卖）
+"; kinds[$e]+=" src"
+    fi
+  done < <(((XR_LEN > 0)) && tail -c +$((XR_FROM + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$XR_LEN" | xr_scan)
+
+  # 流量：与上次检查比的增量（3x-ui 重置流量后变小，只更新基准）
+  mins=$(((NOW - ${S[xr_tts]:-$((NOW - 300))}) / 60)); ((mins < 1)) && mins=1
+  S[xr_tts]=$NOW
+  if ((${TG_XR_GB:-0} > 0)) && [[ -r ${XUI_DB:-} ]]; then
+    while IFS=$'\t' read -r e used; do
+      [[ -n $e && $used =~ ^[0-9]+$ ]] || continue
+      xr_skip "$e" && continue
+      k="xrt_$(xr_key "$e")"; last=${S[$k]:-}
+      S[$k]=$used
+      [[ -n $last ]] && ((used >= last && used - last >= TG_XR_GB * 1000000000)) || continue
+      xr_cooling "$e" gb && continue
+      msg[$e]+="📈 $mins 分钟内流量 $(fmt_gb $((used - last)))
+"; kinds[$e]+=" gb"
+    done < <(sqlite3 -readonly -cmd '.timeout 5000' -separator $'\t' "$XUI_DB" \
+      'SELECT email, COALESCE(up, 0) + COALESCE(down, 0) FROM client_traffics;' 2>/dev/null)
+  fi
+
+  for e in "${!msg[@]}"; do
+    send "⚠️ 代理用户异常 · $(host)
+用户：$e
+${msg[$e]}时间：$(fmt_time "$NOW")" || continue
+    for t in ${kinds[$e]}; do S[xra_${t}_$(xr_key "$e")]=$NOW; done
+  done
+}
+
 # 定时器入口：开了告警就全查；只开每日摘要时只累计流量
 check() {
   NOW=$(date +%s)
@@ -1884,6 +2006,7 @@ check() {
   elif tr_on; then
     tr_update
   fi
+  [[ ${TG_XR:-0} == 1 ]] && chk_xray
   st_save
 }
 
@@ -2001,6 +2124,16 @@ status() {
       echo "  计费用量 $(fmt_gb "$(tr_used)")$( ((${TG_QUOTA_GB:-0} > 0)) && echo " / ${TG_QUOTA_GB} GB")（入站 $(fmt_gb "${S[tr_rx]:-0}")，出站 $(fmt_gb "${S[tr_tx]:-0}")）"
     else
       echo "流量：尚未开始统计（定时器首次运行后开始）"
+    fi
+  fi
+  if [[ ${TG_XR:-0} == 1 ]]; then
+    echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
+    echo "  阈值（每次检查之间）：目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源 IP ≥${TG_XR_SRC:-5}、流量 ≥${TG_XR_GB:-10} GB"
+    echo "  不监控：${TG_XR_SKIP:-无}"
+    if [[ -r ${TG_XR_LOG:-} ]]; then
+      echo "  访问日志最近 20000 行按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
+      tail -n 20000 "$TG_XR_LOG" | xr_scan |
+        awk -F'\t' '{printf "    %-20s %6d %4d %5d %6d %5d  %s\n", $1, $2, $3, $4, $5, $6, $7}'
     fi
   fi
 }
@@ -2197,7 +2330,7 @@ notify_apply() {
   if ! has_systemd; then
     has_openrc || return 0
     # 只开每日摘要时，5 分钟任务只负责累计流量
-    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 ]]; then
+    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 ]]; then
       cron_set notify-check "*/5 * * * * nice -n 19 $NOTIFY_SCRIPT check >/dev/null 2>&1"
     else
       cron_set notify-check ""
@@ -2223,7 +2356,7 @@ notify_apply() {
   notify_units
   systemctl daemon-reload
   # 只开每日摘要时，5 分钟定时器只负责累计流量
-  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 ]]; then
+  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 ]]; then
     systemctl enable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
   else
     systemctl disable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
@@ -2246,6 +2379,8 @@ notify_apply() {
 }
 
 notify_remove() {
+  notify_load
+  [[ $TG_XR_LOGSET == 1 ]] && xui_installed && xui_access_log_set none && info "已关闭 Xray 访问日志"
   [[ -f $PAM_SSHD ]] && sed -i -e "\|$NOTIFY_SCRIPT_OLD|d" -e "\|$NOTIFY_SCRIPT |d" "$PAM_SSHD"
   [[ -f $SSHRC ]] && notify_sshrc_set 0
   if ! has_systemd && has_openrc; then
@@ -2359,6 +2494,63 @@ EOF
   TG_DAILY=1 TG_DAILY_AT=$v
 }
 
+# ---- 3x-ui 代理用户滥用监控 ----
+notify_ask_num() {  # 变量名 提示：回车保留当前值
+  local v cur=${!1}
+  read -rp "$2 [$cur]: " v
+  v=${v:-$cur}
+  [[ $v =~ ^[0-9]+$ ]] || { err "请输入整数"; return 1; }
+  printf -v "$1" '%s' "$v"
+}
+
+notify_xray_off() {
+  TG_XR=0
+  if [[ $TG_XR_LOGSET == 1 ]] && confirm "同时关闭开启监控时打开的 Xray 访问日志（会重启 x-ui）？" Y; then
+    xui_access_log_set none && TG_XR_LOGSET=0 && ok "已关闭访问日志"
+  fi
+  return 0
+}
+
+notify_ask_xray() {
+  local v cur u users=()
+  if ! xui_installed || [[ ! -s $XUI_DB ]]; then err "未检测到 3x-ui"; return 1; fi
+  pkg_install sqlite3 || return 1
+  cat <<'EOF'
+  按用户（3x-ui 客户端）读 Xray 访问日志和流量，每 5 分钟检查一次，发现以下情况推送 Telegram（只告警，不封禁）：
+    扫描：两次检查之间连了大量不同 IP / 端口     拦截：频繁撞到屏蔽规则（BT、邮件端口、内网）
+    共享：来源 IP 过多（链接可能被分享 / 转卖）  流量：两次检查之间流量过大
+  同一用户同一类告警 6 小时内只推一次；自己的用户可以排除
+EOF
+  if ! confirm "开启代理用户监控？" Y; then notify_xray_off; return 0; fi
+  info "现有用户：$(xui_sql "SELECT email FROM clients ORDER BY id;" | paste -sd' ' | sed 's/^$/无/')"
+  read -rp "不监控的用户（空格分隔，- 清空）[${TG_XR_SKIP:-无}]: " v
+  if [[ $v == - ]]; then TG_XR_SKIP=""
+  elif [[ -n $v ]]; then
+    for u in $v; do [[ $u =~ ^[^[:space:]\'\"]+$ ]] && users+=("$u"); done
+    TG_XR_SKIP="${users[*]}"
+  fi
+  if ! confirm "使用默认阈值（每 5 分钟：目标 IP ≥$TG_XR_DST 或端口 ≥$TG_XR_PORTS、拦截 ≥$TG_XR_BLOCK 次、来源 IP ≥$TG_XR_SRC、流量 ≥$TG_XR_GB GB）？" Y; then
+    notify_ask_num TG_XR_DST "不同目标 IP 数" || return 1
+    notify_ask_num TG_XR_PORTS "不同目标端口数" || return 1
+    notify_ask_num TG_XR_BLOCK "撞到拦截规则次数" || return 1
+    notify_ask_num TG_XR_SRC "来源 IP 数" || return 1
+    notify_ask_num TG_XR_GB "流量 GB（0 = 不查流量）" || return 1
+  fi
+  cur=$(xui_access_log_get)
+  if [[ $cur == /* ]]; then
+    TG_XR_LOG=$cur
+    info "使用已开启的访问日志：$cur"
+  else
+    info "需要开启 Xray 访问日志（$XUI_ACCESS_LOG；3x-ui 每天清空、超过 64 MB 时截断）"
+    confirm "现在开启？会重启 x-ui，现有连接断开几秒" Y || return 1
+    xui_access_log_set "$XUI_ACCESS_LOG" ||
+      { err "开启失败：在面板「Xray 设置 → 日志」把访问日志设为 $XUI_ACCESS_LOG 后再来"; return 1; }
+    TG_XR_LOG=$XUI_ACCESS_LOG TG_XR_LOGSET=1
+    ok "已开启访问日志"
+  fi
+  TG_XR=1
+}
+
 notify_show() {
   notify_load
   if ! notify_enabled; then info "当前状态：未启用"; return; fi
@@ -2368,6 +2560,7 @@ notify_show() {
   info "异常告警：$([[ $TG_ALERT == 1 ]] && echo "开$( ((TG_QUOTA_GB > 0)) && echo "，月流量 ${TG_QUOTA_GB} GB（每月 $TG_BILL_DAY 日重置）")" || echo 关)"
   info "开机通知：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
   info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "开（每天 $TG_DAILY_AT $(notify_tz1)）" || echo 关)"
+  xui_installed && info "代理用户监控（3x-ui）：$([[ $TG_XR == 1 ]] && echo "开${TG_XR_SKIP:+，不监控 $TG_XR_SKIP}" || echo 关)"
 }
 
 notify_menu() {
@@ -2389,6 +2582,7 @@ notify_menu() {
     notify_ask_alert || return 1
     confirm "开启开机通知（并报告上次是否正常关机）？" Y && TG_BOOT=1
     notify_ask_daily || return 1
+    if xui_installed; then notify_ask_xray || return 1; fi
     notify_save
     notify_apply
     ok "已启用"
@@ -2406,6 +2600,7 @@ notify_menu() {
   ui_item 8 "立即发送一次每日摘要"
   ui_item 9 "查看监控状态（服务、本期流量）"
   ui_item 10 "全部停用并删除"
+  ui_item 11 "代理用户滥用监控（3x-ui：扫描、BT / 邮件、共享、流量）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
@@ -2430,6 +2625,7 @@ notify_menu() {
     8) "$NOTIFY_SCRIPT" daily && ok "已发送（静音推送，在 Telegram 里查看）" || err "发送失败"; return ;;
     9) "$NOTIFY_SCRIPT" status; return ;;
     10) confirm "停用全部 Telegram 通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
+    11) notify_ask_xray || return 1 ;;
     *) return ;;
   esac
   notify_save
@@ -3635,6 +3831,7 @@ readonly XUI_CONF=$STATE_DIR/xui.conf
 # Alpine 的 nginx.conf 只 include http.d/*.conf
 readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
 readonly XUI_ACME=/var/www/acme
+readonly XUI_ACCESS_LOG=/var/log/x-ui/access.log
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -4067,6 +4264,21 @@ xui_db_set() {  # key value
 
 xui_sql() { sqlite3 -cmd '.timeout 5000' -separator $'\t' "$XUI_DB" "$1" 2>/dev/null; }
 
+# Xray 访问日志路径（模板里的 log.access；none / 空 = 未开启）。面板从没保存过 Xray 设置时库里没有模板，返回空
+xui_access_log_get() {
+  xui_sql "SELECT json_extract(value, '\$.log.access') FROM settings WHERE key='xrayTemplateConfig' AND json_valid(value);"
+}
+xui_access_log_set() {  # 路径 | none：写进模板后重启 x-ui 生效
+  local n
+  [[ $1 == none ]] || mkdir -p "$(dirname "$1")"
+  n=$(xui_sql "UPDATE settings SET value = json_set(value, '\$.log.access', '$1')
+    WHERE key='xrayTemplateConfig' AND json_valid(value); SELECT changes();")
+  ((${n:-0} > 0)) || return 1
+  svc_restart "$XUI_UNIT"
+  sleep 2
+  xui_active
+}
+
 # 订阅里节点显示的名字：入站备注 + 剩余流量
 readonly XUI_REMARK_TPL='{{INBOUND}}|🫠{{TRAFFIC_LEFT}}'
 
@@ -4446,6 +4658,7 @@ xui_menu() {
   ui_item 5 "重新生成伪装站"
   ui_item 6 "状态与日志"
   ui_item 7 "卸载"
+  ui_item 8 "代理用户滥用监控（Telegram 告警）"
   local c
   ui_prompt c
   case $c in
@@ -4456,6 +4669,11 @@ xui_menu() {
     5) xui_ready && xui_gen_site "$(xui_site)" ;;
     6) xui_status ;;
     7) xui_uninstall ;;
+    8)
+      xui_installed || { err "3x-ui 未安装"; return 1; }
+      notify_load
+      notify_enabled || { err "先在菜单 15 配置 Telegram 通知"; return 1; }
+      notify_ask_xray && notify_save && notify_apply && ok "已保存" ;;
   esac
 }
 

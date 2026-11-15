@@ -14,6 +14,7 @@ readonly XUI_CONF=$STATE_DIR/xui.conf
 # Alpine 的 nginx.conf 只 include http.d/*.conf
 readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
 readonly XUI_ACME=/var/www/acme
+readonly XUI_ACCESS_LOG=/var/log/x-ui/access.log
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -423,6 +424,21 @@ xui_db_set() {  # key value
 
 xui_sql() { sqlite3 -cmd '.timeout 5000' -separator $'\t' "$XUI_DB" "$1" 2>/dev/null; }
 
+# Xray 访问日志路径（模板里的 log.access；none / 空 = 未开启）。面板从没保存过 Xray 设置时库里没有模板，返回空
+xui_access_log_get() {
+  xui_sql "SELECT json_extract(value, '\$.log.access') FROM settings WHERE key='xrayTemplateConfig' AND json_valid(value);"
+}
+xui_access_log_set() {  # 路径 | none：写进模板后重启 x-ui 生效
+  local n
+  [[ $1 == none ]] || mkdir -p "$(dirname "$1")"
+  n=$(xui_sql "UPDATE settings SET value = json_set(value, '\$.log.access', '$1')
+    WHERE key='xrayTemplateConfig' AND json_valid(value); SELECT changes();")
+  ((${n:-0} > 0)) || return 1
+  svc_restart "$XUI_UNIT"
+  sleep 2
+  xui_active
+}
+
 # 订阅里节点显示的名字：入站备注 + 剩余流量
 readonly XUI_REMARK_TPL='{{INBOUND}}|🫠{{TRAFFIC_LEFT}}'
 
@@ -802,6 +818,7 @@ xui_menu() {
   ui_item 5 "重新生成伪装站"
   ui_item 6 "状态与日志"
   ui_item 7 "卸载"
+  ui_item 8 "代理用户滥用监控（Telegram 告警）"
   local c
   ui_prompt c
   case $c in
@@ -812,6 +829,11 @@ xui_menu() {
     5) xui_ready && xui_gen_site "$(xui_site)" ;;
     6) xui_status ;;
     7) xui_uninstall ;;
+    8)
+      xui_installed || { err "3x-ui 未安装"; return 1; }
+      notify_load
+      notify_enabled || { err "先在菜单 15 配置 Telegram 通知"; return 1; }
+      notify_ask_xray && notify_save && notify_apply && ok "已保存" ;;
   esac
 }
 
