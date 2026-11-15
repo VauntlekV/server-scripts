@@ -307,8 +307,61 @@ bbr_upload_mbps() {
   awk -v v="${v:-0}" 'BEGIN { m = int(v * 8 / 1000000); if (m >= 1) print m }'
 }
 
+# ---- 调优前后对比
+# 字节数转成易读形式：整 MB 显示 16MB，其它按 KB
+bbr_hbytes() {
+  awk -v b="$1" 'BEGIN {
+    if (b !~ /^[0-9]+$/) { print (b == "" ? "?" : b); exit }
+    if (b >= 1048576 && b % 1048576 == 0) printf "%dMB\n", b / 1048576
+    else if (b >= 1048576) printf "%.1fMB\n", b / 1048576
+    else printf "%dKB\n", b / 1024 }'
+}
+
+# 当前设置快照：每行「项目|值」
+bbr_snapshot() {
+  local p v
+  p=$(bbr_profile)
+  echo "方案|$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
+  echo "拥塞控制|$(cc_now)"
+  echo "队列|$(sysctl -n net.core.default_qdisc 2>/dev/null)"
+  echo "单连接读缓冲上限|$(bbr_hbytes "$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null | awk '{print $3}')")"
+  echo "单连接写缓冲上限|$(bbr_hbytes "$(sysctl -n net.ipv4.tcp_wmem 2>/dev/null | awk '{print $3}')")"
+  echo "rmem_max / wmem_max|$(bbr_hbytes "$(sysctl -n net.core.rmem_max 2>/dev/null)") / $(bbr_hbytes "$(sysctl -n net.core.wmem_max 2>/dev/null)")"
+  v=$(sysctl -n net.ipv4.tcp_notsent_lowat 2>/dev/null)
+  echo "发送队列阈值|$([[ $v == 4294967295 ]] && echo 不限 || bbr_hbytes "$v")"
+  v=$(sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null)
+  echo "空闲后重新慢启动|$(case $v in 0) echo 关 ;; 1) echo 开 ;; *) echo "${v:-?}" ;; esac)"
+  v=$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null)
+  echo "MTU 探测|$(case $v in 0) echo 关 ;; 1) echo 遇到黑洞时 ;; 2) echo 始终 ;; *) echo "${v:-?}" ;; esac)"
+  v=$(sysctl -n net.ipv4.tcp_fastopen 2>/dev/null)
+  echo "TCP Fast Open|$(case $v in 0) echo 关 ;; 1) echo 仅客户端 ;; 2) echo 仅服务端 ;; 3) echo 双向 ;; *) echo "${v:-?}" ;; esac)"
+  echo "连接队列 somaxconn|$(sysctl -n net.core.somaxconn 2>/dev/null)"
+  v=$(bbr_cwnd_now)
+  echo "初始拥塞窗口|${v:-10（默认）}"
+}
+
+# 对比表：bbr_diff_show 前快照 后快照（同顺序）。变了的项高亮，没变的暗色
+bbr_diff_show() {
+  local -a a b
+  local i name va vb pad1 pad2 n=0
+  mapfile -t a <<<"$1"; mapfile -t b <<<"$2"
+  title "调优前后对比"
+  for i in "${!a[@]}"; do
+    name=${a[$i]%%|*} va=${a[$i]#*|} vb=${b[$i]#*|}
+    str_width "$name"; printf -v pad1 '%*s' $((REPLY < 20 ? 20 - REPLY : 1)) ''
+    str_width "$va"; printf -v pad2 '%*s' $((REPLY < 16 ? 16 - REPLY : 1)) ''
+    if [[ $va == "$vb" ]]; then
+      echo "   ${C_D}${name}${pad1}${va}${pad2}  （不变）${C_0}"
+    else
+      echo "   ${name}${pad1}${C_D}${va}${C_0}${pad2}→ ${C_G}${C_W}${vb}${C_0}"
+      n=$((n + 1))
+    fi
+  done
+  echo "   ${C_D}共 $n 项有变化${C_0}"
+}
+
 bbr_auto() {  # bbr_auto v1|v3
-  local mem res rtt loss ok bw line
+  local mem res rtt loss ok bw line before
   if [[ $1 == v3 ]]; then
     if ! bbr_is_xanmod; then
       if [[ -n $(bbr_xm_pkgs) ]]; then warn "XanMod 内核已安装但还没启用，重启后再选此项"; return 1; fi
@@ -321,6 +374,7 @@ bbr_auto() {  # bbr_auto v1|v3
     err "当前运行的是 XanMod 内核（bbr 即 BBRv3）；要用 BBRv1，请先在本菜单卸载 BBRv3 内核"; return 1
   fi
   mem=$(mem_mb)
+  before=$(bbr_snapshot)
   info "测到国内三网的延迟（TcpQuality 节点：${BBR_PROBE_PROV// / / }）..."
   res=$(bbr_probe_targets | bbr_probe_all)
   read -r rtt loss ok <<<"$(bbr_rtt_summary <<<"$res")"
@@ -343,6 +397,7 @@ bbr_auto() {  # bbr_auto v1|v3
   bbr_apply auto "$mem" "$bw" "$rtt" || return 1
   info "握手丢包 ${loss}% → 初始拥塞窗口取 $(bbr_cwnd_pick "$loss")"
   bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始拥塞窗口没设上，不影响 BBR 方案"
+  bbr_diff_show "$before" "$(bbr_snapshot)"
   return 0
 }
 

@@ -344,3 +344,7 @@ eq "bbr_cwnd_pick 高丢包" 16 "$(bbr_cwnd_pick 29)"
 eq "bbr_rtt_summary 无有效样本的点不参与延迟" "94 50 1" "$(printf '%s\n' '北京 电信 94 0' '北京 移动 - 3' | bbr_rtt_summary)"
 for v in 4.13.0 5.10.0-30-amd64 6.12.117+deb13-amd64 6.18.63-x64v3-xanmod1; do bbr_kernel_ge 4 13 "$v" && T "bbr_kernel_ge 4.13：$v" || F "bbr_kernel_ge 4.13：$v" "应为真"; done
 for v in 4.9.0-19-amd64 4.12.14 3.10.0-1160.el7.x86_64; do bbr_kernel_ge 4 13 "$v" && F "bbr_kernel_ge 4.13：$v" "应为假" || T "bbr_kernel_ge 4.13：$v 拒绝"; done
+eq "bbr_hbytes" "16MB|6.5MB|208KB|不限|?" "$(bbr_hbytes 16777216)|$(bbr_hbytes 6815744)|$(bbr_hbytes 212992)|$(bbr_hbytes 不限)|$(bbr_hbytes "")"
+out=$(bbr_diff_show $'方案|未设置\n拥塞控制|bbr' $'方案|自动 553Mbps/95ms\n拥塞控制|bbr' | sed 's/\x1b\[[0-9;]*m//g')
+[[ $out == *"方案"*"未设置"*"→ 自动 553Mbps/95ms"* && $out == *"拥塞控制"*"（不变）"* && $out == *"共 1 项有变化"* ]] &&
+  T "bbr_diff_show" || F "bbr_diff_show" "$out"
