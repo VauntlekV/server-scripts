@@ -15,6 +15,10 @@ readonly XUI_CONF=$STATE_DIR/xui.conf
 readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
 readonly XUI_ACME=/var/www/acme
 readonly XUI_ACCESS_LOG=/var/log/x-ui/access.log
+readonly XUI_GEO_UNIT=server-harden-geo-update
+readonly XUI_GEO_UPDATER=/usr/local/sbin/$XUI_GEO_UNIT
+readonly XUI_GEO_STAMP=$STATE_DIR/geo-updated
+readonly XUI_GEO_AT=04:30 XUI_GEO_TZ=Asia/Shanghai   # 国内凌晨，重启 x-ui 影响最小
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -491,6 +495,161 @@ xui_reset_login() {
   echo "  密码：  $p"
 }
 
+# ---- 拦截规则与规则库自动更新 ----
+# 在 Xray 模板的路由里加几条 → blocked 的规则（ruleTag 以 server-harden- 开头，便于识别和删除），放在 api 规则之后，
+# 对所有用户生效；已有内容相同的 blocked 规则（面板里手工加的）不重复添加。恶意 / 钓鱼 / 挖矿列表来自 chocolate4u 的
+# geosite_IR.dat / geoip_IR.dat（3x-ui 自带），规则库由定时任务每周更新，校验通过才替换。
+xui_block_rules() {
+  cat <<'EOF'
+[{"type":"field","ruleTag":"server-harden-private","outboundTag":"blocked","ip":["geoip:private"]},
+ {"type":"field","ruleTag":"server-harden-bt","outboundTag":"blocked","protocol":["bittorrent"]},
+ {"type":"field","ruleTag":"server-harden-smtp","outboundTag":"blocked","port":"25,465,587"},
+ {"type":"field","ruleTag":"server-harden-threat-domain","outboundTag":"blocked",
+  "domain":["ext:geosite_IR.dat:malware","ext:geosite_IR.dat:phishing","ext:geosite_IR.dat:cryptominers"]},
+ {"type":"field","ruleTag":"server-harden-threat-ip","outboundTag":"blocked",
+  "ip":["ext:geoip_IR.dat:malware","ext:geoip_IR.dat:phishing"]}]
+EOF
+}
+
+# jq：去掉旧的 server-harden- 规则，再把 $new 中还没有等价规则的插到 api 规则之后；没有 blocked 出站时补一个
+readonly XUI_RULES_JQ='
+  def core: del(.ruleTag, .type, .enabled);
+  [(.routing.rules // [])[] | select((.ruleTag // "") | startswith("server-harden-") | not)] as $rest
+  | [$new[] | . as $n
+      | select(any($rest[]; .outboundTag == "blocked" and .enabled != false and core == ($n | core)) | not)] as $add
+  | .routing.rules = [$rest[] | select(.outboundTag == "api")] + $add + [$rest[] | select(.outboundTag != "api")]
+  | if ($add | length) == 0 or any(.outbounds[]?; .tag == "blocked") then .
+    else .outbounds += [{"tag": "blocked", "protocol": "blackhole", "settings": {}}] end'
+
+xui_xray() { echo "$XUI_DIR/bin/xray-linux-$(xui_arch)"; }
+
+xui_rules_count() {
+  xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';" |
+    jq '[.routing.rules[]? | select((.ruleTag // "") | startswith("server-harden-"))] | length' 2>/dev/null || echo 0
+}
+
+# xui_rules_apply on|off：改模板前先把同样的改动套到当前运行配置上，用 xray -test 试加载，通过才写库并重启
+xui_rules_apply() {
+  local new tpl cfg out
+  [[ $1 == on ]] && new=$(xui_block_rules) || new='[]'
+  tpl=$(xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';")
+  [[ -n $tpl ]] || { err "库里没有 Xray 模板：先在面板「Xray 配置」里保存一次"; return 1; }
+  tpl=$(jq -c --argjson new "$new" "$XUI_RULES_JQ" <<<"$tpl") || { err "处理 Xray 模板失败"; return 1; }
+  if [[ -s $XUI_DIR/bin/config.json ]]; then
+    cfg=$(mktemp)
+    if ! jq --argjson new "$new" "$XUI_RULES_JQ" "$XUI_DIR/bin/config.json" >"$cfg" ||
+      ! out=$(XRAY_LOCATION_ASSET=$XUI_DIR/bin "$(xui_xray)" run -test -c "$cfg" 2>&1); then
+      rm -f "$cfg"
+      err "新规则校验未通过，未修改："; tail -n 3 <<<"${out:-}" | sed 's/^/    /'
+      return 1
+    fi
+    rm -f "$cfg"
+  fi
+  xui_sql "UPDATE settings SET value='${tpl//\'/\'\'}' WHERE key='xrayTemplateConfig';" >/dev/null
+  svc_restart "$XUI_UNIT"
+  sleep 2
+  xui_active || { err "x-ui 重启失败"; svc_logs "$XUI_UNIT" 10 | sed 's/^/    /'; return 1; }
+}
+
+tpl_xui_geo_update() {
+  cat <<'__TPL__'
+#@embed templates/xui-geo-update.sh
+__TPL__
+}
+
+# xui_geo_timer on|off：每天 04:30（北京时间）触发，更新脚本自己按「距上次成功 6 天」限成每周一次
+xui_geo_timer() {
+  local sd=/etc/systemd/system/$XUI_GEO_UNIT
+  if [[ $1 == off ]]; then
+    if ((IS_ALPINE)); then cron_set "$XUI_GEO_UNIT" ""
+    elif [[ -f $sd.timer ]]; then systemctl disable --now "$XUI_GEO_UNIT.timer" &>/dev/null; rm -f "$sd.timer" "$sd.service"; svc_daemon_reload
+    fi
+    rm -f "$XUI_GEO_UPDATER" "$XUI_GEO_STAMP"
+    return 0
+  fi
+  tpl_write "$XUI_GEO_UPDATER" tpl_render xui_geo_update DIR="$XUI_DIR/bin" XRAY="$(xui_xray)" NOTIFY="$NOTIFY_SCRIPT" \
+    STAMP="$XUI_GEO_STAMP" RESTART="$( ((IS_ALPINE)) && echo "rc-service $XUI_UNIT restart" || echo "systemctl restart $XUI_UNIT")" || return 1
+  chmod 700 "$XUI_GEO_UPDATER"
+  if ((IS_ALPINE)); then
+    cron_set "$XUI_GEO_UNIT" "$(cron_daily_at "$XUI_GEO_AT" "$XUI_GEO_TZ" "$XUI_GEO_UPDATER") >/dev/null 2>&1"
+    return 0
+  fi
+  cat >"$sd.service" <<EOF
+# 由 v（server-harden） 生成：更新 3x-ui 规则库
+[Unit]
+Description=server-harden 3x-ui geo rule update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$XUI_GEO_UPDATER
+Nice=19
+IOSchedulingClass=idle
+EOF
+  cat >"$sd.timer" <<EOF
+# 由 v（server-harden） 生成：每天 $XUI_GEO_AT（$XUI_GEO_TZ）检查，距上次更新满 6 天才更新
+[Unit]
+Description=server-harden 3x-ui geo rule update (weekly)
+
+[Timer]
+OnCalendar=*-*-* $XUI_GEO_AT:00 $XUI_GEO_TZ
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  svc_daemon_reload
+  systemctl enable --now "$XUI_GEO_UNIT.timer" &>/dev/null
+}
+
+xui_rules_status() {
+  local n f
+  n=$(xui_rules_count)
+  info "拦截规则：$( ((n > 0)) && echo "已加 $n 条（与面板里已有的相同规则不重复）" || echo 未开启)"
+  info "规则库自动更新：$([[ -x $XUI_GEO_UPDATER ]] && echo "开（每周，北京时间凌晨 $XUI_GEO_AT 前后）" || echo 关)$(
+    [[ -f $XUI_GEO_STAMP ]] && echo "，上次 $(date -r "$XUI_GEO_STAMP" '+%F %H:%M')")"
+  for f in geoip geosite geoip_IR geosite_IR; do
+    [[ -f $XUI_DIR/bin/$f.dat ]] && echo "    $f.dat  $(date -r "$XUI_DIR/bin/$f.dat" +%F)  $(du -h "$XUI_DIR/bin/$f.dat" | cut -f1)"
+  done
+  return 0
+}
+
+xui_rules_enable() {
+  pkg_install curl jq sqlite3 || return 1
+  xui_geo_timer on || return 1
+  info "先更新一次规则库（约 50 MB，有变化会重启 x-ui）…"
+  "$XUI_GEO_UPDATER" --force | sed 's/^/    /'
+  xui_rules_apply on || return 1
+  ok "已开启：拦截规则 $(xui_rules_count) 条，规则库每周自动更新"
+}
+
+xui_rules_menu() {
+  title "拦截规则与规则库自动更新"
+  cat <<'EOF'
+  对所有用户拦截：内网地址、BT、邮件端口（25 / 465 / 587）、恶意软件 / 钓鱼 / 挖矿的域名与 IP，
+  后两项列表来自 chocolate4u/Iran-v2ray-rules（3x-ui 自带的 _IR 规则库）。规则库（含 Loyalsoldier 的
+  geoip / geosite）每周自动更新，新文件经 xray 校验通过才替换并重启 x-ui，结果推送到 Telegram 通知。
+EOF
+  xui_rules_status
+  echo
+  ui_item 1 "开启 / 重新应用"
+  ui_item 2 "立即更新规则库"
+  ui_item 3 "关闭（删除本脚本加的规则，停止自动更新）"
+  local c
+  ui_prompt c
+  case $c in
+    1) xui_rules_enable ;;
+    2)
+      [[ -x $XUI_GEO_UPDATER ]] || { err "未开启自动更新，请先选 1"; return 1; }
+      "$XUI_GEO_UPDATER" --force ;;
+    3)
+      confirm "删除本脚本加的拦截规则并停止自动更新（会重启 x-ui）？" N || return
+      xui_rules_apply off && xui_geo_timer off && ok "已关闭" ;;
+  esac
+}
+
 # ---- 经面板 API 自动建入站与客户端 ----
 # 用 x-ui CLI 签一个临时 admin API token（Bearer 免 CSRF），建完立即删除
 readonly XUI_TOKEN_NAME=server-harden-setup
@@ -731,6 +890,7 @@ EOF
     info "沿用已有面板数据库与登录账号（忘记密码可在菜单中重置）"
   fi
   xui_provision || return 1
+  confirm "加拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿）并每周自动更新规则库？" Y && xui_rules_enable
   xui_info
 }
 
@@ -783,6 +943,7 @@ xui_uninstall() {
   confirm "停止并删除 3x-ui 程序与本脚本的 nginx 配置？" N || return
   xui_load
   svc_disable_now "$XUI_UNIT"
+  xui_geo_timer off
   rm -f "$XUI_UNIT_FILE"
   svc_daemon_reload
   rm -rf "$XUI_DIR"
@@ -819,6 +980,7 @@ xui_menu() {
   ui_item 6 "状态与日志"
   ui_item 7 "卸载"
   ui_item 8 "代理用户滥用监控（Telegram 告警）"
+  ui_item 9 "拦截规则与规则库自动更新（恶意 / 钓鱼 / 挖矿 / BT / 邮件）"
   local c
   ui_prompt c
   case $c in
@@ -834,6 +996,7 @@ xui_menu() {
       notify_load
       notify_enabled || { err "先在菜单 15 配置 Telegram 通知"; return 1; }
       notify_ask_xray && notify_save && notify_apply && ok "已保存" ;;
+    9) if xui_installed; then xui_rules_menu; else err "3x-ui 未安装"; fi ;;
   esac
 }
 

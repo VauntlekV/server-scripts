@@ -339,7 +339,15 @@ readonly XR_COOL=21600      # 同一用户同一类告警 6 小时内只推一�
 readonly XR_MAXREAD=33554432  # 单次最多读 32 MB（定时器停过很久时只看最近的）
 
 xr_key() { echo "${1//[^A-Za-z0-9_.@-]/_}"; }
-xr_skip() { [[ " ${TG_XR_SKIP:-} " == *" $1 "* ]]; }
+xr_skip() { [[ " ${XR_SKIP:-} " == *" $1 "* ]]; }
+
+# 不监控的用户：配置里的名单 + 3x-ui 里备注含 #self 的客户端（每次检查现查，面板里改了立即生效）
+xr_skip_list() {
+  local self=""
+  [[ -r ${XUI_DB:-} ]] && self=$(sqlite3 -readonly -cmd '.timeout 5000' "$XUI_DB" \
+    "SELECT email FROM clients WHERE comment LIKE '%#self%';" 2>/dev/null | paste -sd' ')
+  echo "${TG_XR_SKIP:-} $self"
+}
 xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
 
 # 算出上次检查以来新增的日志范围（XR_FROM 起 XR_LEN 字节）；首次只记下位置，不回看旧日志。
@@ -360,7 +368,7 @@ xr_range() {
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
 # 每个用户输出一行：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
 xr_scan() {
-  awk -v skip=" ${TG_XR_SKIP:-} " '
+  awk -v skip=" ${XR_SKIP:-} " '
     function top(e, arr, keys,   k, p, best, bv, out, n, i, used) {
       out = ""
       for (n = 0; n < 5; n++) {
@@ -405,7 +413,8 @@ xr_scan() {
 
 chk_xray() {
   local -A msg=() kinds=()
-  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN
+  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN XR_SKIP
+  XR_SKIP=$(xr_skip_list)
   xr_range
   while IFS=$'\t' read -r e n ns np nh nb tp bp bx; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
@@ -617,7 +626,9 @@ status() {
   if [[ ${TG_XR:-0} == 1 ]]; then
     echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
     echo "  阈值（每次检查之间）：目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源 IP ≥${TG_XR_SRC:-5}、流量 ≥${TG_XR_GB:-10} GB"
-    echo "  不监控：${TG_XR_SKIP:-无}"
+    local XR_SKIP
+    XR_SKIP=$(xr_skip_list)
+    echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
     if [[ -r ${TG_XR_LOG:-} ]]; then
       echo "  访问日志最近 20000 行按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
@@ -680,6 +691,12 @@ main() {
     check) check ;;
     daily) daily ;;
     status) status ;;
+    # msg loud|silent 标题 正文：给其它 v 组件（如规则库更新）发通知，统一加主机名、分隔线与时间
+    msg) send "${3:-通知} · $(host)
+--
+${4:-}
+--
+🕐 $(fmt_time)" "$([[ ${2:-} == silent ]] && echo 1)" ;;
     boot) [[ ${TG_BOOT:-0} == 1 ]] && boot ;;
     shutdown) date +%s >"$STATE/shutdown" ;;
     test) send "🧪 测试消息 · $(host)

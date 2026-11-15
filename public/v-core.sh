@@ -1925,7 +1925,15 @@ readonly XR_COOL=21600      # 同一用户同一类告警 6 小时内只推一�
 readonly XR_MAXREAD=33554432  # 单次最多读 32 MB（定时器停过很久时只看最近的）
 
 xr_key() { echo "${1//[^A-Za-z0-9_.@-]/_}"; }
-xr_skip() { [[ " ${TG_XR_SKIP:-} " == *" $1 "* ]]; }
+xr_skip() { [[ " ${XR_SKIP:-} " == *" $1 "* ]]; }
+
+# 不监控的用户：配置里的名单 + 3x-ui 里备注含 #self 的客户端（每次检查现查，面板里改了立即生效）
+xr_skip_list() {
+  local self=""
+  [[ -r ${XUI_DB:-} ]] && self=$(sqlite3 -readonly -cmd '.timeout 5000' "$XUI_DB" \
+    "SELECT email FROM clients WHERE comment LIKE '%#self%';" 2>/dev/null | paste -sd' ')
+  echo "${TG_XR_SKIP:-} $self"
+}
 xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
 
 # 算出上次检查以来新增的日志范围（XR_FROM 起 XR_LEN 字节）；首次只记下位置，不回看旧日志。
@@ -1946,7 +1954,7 @@ xr_range() {
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
 # 每个用户输出一行：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
 xr_scan() {
-  awk -v skip=" ${TG_XR_SKIP:-} " '
+  awk -v skip=" ${XR_SKIP:-} " '
     function top(e, arr, keys,   k, p, best, bv, out, n, i, used) {
       out = ""
       for (n = 0; n < 5; n++) {
@@ -1991,7 +1999,8 @@ xr_scan() {
 
 chk_xray() {
   local -A msg=() kinds=()
-  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN
+  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN XR_SKIP
+  XR_SKIP=$(xr_skip_list)
   xr_range
   while IFS=$'\t' read -r e n ns np nh nb tp bp bx; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
@@ -2203,7 +2212,9 @@ status() {
   if [[ ${TG_XR:-0} == 1 ]]; then
     echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
     echo "  阈值（每次检查之间）：目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源 IP ≥${TG_XR_SRC:-5}、流量 ≥${TG_XR_GB:-10} GB"
-    echo "  不监控：${TG_XR_SKIP:-无}"
+    local XR_SKIP
+    XR_SKIP=$(xr_skip_list)
+    echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
     if [[ -r ${TG_XR_LOG:-} ]]; then
       echo "  访问日志最近 20000 行按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
@@ -2266,6 +2277,12 @@ main() {
     check) check ;;
     daily) daily ;;
     status) status ;;
+    # msg loud|silent 标题 正文：给其它 v 组件（如规则库更新）发通知，统一加主机名、分隔线与时间
+    msg) send "${3:-通知} · $(host)
+--
+${4:-}
+--
+🕐 $(fmt_time)" "$([[ ${2:-} == silent ]] && echo 1)" ;;
     boot) [[ ${TG_BOOT:-0} == 1 ]] && boot ;;
     shutdown) date +%s >"$STATE/shutdown" ;;
     test) send "🧪 测试消息 · $(host)
@@ -2599,11 +2616,11 @@ notify_ask_xray() {
   按用户（3x-ui 客户端）读 Xray 访问日志和流量，每 5 分钟检查一次，发现以下情况推送 Telegram（只告警，不封禁）：
     扫描：两次检查之间连了大量不同 IP / 端口     拦截：频繁撞到屏蔽规则（BT、邮件端口、内网）
     共享：来源 IP 过多（链接可能被分享 / 转卖）  流量：两次检查之间流量过大
-  同一用户同一类告警 6 小时内只推一次；自己的用户可以排除
+  同一用户同一类告警 6 小时内只推一次。自己的客户端在 3x-ui 面板里备注写 #self 即自动排除
 EOF
   if ! confirm "开启代理用户监控？" Y; then notify_xray_off; return 0; fi
   info "现有用户：$(xui_sql "SELECT email FROM clients ORDER BY id;" | paste -sd' ' | sed 's/^$/无/')"
-  read -rp "不监控的用户（空格分隔，- 清空）[${TG_XR_SKIP:-无}]: " v
+  read -rp "另外不监控的用户（空格分隔，- 清空；也可在面板备注写 #self）[${TG_XR_SKIP:-无}]: " v
   if [[ $v == - ]]; then TG_XR_SKIP=""
   elif [[ -n $v ]]; then
     for u in $v; do [[ $u =~ ^[^[:space:]\'\"]+$ ]] && users+=("$u"); done
@@ -3912,6 +3929,10 @@ readonly XUI_CONF=$STATE_DIR/xui.conf
 readonly XUI_NGINX=$( ((IS_ALPINE)) && echo /etc/nginx/http.d || echo /etc/nginx/conf.d)/server-harden-xui.conf
 readonly XUI_ACME=/var/www/acme
 readonly XUI_ACCESS_LOG=/var/log/x-ui/access.log
+readonly XUI_GEO_UNIT=server-harden-geo-update
+readonly XUI_GEO_UPDATER=/usr/local/sbin/$XUI_GEO_UNIT
+readonly XUI_GEO_STAMP=$STATE_DIR/geo-updated
+readonly XUI_GEO_AT=04:30 XUI_GEO_TZ=Asia/Shanghai   # 国内凌晨，重启 x-ui 影响最小
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -4411,6 +4432,225 @@ xui_reset_login() {
   echo "  密码：  $p"
 }
 
+# ---- 拦截规则与规则库自动更新 ----
+# 在 Xray 模板的路由里加几条 → blocked 的规则（ruleTag 以 server-harden- 开头，便于识别和删除），放在 api 规则之后，
+# 对所有用户生效；已有内容相同的 blocked 规则（面板里手工加的）不重复添加。恶意 / 钓鱼 / 挖矿列表来自 chocolate4u 的
+# geosite_IR.dat / geoip_IR.dat（3x-ui 自带），规则库由定时任务每周更新，校验通过才替换。
+xui_block_rules() {
+  cat <<'EOF'
+[{"type":"field","ruleTag":"server-harden-private","outboundTag":"blocked","ip":["geoip:private"]},
+ {"type":"field","ruleTag":"server-harden-bt","outboundTag":"blocked","protocol":["bittorrent"]},
+ {"type":"field","ruleTag":"server-harden-smtp","outboundTag":"blocked","port":"25,465,587"},
+ {"type":"field","ruleTag":"server-harden-threat-domain","outboundTag":"blocked",
+  "domain":["ext:geosite_IR.dat:malware","ext:geosite_IR.dat:phishing","ext:geosite_IR.dat:cryptominers"]},
+ {"type":"field","ruleTag":"server-harden-threat-ip","outboundTag":"blocked",
+  "ip":["ext:geoip_IR.dat:malware","ext:geoip_IR.dat:phishing"]}]
+EOF
+}
+
+# jq：去掉旧的 server-harden- 规则，再把 $new 中还没有等价规则的插到 api 规则之后；没有 blocked 出站时补一个
+readonly XUI_RULES_JQ='
+  def core: del(.ruleTag, .type, .enabled);
+  [(.routing.rules // [])[] | select((.ruleTag // "") | startswith("server-harden-") | not)] as $rest
+  | [$new[] | . as $n
+      | select(any($rest[]; .outboundTag == "blocked" and .enabled != false and core == ($n | core)) | not)] as $add
+  | .routing.rules = [$rest[] | select(.outboundTag == "api")] + $add + [$rest[] | select(.outboundTag != "api")]
+  | if ($add | length) == 0 or any(.outbounds[]?; .tag == "blocked") then .
+    else .outbounds += [{"tag": "blocked", "protocol": "blackhole", "settings": {}}] end'
+
+xui_xray() { echo "$XUI_DIR/bin/xray-linux-$(xui_arch)"; }
+
+xui_rules_count() {
+  xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';" |
+    jq '[.routing.rules[]? | select((.ruleTag // "") | startswith("server-harden-"))] | length' 2>/dev/null || echo 0
+}
+
+# xui_rules_apply on|off：改模板前先把同样的改动套到当前运行配置上，用 xray -test 试加载，通过才写库并重启
+xui_rules_apply() {
+  local new tpl cfg out
+  [[ $1 == on ]] && new=$(xui_block_rules) || new='[]'
+  tpl=$(xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';")
+  [[ -n $tpl ]] || { err "库里没有 Xray 模板：先在面板「Xray 配置」里保存一次"; return 1; }
+  tpl=$(jq -c --argjson new "$new" "$XUI_RULES_JQ" <<<"$tpl") || { err "处理 Xray 模板失败"; return 1; }
+  if [[ -s $XUI_DIR/bin/config.json ]]; then
+    cfg=$(mktemp)
+    if ! jq --argjson new "$new" "$XUI_RULES_JQ" "$XUI_DIR/bin/config.json" >"$cfg" ||
+      ! out=$(XRAY_LOCATION_ASSET=$XUI_DIR/bin "$(xui_xray)" run -test -c "$cfg" 2>&1); then
+      rm -f "$cfg"
+      err "新规则校验未通过，未修改："; tail -n 3 <<<"${out:-}" | sed 's/^/    /'
+      return 1
+    fi
+    rm -f "$cfg"
+  fi
+  xui_sql "UPDATE settings SET value='${tpl//\'/\'\'}' WHERE key='xrayTemplateConfig';" >/dev/null
+  svc_restart "$XUI_UNIT"
+  sleep 2
+  xui_active || { err "x-ui 重启失败"; svc_logs "$XUI_UNIT" 10 | sed 's/^/    /'; return 1; }
+}
+
+tpl_xui_geo_update() {
+  cat <<'__TPL__'
+#!/bin/sh
+# 由 v（server-harden） 生成：更新 3x-ui 的规则库（geoip / geosite 及 chocolate4u 的 _IR 版，含恶意 / 钓鱼 / 挖矿列表）
+# 定时器每天触发，距上次成功更新不足 6 天就跳过（即每周一次，错过了第二天补上）；手动更新加 --force。
+# 新文件先和现有规则库一起用 xray -test 校验当前配置，通过才替换并重启 x-ui；下载或校验失败保留旧文件。
+set -u
+dir=@@DIR@@
+xray=@@XRAY@@
+notify=@@NOTIFY@@
+stamp=@@STAMP@@
+
+if [ "${1:-}" != --force ] && [ -f "$stamp" ] &&
+  [ $(($(date +%s) - $(stat -c %Y "$stamp"))) -lt 518400 ]; then
+  exit 0
+fi
+
+say() {  # loud|silent 标题 正文
+  [ -x "$notify" ] && "$notify" msg "$1" "$2" "$3" >/dev/null 2>&1
+  echo "$2：$3"
+}
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -r -f "$tmp"' EXIT
+mkdir "$tmp/assets"
+for f in "$dir"/*.dat; do [ -e "$f" ] && ln -s "$f" "$tmp/assets/"; done
+
+changed="" failed=""
+for item in geoip:Loyalsoldier/v2ray-rules-dat:geoip geosite:Loyalsoldier/v2ray-rules-dat:geosite \
+  geoip_IR:chocolate4u/Iran-v2ray-rules:geoip geosite_IR:chocolate4u/Iran-v2ray-rules:geosite; do
+  name=${item%%:*}; rest=${item#*:}; repo=${rest%:*}; remote=${rest##*:}
+  url="https://github.com/$repo/releases/latest/download/$remote.dat"
+  if ! curl -fsSL --retry 2 --max-time 300 -o "$tmp/$name.dat" "$url" ||
+    [ "$(wc -c <"$tmp/$name.dat")" -lt 100000 ]; then
+    failed="$failed $name"; rm -f "$tmp/$name.dat"; continue
+  fi
+  if cmp -s "$tmp/$name.dat" "$dir/$name.dat"; then rm -f "$tmp/$name.dat"; continue; fi
+  rm -f "$tmp/assets/$name.dat"
+  cp "$tmp/$name.dat" "$tmp/assets/$name.dat"
+  changed="$changed $name"
+done
+
+if [ -n "$failed" ] && [ -z "$changed" ]; then
+  say loud "🟠 规则库更新失败" "❌ 下载失败：$failed
+💡 GitHub 不通或限流，下次定时会重试，也可手动：$0 --force"
+  exit 1
+fi
+
+if [ -n "$changed" ]; then
+  if ! out=$(XRAY_LOCATION_ASSET="$tmp/assets" "$xray" run -test -c "$dir/config.json" 2>&1); then
+    say loud "🟠 规则库更新失败" "⚠️ 新规则库校验未通过，未替换：$changed
+📝 $(echo "$out" | tail -n 2 | cut -c1-200 | tr -d '`')"
+    exit 1
+  fi
+  for name in $changed; do
+    cp "$tmp/$name.dat" "$dir/.$name.dat.new" && mv -f "$dir/.$name.dat.new" "$dir/$name.dat"
+  done
+  @@RESTART@@
+fi
+touch "$stamp"
+if [ -n "$changed" ]; then
+  say silent "🌐 规则库已更新" "📦 已更新：$changed$([ -n "$failed" ] && echo "
+❌ 下载失败：$failed")
+🔄 x-ui 已重启"
+else
+  echo "规则库已是最新$([ -n "$failed" ] && echo "（下载失败：$failed）")"
+fi
+__TPL__
+}
+
+# xui_geo_timer on|off：每天 04:30（北京时间）触发，更新脚本自己按「距上次成功 6 天」限成每周一次
+xui_geo_timer() {
+  local sd=/etc/systemd/system/$XUI_GEO_UNIT
+  if [[ $1 == off ]]; then
+    if ((IS_ALPINE)); then cron_set "$XUI_GEO_UNIT" ""
+    elif [[ -f $sd.timer ]]; then systemctl disable --now "$XUI_GEO_UNIT.timer" &>/dev/null; rm -f "$sd.timer" "$sd.service"; svc_daemon_reload
+    fi
+    rm -f "$XUI_GEO_UPDATER" "$XUI_GEO_STAMP"
+    return 0
+  fi
+  tpl_write "$XUI_GEO_UPDATER" tpl_render xui_geo_update DIR="$XUI_DIR/bin" XRAY="$(xui_xray)" NOTIFY="$NOTIFY_SCRIPT" \
+    STAMP="$XUI_GEO_STAMP" RESTART="$( ((IS_ALPINE)) && echo "rc-service $XUI_UNIT restart" || echo "systemctl restart $XUI_UNIT")" || return 1
+  chmod 700 "$XUI_GEO_UPDATER"
+  if ((IS_ALPINE)); then
+    cron_set "$XUI_GEO_UNIT" "$(cron_daily_at "$XUI_GEO_AT" "$XUI_GEO_TZ" "$XUI_GEO_UPDATER") >/dev/null 2>&1"
+    return 0
+  fi
+  cat >"$sd.service" <<EOF
+# 由 v（server-harden） 生成：更新 3x-ui 规则库
+[Unit]
+Description=server-harden 3x-ui geo rule update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$XUI_GEO_UPDATER
+Nice=19
+IOSchedulingClass=idle
+EOF
+  cat >"$sd.timer" <<EOF
+# 由 v（server-harden） 生成：每天 $XUI_GEO_AT（$XUI_GEO_TZ）检查，距上次更新满 6 天才更新
+[Unit]
+Description=server-harden 3x-ui geo rule update (weekly)
+
+[Timer]
+OnCalendar=*-*-* $XUI_GEO_AT:00 $XUI_GEO_TZ
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  svc_daemon_reload
+  systemctl enable --now "$XUI_GEO_UNIT.timer" &>/dev/null
+}
+
+xui_rules_status() {
+  local n f
+  n=$(xui_rules_count)
+  info "拦截规则：$( ((n > 0)) && echo "已加 $n 条（与面板里已有的相同规则不重复）" || echo 未开启)"
+  info "规则库自动更新：$([[ -x $XUI_GEO_UPDATER ]] && echo "开（每周，北京时间凌晨 $XUI_GEO_AT 前后）" || echo 关)$(
+    [[ -f $XUI_GEO_STAMP ]] && echo "，上次 $(date -r "$XUI_GEO_STAMP" '+%F %H:%M')")"
+  for f in geoip geosite geoip_IR geosite_IR; do
+    [[ -f $XUI_DIR/bin/$f.dat ]] && echo "    $f.dat  $(date -r "$XUI_DIR/bin/$f.dat" +%F)  $(du -h "$XUI_DIR/bin/$f.dat" | cut -f1)"
+  done
+  return 0
+}
+
+xui_rules_enable() {
+  pkg_install curl jq sqlite3 || return 1
+  xui_geo_timer on || return 1
+  info "先更新一次规则库（约 50 MB，有变化会重启 x-ui）…"
+  "$XUI_GEO_UPDATER" --force | sed 's/^/    /'
+  xui_rules_apply on || return 1
+  ok "已开启：拦截规则 $(xui_rules_count) 条，规则库每周自动更新"
+}
+
+xui_rules_menu() {
+  title "拦截规则与规则库自动更新"
+  cat <<'EOF'
+  对所有用户拦截：内网地址、BT、邮件端口（25 / 465 / 587）、恶意软件 / 钓鱼 / 挖矿的域名与 IP，
+  后两项列表来自 chocolate4u/Iran-v2ray-rules（3x-ui 自带的 _IR 规则库）。规则库（含 Loyalsoldier 的
+  geoip / geosite）每周自动更新，新文件经 xray 校验通过才替换并重启 x-ui，结果推送到 Telegram 通知。
+EOF
+  xui_rules_status
+  echo
+  ui_item 1 "开启 / 重新应用"
+  ui_item 2 "立即更新规则库"
+  ui_item 3 "关闭（删除本脚本加的规则，停止自动更新）"
+  local c
+  ui_prompt c
+  case $c in
+    1) xui_rules_enable ;;
+    2)
+      [[ -x $XUI_GEO_UPDATER ]] || { err "未开启自动更新，请先选 1"; return 1; }
+      "$XUI_GEO_UPDATER" --force ;;
+    3)
+      confirm "删除本脚本加的拦截规则并停止自动更新（会重启 x-ui）？" N || return
+      xui_rules_apply off && xui_geo_timer off && ok "已关闭" ;;
+  esac
+}
+
 # ---- 经面板 API 自动建入站与客户端 ----
 # 用 x-ui CLI 签一个临时 admin API token（Bearer 免 CSRF），建完立即删除
 readonly XUI_TOKEN_NAME=server-harden-setup
@@ -4651,6 +4891,7 @@ EOF
     info "沿用已有面板数据库与登录账号（忘记密码可在菜单中重置）"
   fi
   xui_provision || return 1
+  confirm "加拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿）并每周自动更新规则库？" Y && xui_rules_enable
   xui_info
 }
 
@@ -4703,6 +4944,7 @@ xui_uninstall() {
   confirm "停止并删除 3x-ui 程序与本脚本的 nginx 配置？" N || return
   xui_load
   svc_disable_now "$XUI_UNIT"
+  xui_geo_timer off
   rm -f "$XUI_UNIT_FILE"
   svc_daemon_reload
   rm -rf "$XUI_DIR"
@@ -4739,6 +4981,7 @@ xui_menu() {
   ui_item 6 "状态与日志"
   ui_item 7 "卸载"
   ui_item 8 "代理用户滥用监控（Telegram 告警）"
+  ui_item 9 "拦截规则与规则库自动更新（恶意 / 钓鱼 / 挖矿 / BT / 邮件）"
   local c
   ui_prompt c
   case $c in
@@ -4754,6 +4997,7 @@ xui_menu() {
       notify_load
       notify_enabled || { err "先在菜单 15 配置 Telegram 通知"; return 1; }
       notify_ask_xray && notify_save && notify_apply && ok "已保存" ;;
+    9) if xui_installed; then xui_rules_menu; else err "3x-ui 未安装"; fi ;;
   esac
 }
 

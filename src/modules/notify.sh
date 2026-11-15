@@ -363,11 +363,11 @@ notify_ask_xray() {
   按用户（3x-ui 客户端）读 Xray 访问日志和流量，每 5 分钟检查一次，发现以下情况推送 Telegram（只告警，不封禁）：
     扫描：两次检查之间连了大量不同 IP / 端口     拦截：频繁撞到屏蔽规则（BT、邮件端口、内网）
     共享：来源 IP 过多（链接可能被分享 / 转卖）  流量：两次检查之间流量过大
-  同一用户同一类告警 6 小时内只推一次；自己的用户可以排除
+  同一用户同一类告警 6 小时内只推一次。自己的客户端在 3x-ui 面板里备注写 #self 即自动排除
 EOF
   if ! confirm "开启代理用户监控？" Y; then notify_xray_off; return 0; fi
   info "现有用户：$(xui_sql "SELECT email FROM clients ORDER BY id;" | paste -sd' ' | sed 's/^$/无/')"
-  read -rp "不监控的用户（空格分隔，- 清空）[${TG_XR_SKIP:-无}]: " v
+  read -rp "另外不监控的用户（空格分隔，- 清空；也可在面板备注写 #self）[${TG_XR_SKIP:-无}]: " v
   if [[ $v == - ]]; then TG_XR_SKIP=""
   elif [[ -n $v ]]; then
     for u in $v; do [[ $u =~ ^[^[:space:]\'\"]+$ ]] && users+=("$u"); done
