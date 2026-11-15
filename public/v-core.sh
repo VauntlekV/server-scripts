@@ -1932,7 +1932,7 @@ xr_skip_list() {
   local self=""
   [[ -r ${XUI_DB:-} ]] && self=$(sqlite3 -readonly -cmd '.timeout 5000' "$XUI_DB" \
     "SELECT email FROM clients WHERE comment LIKE '%#self%';" 2>/dev/null | paste -sd' ')
-  echo "${TG_XR_SKIP:-} $self"
+  printf '%s\n' ${TG_XR_SKIP:-} $self | sort -u | paste -sd' '
 }
 xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
 
