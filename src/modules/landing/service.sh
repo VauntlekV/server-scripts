@@ -103,6 +103,7 @@ ld_apply() {
   sleep 2
   if ld_active; then
     ok "sing-box $(ld_version) 已启动：$(ld_summary)"
+    ensure_sb
   else
     err "启动失败，最近日志："
     svc_logs "$LD_UNIT" 20 | sed 's/^/    /'

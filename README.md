@@ -26,6 +26,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 v                # 菜单
 v nat            # 节点管理
 v nat --info     # 节点链接与客户端配置
+sb               # 同 v nat（部署节点后自动安装；sb --info 同 v nat --info）
 v --relay        # 设为中转
 v --route '…'    # 分流（命令在 sh.vauntlek.cc/route 生成）
 v --status       # 安全状态

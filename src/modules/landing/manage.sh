@@ -46,6 +46,7 @@ ld_uninstall() {
   ld_fw_all delete
   ld_hop_off
   rm -rf "$LD_BIN" "$LD_LEGACY_XRAY" "$LD_DIR" "$LD_CONF" "$LD_ROUTES"
+  sb_remove
   if id "$LD_USER" &>/dev/null; then
     if ((IS_ALPINE)); then deluser "$LD_USER" &>/dev/null; delgroup "$LD_USER" &>/dev/null
     else userdel "$LD_USER" &>/dev/null; groupdel "$LD_USER" &>/dev/null; fi
