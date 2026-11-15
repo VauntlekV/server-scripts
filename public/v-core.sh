@@ -2613,6 +2613,14 @@ bbr_psabi() {
   echo "$l"
 }
 
+# 内核版本 ≥ 主.次：bbr_kernel_ge 4 13 [版本串，默认 uname -r]
+bbr_kernel_ge() {
+  local v=${3:-$(uname -r)} maj min
+  maj=${v%%.*}; min=${v#*.}; min=${min%%[!0-9]*}
+  [[ $maj =~ ^[0-9]+$ && $min =~ ^[0-9]+$ ]] || return 1
+  ((maj > $1 || (maj == $1 && min >= $2)))
+}
+
 bbr_is_xanmod() { [[ $(uname -r) == *xanmod* ]]; }
 bbr_xm_pkgs() { dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 ~ /^i/ && $2 ~ /xanmod/ {print $2}'; }
 
@@ -2970,7 +2978,8 @@ bbr_menu() {
   esac
   if [[ $(cc_now) == bbr ]]; then
     ok "已应用：$(bbr_profile_name "$(bbr_profile)")（写入 $BBR_FILE）"
-    info "队列 fq 对已存在的网卡在重启后生效；4.13+ 内核的 BBR 自带 pacing，不影响使用"
+    # 4.13 起 BBR 自带 pacing，不依赖 fq，已存在网卡的队列要等重启才换也没关系；更老的内核才需要提示
+    bbr_kernel_ge 4 13 || info "队列 fq 对已存在的网卡在重启后生效；BBR 在 4.13 以下内核依赖 fq，重启前效果可能打折"
   else
     err "开启失败，当前为 $(cc_now)"
   fi
