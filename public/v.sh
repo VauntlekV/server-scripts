@@ -1,6 +1,6 @@
 #!/bin/sh
 # v — sh.vauntlek.cc 快捷启动器：运行最新版 v-core.sh，网络不通时用本地缓存
-# v-launcher-version: 5
+# v-launcher-version: 6
 #
 # 由 v-core.sh 自动安装到 /usr/local/bin/v（POSIX sh，Debian / Ubuntu / Alpine 通用，
 # Alpine 上缺 bash 时自动 apk add bash）：
@@ -36,7 +36,8 @@ esac
 mkdir -p "$cache" && chmod 700 "$cache"
 tmp=$(mktemp) || exit 1
 if fetch "$base/$name" "$tmp" && head -n1 "$tmp" | grep -q '^#!' && bash -n "$tmp" 2>/dev/null; then
-  cp -f "$tmp" "$cache/$name" && chmod 700 "$cache/$name"
+  # 先写临时文件再改名：正在运行的旧版本不会读到被截断改写的文件
+  cp -f "$tmp" "$cache/$name.new" && chmod 700 "$cache/$name.new" && mv -f "$cache/$name.new" "$cache/$name"
 else
   rm -f "$tmp"
   [ -s "$cache/$name" ] || { echo "[✗] 无法获取 $base/$name，也没有本地缓存，请检查网络后重试" >&2; exit 1; }

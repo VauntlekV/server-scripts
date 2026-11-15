@@ -130,7 +130,8 @@ rollback_menu() {
   [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
   TXN_BACKUP=$(snapshot)   # 回滚本身也可再回滚
   restore_files "${list[$((n - 1))]}" || return
-  txn_apply 1 && fw_allow_ssh_ports
+  fw_allow_ssh_ports   # 先放行备份里的端口，否则新终端连不上、无法确认
+  txn_apply 1
 }
 
 show_ssh_summary() {

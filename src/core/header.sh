@@ -40,7 +40,7 @@ readonly SCRIPT_VERSION="1.15.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
-readonly LAUNCHER_VER=5
+readonly LAUNCHER_VER=6
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d

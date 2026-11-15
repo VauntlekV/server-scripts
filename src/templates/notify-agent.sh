@@ -464,6 +464,10 @@ main() {
   # shellcheck disable=SC1090
   . "$CONF"
   mkdir -p "$STATE"
+  # check / daily 都读改写状态文件，同一分钟触发时互相覆盖：串行执行
+  case ${1:-} in
+    check|daily) if command -v flock >/dev/null; then exec 9>"$STATE/.lock"; flock -w 60 9 || exit 0; fi ;;
+  esac
   case ${1:-} in
     login-bg) [[ ${TG_LOGIN:-1} == 1 ]] && login_bg ;;
     check) check ;;

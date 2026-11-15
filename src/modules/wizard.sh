@@ -47,6 +47,7 @@ EOF
     if ! txn_apply 1; then
       err "SSH 修改未保留，向导终止（其余步骤未执行）"; return 1
     fi
+    [[ -n $new ]] && f2b_sync_port
   fi
 
   confirm "安装 Fail2ban？" Y && setup_fail2ban

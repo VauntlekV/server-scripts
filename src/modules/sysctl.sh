@@ -13,9 +13,9 @@ setup_sysctl() {
   记录异常包、限制内核指针/dmesg 访问。不修改 ip_forward，不影响代理 / WireGuard / Docker。
 EOF
   confirm "应用？" Y || return
-  cat >"$SYSCTL_FILE" <<'EOF'
+  cat >"$SYSCTL_FILE" <<'__TPL__'
 #@embed templates/sysctl-harden.conf
-EOF
+__TPL__
   local out
   out=$(sysctl -p "$SYSCTL_FILE" 2>&1 >/dev/null)
   if [[ -n $out ]]; then

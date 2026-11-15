@@ -48,6 +48,8 @@ bantime.maxtime = 1w
 
 [sshd]
 enabled  = true
+# OpenSSH 9.8+ 的认证日志来自 sshd-session；Alpine 3.21/3.22 的 fail2ban 1.1.0 过滤器只认 sshd，会一条都抓不到
+filter   = sshd[_daemon="sshd(?:-session)?"]
 $(if [[ -z $logf ]]; then
   echo "backend  = systemd"
   echo "# Debian/Ubuntu 的单元名是 ssh.service，上游默认匹配 sshd.service 会漏抓"

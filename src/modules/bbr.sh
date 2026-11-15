@@ -279,6 +279,8 @@ bbr_menu() {
     6)
       bbr_restore_orig
       rm -f "$BBR_FILE" "$BBR_ORIG"
+      # 应用方案时注释掉的 sysctl.conf 同名设置，恢复回来（重启后生效）
+      sed -i -E 's/^# server-harden: (net\.(core|ipv4)\.)/\1/' /etc/sysctl.conf 2>/dev/null
       ok "已恢复为 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
       return ;;
     7)

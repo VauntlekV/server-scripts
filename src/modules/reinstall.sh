@@ -3,7 +3,9 @@
 # 变量不污染主脚本，ri_die 只退出重装流程。
 readonly RI_SUITE=trixie
 readonly RI_WORK=/boot/debian13-reinstall
-readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
+# 必须排在 10_linux 之后：排在前面会成为 GRUB 默认项（GRUB_DEFAULT=0），安装器失败后每次重启都再进安装器
+readonly RI_GRUB=/etc/grub.d/45_debian13_reinstall
+readonly RI_GRUB_OLD=/etc/grub.d/09_debian13_reinstall
 readonly RI_ENTRY=debian13-reinstall
 readonly RI_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
 
@@ -106,7 +108,7 @@ ri_gw_in_subnet() {
 
 HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes TZ_NEW="" MIRROR="" BBR=1
 
-ri_key_count_text() { [[ -n $1 ]] && ssh-keygen -lf /dev/stdin <<<"$1" 2>/dev/null | wc -l || echo 0; }
+ri_key_count_text() { keys_count_text "$1"; }
 
 ri_collect() {
   title "当前环境"
@@ -150,7 +152,8 @@ ri_collect() {
 
   if [[ -s /root/.ssh/authorized_keys ]] && (($(ri_key_count_text "$(cat /root/.ssh/authorized_keys)") > 0)); then
     ssh-keygen -lf /root/.ssh/authorized_keys | sed 's/^/      - /'
-    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$(grep -vE '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys)
+    # 去掉选项：cloud-init 的 command= 受限公钥在新系统里要能直接登录 root
+    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$(grep -vE '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | key_strip_opts)
   fi
   if [[ -z $KEYS ]] || confirm "再添加公钥？" N; then
     local line gh
@@ -341,7 +344,8 @@ ri_write_extra_files() {
       [[ -n $GW6 ]] && printf '    gateway %s\n' "$GW6"
     } >"$s/ipv6"
   fi
-  shortcut_wrapper >"$s/v"
+  # 新系统直接可用快捷命令 v：下载启动器（下载失败就不装，新系统里再运行一键脚本即可）
+  curl -fsSL --max-time 15 "$LAUNCHER_URL" -o "$s/v" 2>/dev/null && launcher_ok "$s/v" || rm -f "$s/v"
   cat >"$s/late.sh" <<EOF
 #!/bin/sh
 # 在 debian-installer 的 preseed/late_command 中执行（busybox sh）
@@ -356,7 +360,7 @@ cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 [ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
 # 新系统直接可用快捷命令 v（pkgsel 已装 curl）
-mkdir -p \$T/usr/local/bin && cp \$S/v \$T/usr/local/bin/v && chmod 755 \$T/usr/local/bin/v
+[ -s \$S/v ] && mkdir -p \$T/usr/local/bin && cp \$S/v \$T/usr/local/bin/v && chmod 755 \$T/usr/local/bin/v
 if [ -s \$S/ipv6 ] && [ -f \$T/etc/network/interfaces ]; then
   for d in /sys/class/net/*; do
     if [ "\$(cat \$d/address 2>/dev/null)" = "$MAC" ]; then
@@ -389,6 +393,7 @@ ri_add_grub_entry() {
   pm=$(grub-probe --target=partmap "$RI_WORK" 2>/dev/null | head -n1)
   abs=$(grub-probe --target=abstraction "$RI_WORK" 2>/dev/null)
   for m in gzio ${pm:+part_$pm} $abs $fs; do mods+="  insmod $m"$'\n'; done
+  rm -f "$RI_GRUB_OLD"
   cat >"$RI_GRUB" <<EOF
 #!/bin/sh
 exec tail -n +3 \$0
@@ -409,8 +414,8 @@ EOF
 
 ri_cancel() {
   title "撤销重装"
-  [[ -e $RI_GRUB || -d $RI_WORK ]] || { info "没有待执行的重装"; return; }
-  rm -f "$RI_GRUB"
+  [[ -e $RI_GRUB || -e $RI_GRUB_OLD || -d $RI_WORK ]] || { info "没有待执行的重装"; return; }
+  rm -f "$RI_GRUB" "$RI_GRUB_OLD"
   rm -rf "$RI_WORK"
   grub-editenv - unset next_entry 2>/dev/null
   update-grub &>/dev/null

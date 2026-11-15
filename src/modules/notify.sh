@@ -37,9 +37,9 @@ notify_helper() {
   printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE"
   # 与主脚本共用：日志读取、服务状态
   declare -f has_systemd syslog_files ssh_log svc_logs
-  cat <<'NOTIFY_EOF'
+  cat <<'__TPL__'
 #@embed templates/notify-agent.sh
-NOTIFY_EOF
+__TPL__
 }
 
 notify_units() {  # 写定时器、每日摘要与开机单元

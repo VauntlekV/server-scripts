@@ -41,8 +41,9 @@ check_os() {
 readonly ALPINE_BASE=(bash coreutils findutils grep sed iproute2 procps util-linux curl ca-certificates
   tzdata openssl)
 alpine_base() {
-  local p need=()
-  for p in "${ALPINE_BASE[@]}"; do apk info -e "$p" &>/dev/null || need+=("$p"); done
+  local p need=() have
+  have=" $(apk info -e "${ALPINE_BASE[@]}" 2>/dev/null | tr '\n' ' ') "
+  for p in "${ALPINE_BASE[@]}"; do [[ $have == *" $p "* ]] || need+=("$p"); done
   ((${#need[@]})) || return 0
   info "Alpine：安装基础工具 ${need[*]} ..."
   apk add --no-cache -q "${need[@]}" >/dev/null ||

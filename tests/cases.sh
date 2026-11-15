@@ -308,3 +308,27 @@ eq "bbr_profile_name custom" "定制 500Mbps/160ms" "$(bbr_profile_name "custom 
 eq "bbr_psabi v1" 1 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm")"
 eq "bbr_psabi v3（EPYC 常见 flags）" 3 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave")"
 eq "bbr_psabi 缺 sse2" 0 "$(bbr_psabi "fpu cx8 cmov lm")"
+
+# ---------- 公钥计数（pipefail 下不能输出 "0\n0"；command= 受限公钥不算）
+if command -v ssh-keygen >/dev/null; then
+  ssh-keygen -q -t ed25519 -N '' -C t@x -f "$TEST_TMP/k" </dev/null >/dev/null
+  pub=$(<"$TEST_TMP/k.pub")
+  eq "keys_count_text 只有注释" 0 "$(keys_count_text "# only comment")"
+  eq "keys_count_text 空" 0 "$(keys_count_text "")"
+  eq "keys_count_text 一把" 1 "$(keys_count_text "$pub")"
+  restricted="no-port-forwarding,command=\"echo 'Please login as the user \\\"ubuntu\\\"';exit 142\" $pub"
+  eq "keys_count_text 受限公钥不算" 0 "$(keys_count_text "$restricted")"
+  eq "key_strip_opts 去掉选项" "$pub" "$(key_strip_opts <<<"$restricted")"
+  eq "key_strip_opts 普通公钥不变" "$pub" "$(key_strip_opts <<<"$pub")"
+else
+  S "公钥计数（没有 ssh-keygen）"
+fi
+
+# ---------- 调用到的函数都有定义（防止 shortcut_wrapper 这类漏定义）
+# 行首形如 xx_yy 的词：排除 nginx 指令（行尾 ;）、jq 内置函数，以及只在模板里定义的函数（文件里有「名字()」）
+undef=$(grep -hE '^\s+[a-z][a-z0-9]*_[a-z0-9_]+( |$)' "$1" | grep -v ';[[:space:]]*$' | awk '{print $1}' | sort -u |
+  while read -r fn; do
+    [[ $fn == to_entries ]] && continue
+    declare -F "$fn" >/dev/null || command -v "$fn" >/dev/null || grep -q "^[[:space:]]*$fn()" "$1" || echo "$fn"
+  done)
+eq "被调用的 xx_yy 形式函数都有定义" "" "$undef"

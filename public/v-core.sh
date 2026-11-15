@@ -40,7 +40,7 @@ readonly SCRIPT_VERSION="1.15.0"
 readonly SCRIPT_URL=https://sh.vauntlek.cc/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
-readonly LAUNCHER_VER=5
+readonly LAUNCHER_VER=6
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
@@ -209,8 +209,9 @@ check_os() {
 readonly ALPINE_BASE=(bash coreutils findutils grep sed iproute2 procps util-linux curl ca-certificates
   tzdata openssl)
 alpine_base() {
-  local p need=()
-  for p in "${ALPINE_BASE[@]}"; do apk info -e "$p" &>/dev/null || need+=("$p"); done
+  local p need=() have
+  have=" $(apk info -e "${ALPINE_BASE[@]}" 2>/dev/null | tr '\n' ' ') "
+  for p in "${ALPINE_BASE[@]}"; do [[ $have == *" $p "* ]] || need+=("$p"); done
   ((${#need[@]})) || return 0
   info "Alpine：安装基础工具 ${need[*]} ..."
   apk add --no-cache -q "${need[@]}" >/dev/null ||
@@ -606,7 +607,8 @@ rollback_menu() {
   [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
   TXN_BACKUP=$(snapshot)   # 回滚本身也可再回滚
   restore_files "${list[$((n - 1))]}" || return
-  txn_apply 1 && fw_allow_ssh_ports
+  fw_allow_ssh_ports   # 先放行备份里的端口，否则新终端连不上、无法确认
+  txn_apply 1
 }
 
 show_ssh_summary() {
@@ -744,7 +746,15 @@ change_ssh_port() {
 }
 
 # ---------- 2/3. 公钥 ----------
-key_count() { [[ -s $AUTH_KEYS ]] && ssh-keygen -lf "$AUTH_KEYS" 2>/dev/null | wc -l || echo 0; }
+# 可用于 root 登录的公钥数：带 command= 的受限公钥（如 cloud-init 写的「Please login as ubuntu」）不算
+keys_count_text() {
+  local n=0
+  [[ -n $1 ]] && n=$(grep -v 'command=' <<<"$1" | ssh-keygen -lf /dev/stdin 2>/dev/null | wc -l)
+  echo "${n:-0}"
+}
+key_count() { keys_count_text "$(cat "$AUTH_KEYS" 2>/dev/null)"; }
+# 去掉公钥行前面的选项（no-port-forwarding,command="..." 等），只留「类型 公钥 注释」
+key_strip_opts() { sed -E 's/^.*[[:space:]]((ssh-[a-z0-9]+|ecdsa-sha2-[^[:space:]]+|sk-[^[:space:]]+)[[:space:]]+AAAA)/\1/'; }
 
 fix_ssh_perms() {
   install -d -m 700 -o root -g root /root/.ssh
@@ -770,8 +780,15 @@ append_keys() {
       err "无效公钥，已忽略：${line:0:40}..." >&2; continue
     fi
     blob=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^(ssh-|ecdsa-|sk-)/){print $(i+1); exit}}' <<<"$line")
-    if [[ -n $blob ]] && grep -qF "$blob" "$AUTH_KEYS"; then
+    if [[ -n $blob ]] && grep -v 'command=' "$AUTH_KEYS" 2>/dev/null | grep -qF "$blob"; then
       warn "已存在，跳过：$(ssh-keygen -lf "$tmp" | awk '{print $2, $NF}')" >&2; continue
+    fi
+    # 同一把钥匙只以 command= 受限形式存在（cloud-init）：删掉受限行，换成可用的
+    if [[ -n $blob ]] && grep -F "$blob" "$AUTH_KEYS" 2>/dev/null | grep -q 'command='; then
+      local kept
+      kept=$(awk -v b="$blob" 'index($0, b) && /command=/ {next} {print}' "$AUTH_KEYS")
+      printf '%s\n' "$kept" | sed '/^$/d' >"$AUTH_KEYS"
+      warn "替换了该公钥的受限条目（command=，只能提示登录别的用户）" >&2
     fi
     printf '%s\n' "$line" >>"$AUTH_KEYS"
     ok "已添加：$(ssh-keygen -lf "$tmp")" >&2
@@ -935,6 +952,7 @@ change_root_password() {
         read -rp "新密码: " p1
         read -rp "再次输入: " p2
         [[ $p1 == "$p2" ]] || { err "两次不一致"; continue; }
+        [[ -n $p1 ]] || { err "密码不能为空"; continue; }
         ((${#p1} >= 12)) || { warn "建议至少 12 位"; confirm "仍然使用该密码？" N || continue; }
         break
       done ;;
@@ -1002,6 +1020,8 @@ bantime.maxtime = 1w
 
 [sshd]
 enabled  = true
+# OpenSSH 9.8+ 的认证日志来自 sshd-session；Alpine 3.21/3.22 的 fail2ban 1.1.0 过滤器只认 sshd，会一条都抓不到
+filter   = sshd[_daemon="sshd(?:-session)?"]
 $(if [[ -z $logf ]]; then
   echo "backend  = systemd"
   echo "# Debian/Ubuntu 的单元名是 ssh.service，上游默认匹配 sshd.service 会漏抓"
@@ -1089,6 +1109,7 @@ setup_ufw() {
   read -rp "额外放行端口（空格分隔，如 80 443 443/udp 10000:10100/tcp，回车跳过）: " extra
   for p in $extra; do valid_port_spec "$p" && ok_ports+=("$p"); done
   confirm "启用 UFW？" Y || return
+  [[ -n $(ssh_ports) ]] || { err "读不到 SSH 端口（sshd -T 失败），为防锁死不启用 UFW"; return 1; }
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
   for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null; done
@@ -1482,7 +1503,7 @@ setup_sysctl() {
   记录异常包、限制内核指针/dmesg 访问。不修改 ip_forward，不影响代理 / WireGuard / Docker。
 EOF
   confirm "应用？" Y || return
-  cat >"$SYSCTL_FILE" <<'EOF'
+  cat >"$SYSCTL_FILE" <<'__TPL__'
 # 由 v（server-harden） 生成
 net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_rfc1337 = 1
@@ -1509,7 +1530,7 @@ kernel.dmesg_restrict = 1
 fs.protected_hardlinks = 1
 fs.protected_symlinks = 1
 fs.suid_dumpable = 0
-EOF
+__TPL__
   local out
   out=$(sysctl -p "$SYSCTL_FILE" 2>&1 >/dev/null)
   if [[ -n $out ]]; then
@@ -1559,7 +1580,7 @@ notify_helper() {
   printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE"
   # 与主脚本共用：日志读取、服务状态
   declare -f has_systemd syslog_files ssh_log svc_logs
-  cat <<'NOTIFY_EOF'
+  cat <<'__TPL__'
 set -u
 umask 077
 
@@ -2026,6 +2047,10 @@ main() {
   # shellcheck disable=SC1090
   . "$CONF"
   mkdir -p "$STATE"
+  # check / daily 都读改写状态文件，同一分钟触发时互相覆盖：串行执行
+  case ${1:-} in
+    check|daily) if command -v flock >/dev/null; then exec 9>"$STATE/.lock"; flock -w 60 9 || exit 0; fi ;;
+  esac
   case ${1:-} in
     login-bg) [[ ${TG_LOGIN:-1} == 1 ]] && login_bg ;;
     check) check ;;
@@ -2040,7 +2065,7 @@ main() {
 }
 
 [[ ${BASH_SOURCE[0]} == "$0" ]] && main "$@"
-NOTIFY_EOF
+__TPL__
 }
 
 notify_units() {  # 写定时器、每日摘要与开机单元
@@ -2692,6 +2717,8 @@ bbr_menu() {
     6)
       bbr_restore_orig
       rm -f "$BBR_FILE" "$BBR_ORIG"
+      # 应用方案时注释掉的 sysctl.conf 同名设置，恢复回来（重启后生效）
+      sed -i -E 's/^# server-harden: (net\.(core|ipv4)\.)/\1/' /etc/sysctl.conf 2>/dev/null
       ok "已恢复为 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
       return ;;
     7)
@@ -6047,6 +6074,7 @@ EOF
     if ! txn_apply 1; then
       err "SSH 修改未保留，向导终止（其余步骤未执行）"; return 1
     fi
+    [[ -n $new ]] && f2b_sync_port
   fi
 
   confirm "安装 Fail2ban？" Y && setup_fail2ban
@@ -6071,7 +6099,9 @@ EOF
 # 变量不污染主脚本，ri_die 只退出重装流程。
 readonly RI_SUITE=trixie
 readonly RI_WORK=/boot/debian13-reinstall
-readonly RI_GRUB=/etc/grub.d/09_debian13_reinstall
+# 必须排在 10_linux 之后：排在前面会成为 GRUB 默认项（GRUB_DEFAULT=0），安装器失败后每次重启都再进安装器
+readonly RI_GRUB=/etc/grub.d/45_debian13_reinstall
+readonly RI_GRUB_OLD=/etc/grub.d/09_debian13_reinstall
 readonly RI_ENTRY=debian13-reinstall
 readonly RI_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
 
@@ -6174,7 +6204,7 @@ ri_gw_in_subnet() {
 
 HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes TZ_NEW="" MIRROR="" BBR=1
 
-ri_key_count_text() { [[ -n $1 ]] && ssh-keygen -lf /dev/stdin <<<"$1" 2>/dev/null | wc -l || echo 0; }
+ri_key_count_text() { keys_count_text "$1"; }
 
 ri_collect() {
   title "当前环境"
@@ -6218,7 +6248,8 @@ ri_collect() {
 
   if [[ -s /root/.ssh/authorized_keys ]] && (($(ri_key_count_text "$(cat /root/.ssh/authorized_keys)") > 0)); then
     ssh-keygen -lf /root/.ssh/authorized_keys | sed 's/^/      - /'
-    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$(grep -vE '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys)
+    # 去掉选项：cloud-init 的 command= 受限公钥在新系统里要能直接登录 root
+    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$(grep -vE '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | key_strip_opts)
   fi
   if [[ -z $KEYS ]] || confirm "再添加公钥？" N; then
     local line gh
@@ -6409,7 +6440,8 @@ ri_write_extra_files() {
       [[ -n $GW6 ]] && printf '    gateway %s\n' "$GW6"
     } >"$s/ipv6"
   fi
-  shortcut_wrapper >"$s/v"
+  # 新系统直接可用快捷命令 v：下载启动器（下载失败就不装，新系统里再运行一键脚本即可）
+  curl -fsSL --max-time 15 "$LAUNCHER_URL" -o "$s/v" 2>/dev/null && launcher_ok "$s/v" || rm -f "$s/v"
   cat >"$s/late.sh" <<EOF
 #!/bin/sh
 # 在 debian-installer 的 preseed/late_command 中执行（busybox sh）
@@ -6424,7 +6456,7 @@ cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 [ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
 # 新系统直接可用快捷命令 v（pkgsel 已装 curl）
-mkdir -p \$T/usr/local/bin && cp \$S/v \$T/usr/local/bin/v && chmod 755 \$T/usr/local/bin/v
+[ -s \$S/v ] && mkdir -p \$T/usr/local/bin && cp \$S/v \$T/usr/local/bin/v && chmod 755 \$T/usr/local/bin/v
 if [ -s \$S/ipv6 ] && [ -f \$T/etc/network/interfaces ]; then
   for d in /sys/class/net/*; do
     if [ "\$(cat \$d/address 2>/dev/null)" = "$MAC" ]; then
@@ -6457,6 +6489,7 @@ ri_add_grub_entry() {
   pm=$(grub-probe --target=partmap "$RI_WORK" 2>/dev/null | head -n1)
   abs=$(grub-probe --target=abstraction "$RI_WORK" 2>/dev/null)
   for m in gzio ${pm:+part_$pm} $abs $fs; do mods+="  insmod $m"$'\n'; done
+  rm -f "$RI_GRUB_OLD"
   cat >"$RI_GRUB" <<EOF
 #!/bin/sh
 exec tail -n +3 \$0
@@ -6477,8 +6510,8 @@ EOF
 
 ri_cancel() {
   title "撤销重装"
-  [[ -e $RI_GRUB || -d $RI_WORK ]] || { info "没有待执行的重装"; return; }
-  rm -f "$RI_GRUB"
+  [[ -e $RI_GRUB || -e $RI_GRUB_OLD || -d $RI_WORK ]] || { info "没有待执行的重装"; return; }
+  rm -f "$RI_GRUB" "$RI_GRUB_OLD"
   rm -rf "$RI_WORK"
   grub-editenv - unset next_entry 2>/dev/null
   update-grub &>/dev/null

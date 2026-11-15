@@ -35,7 +35,15 @@ change_ssh_port() {
 }
 
 # ---------- 2/3. 公钥 ----------
-key_count() { [[ -s $AUTH_KEYS ]] && ssh-keygen -lf "$AUTH_KEYS" 2>/dev/null | wc -l || echo 0; }
+# 可用于 root 登录的公钥数：带 command= 的受限公钥（如 cloud-init 写的「Please login as ubuntu」）不算
+keys_count_text() {
+  local n=0
+  [[ -n $1 ]] && n=$(grep -v 'command=' <<<"$1" | ssh-keygen -lf /dev/stdin 2>/dev/null | wc -l)
+  echo "${n:-0}"
+}
+key_count() { keys_count_text "$(cat "$AUTH_KEYS" 2>/dev/null)"; }
+# 去掉公钥行前面的选项（no-port-forwarding,command="..." 等），只留「类型 公钥 注释」
+key_strip_opts() { sed -E 's/^.*[[:space:]]((ssh-[a-z0-9]+|ecdsa-sha2-[^[:space:]]+|sk-[^[:space:]]+)[[:space:]]+AAAA)/\1/'; }
 
 fix_ssh_perms() {
   install -d -m 700 -o root -g root /root/.ssh
@@ -61,8 +69,15 @@ append_keys() {
       err "无效公钥，已忽略：${line:0:40}..." >&2; continue
     fi
     blob=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^(ssh-|ecdsa-|sk-)/){print $(i+1); exit}}' <<<"$line")
-    if [[ -n $blob ]] && grep -qF "$blob" "$AUTH_KEYS"; then
+    if [[ -n $blob ]] && grep -v 'command=' "$AUTH_KEYS" 2>/dev/null | grep -qF "$blob"; then
       warn "已存在，跳过：$(ssh-keygen -lf "$tmp" | awk '{print $2, $NF}')" >&2; continue
+    fi
+    # 同一把钥匙只以 command= 受限形式存在（cloud-init）：删掉受限行，换成可用的
+    if [[ -n $blob ]] && grep -F "$blob" "$AUTH_KEYS" 2>/dev/null | grep -q 'command='; then
+      local kept
+      kept=$(awk -v b="$blob" 'index($0, b) && /command=/ {next} {print}' "$AUTH_KEYS")
+      printf '%s\n' "$kept" | sed '/^$/d' >"$AUTH_KEYS"
+      warn "替换了该公钥的受限条目（command=，只能提示登录别的用户）" >&2
     fi
     printf '%s\n' "$line" >>"$AUTH_KEYS"
     ok "已添加：$(ssh-keygen -lf "$tmp")" >&2
@@ -226,6 +241,7 @@ change_root_password() {
         read -rp "新密码: " p1
         read -rp "再次输入: " p2
         [[ $p1 == "$p2" ]] || { err "两次不一致"; continue; }
+        [[ -n $p1 ]] || { err "密码不能为空"; continue; }
         ((${#p1} >= 12)) || { warn "建议至少 12 位"; confirm "仍然使用该密码？" N || continue; }
         break
       done ;;

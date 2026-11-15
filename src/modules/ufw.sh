@@ -15,6 +15,7 @@ setup_ufw() {
   read -rp "额外放行端口（空格分隔，如 80 443 443/udp 10000:10100/tcp，回车跳过）: " extra
   for p in $extra; do valid_port_spec "$p" && ok_ports+=("$p"); done
   confirm "启用 UFW？" Y || return
+  [[ -n $(ssh_ports) ]] || { err "读不到 SSH 端口（sshd -T 失败），为防锁死不启用 UFW"; return 1; }
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
   for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null; done
