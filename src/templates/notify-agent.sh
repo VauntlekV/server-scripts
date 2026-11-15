@@ -8,7 +8,7 @@ host() { echo "${TG_ALIAS:-$(hostname)}"; }
 fmt_time() {
   local ts=${1:-$(date +%s)} z out=""
   for z in ${TG_TZ:-UTC}; do
-    out+="${out:+$'\n'　　　}$(TZ=$z date -d "@$ts" '+%F %T') ${z##*/} (UTC$(TZ=$z date -d "@$ts" +%:z))"
+    out+="${out:+$'\n'　 }$(TZ=$z date -d "@$ts" '+%F %T') ${z##*/} (UTC$(TZ=$z date -d "@$ts" +%:z))"
   done
   echo "$out"
 }
@@ -22,13 +22,26 @@ fmt_dur() {
 
 fmt_gb() { awk -v b="$1" 'BEGIN{printf "%.2f GB", b / 1e9}'; }
 
-# send <文本> [silent]：token 经 stdin 传给 curl，不出现在进程列表
-send() {
+# ---------- 发送 ----------
+# 消息写法（纯文本 + 几个标记，send 统一转成 Telegram HTML，其余内容全部转义）：
+#   第一行是标题（加粗）；单独一行 -- 是分隔线；## 开头是小节标题（加粗）；`…` 是等宽（点按可复制）
+readonly SEP='━━━━━━━━━━━━━━━━'
+tg_html() {
+  sed -e 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' -e '1s/.*/<b>&<\/b>/' -e "s/^--\$/$SEP/" \
+    -e 's/^## \(.*\)/<b>\1<\/b>/' -e 's/`\([^`]\{1,\}\)`/<code>\1<\/code>/g' <<<"$1"
+}
+tg_plain() { sed -e "s/^--\$/$SEP/" -e 's/^## //' -e 's/`\([^`]\{1,\}\)`/\1/g' <<<"$1"; }
+
+# tg_post <文本> [parse_mode] [silent]：token 经 stdin 传给 curl，不出现在进程列表
+tg_post() {
   curl -fsS --max-time 10 --retry 2 -K - -o /dev/null \
     --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$1" \
-    ${2:+--data disable_notification=true} \
+    ${2:+--data parse_mode=$2} ${3:+--data disable_notification=true} --data disable_web_page_preview=true \
     <<<"url = \"https://api.telegram.org/bot$TG_TOKEN/sendMessage\"" 2>/dev/null
 }
+
+# send <文本> [silent]：HTML 发送失败（如内容里有意外字符）时退回纯文本
+send() { tg_post "$(tg_html "$1")" HTML "${2:-}" || tg_post "$(tg_plain "$1")" "" "${2:-}"; }
 
 # ---------- 状态（key=value） ----------
 declare -A S
@@ -50,7 +63,7 @@ login_bg() {
   local mtext kind hdr known=0 silent=""
   now=$(date +%s)
   if [[ -n $info ]]; then
-    methods=$(awk '{print $1}' <<<"$info" | paste -sd, -)
+    methods=$(awk 'NF {print $1}' <<<"$info" | paste -sd, -)
     line=$(grep -m1 '^publickey ' <<<"$info")
     [[ -n $line ]] && fp=$(ssh-keygen -lf - <<<"${line#publickey }" 2>/dev/null | awk '{print $2}')
   else
@@ -83,11 +96,13 @@ login_bg() {
   if [[ $methods == *password* ]]; then hdr="🚨 SSH 密码登录 · $(host)"
   elif ((known)) && [[ ${TG_QUIET_KNOWN:-1} == 1 ]]; then silent=1; fi
   send "$hdr
-用户：$user
-来源：$ip$( ((known)) && echo "（常用）" || echo "  ⚠️ 新来源")
-方式：$mtext
-会话：$kind
-时间：$(fmt_time "$now")" $silent
+--
+👤 用户　\`$user\`
+🌍 来源　\`$ip\`$( ((known)) && echo "（常用）" || echo "  ⚠️ 新来源")
+🔑 方式　$mtext
+💻 会话　$kind
+--
+🕐 $(fmt_time "$now")" $silent
 }
 
 # ---------- 异常告警（定时器每 5 分钟） ----------
@@ -138,8 +153,11 @@ chk_services() {
       S[svcn_$u]=0
       if [[ -n ${S[svcd_$u]:-} ]]; then
         send "✅ 服务恢复 · $(host)
-$u 已恢复运行（中断约 $(fmt_dur $((NOW - S[svcd_$u])))）
-时间：$(fmt_time "$NOW")" && unset "S[svcd_$u]"
+--
+⚙️ \`$u\` 已恢复运行
+⏱ 中断约 $(fmt_dur $((NOW - S[svcd_$u])))
+--
+🕐 $(fmt_time "$NOW")" && unset "S[svcd_$u]"
       fi
     else
       S[svcn_$u]=$((${S[svcn_$u]:-0} + 1))
@@ -152,10 +170,14 @@ $(tail -n 3 "$LC_DIR/proxy.log" 2>/dev/null | cut -c1-200)
           logs=$(if has_systemd; then journalctl -u "$u" -n 5 -o cat -q --no-pager 2>/dev/null; else svc_logs "$u" 5; fi | cut -c1-200)
         fi
         send "🔴 服务异常 · $(host)
-$u 状态：$act（连续 2 次检测）
-最近日志：
-${logs:-（无）}
-时间：$(fmt_time "$NOW")" && S[svcd_$u]=$((NOW - 300))
+--
+⚙️ 服务　\`$u\`
+❌ 状态　$act（连续 2 次检测）
+--
+## 📜 最近日志
+$(tr -d '`' <<<"${logs:-（无）}")
+--
+🕐 $(fmt_time "$NOW")" && S[svcd_$u]=$((NOW - 300))
       fi
     fi
   done < <(svc_list)
@@ -167,12 +189,17 @@ chk_disk() {
     key="disk_${mnt//[^A-Za-z0-9]/_}"
     if ((pct >= 90)) && [[ -z ${S[$key]:-} ]]; then
       send "🟠 磁盘空间不足 · $(host)
-$mnt 已用 $pct%，剩余 $(fmt_gb $((avail * 1024)))
-时间：$(fmt_time "$NOW")" && S[$key]=1
+--
+💽 \`$mnt\` 已用 $pct%
+📦 剩余 $(fmt_gb $((avail * 1024)))
+--
+🕐 $(fmt_time "$NOW")" && S[$key]=1
     elif ((pct < 85)) && [[ -n ${S[$key]:-} ]]; then
       send "✅ 磁盘空间恢复 · $(host)
-$mnt 已用 $pct%
-时间：$(fmt_time "$NOW")" && unset "S[$key]"
+--
+💽 \`$mnt\` 已用 $pct%
+--
+🕐 $(fmt_time "$NOW")" && unset "S[$key]"
     fi
   done < <(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null |
     awk 'NR > 1 {sub(/%/, "", $5); print $5, $4, $6}')
@@ -186,19 +213,25 @@ chk_mem() {
   if ((pct < 5)); then
     S[memn]=$((${S[memn]:-0} + 1))
     if ((S[memn] >= 2)) && [[ -z ${S[memd]:-} ]]; then
-      top=$(ps -eo rss=,comm= --sort=-rss 2>/dev/null | head -n 3 | awk '{printf "  %s %d MB\n", $2, $1 / 1024}')
+      top=$(ps -eo rss=,comm= --sort=-rss 2>/dev/null | head -n 3 | awk '{printf "▫️ %s　%d MB\n", $2, $1 / 1024}')
       send "🟠 内存不足 · $(host)
-可用 $((avail / 1024)) MB / 共 $((total / 1024)) MB（$pct%，持续 10 分钟）
-占用最高：
+--
+🧠 可用 $((avail / 1024)) MB / 共 $((total / 1024)) MB（$pct%）
+⏱ 已持续 10 分钟
+--
+## 📊 占用最高
 $top
-时间：$(fmt_time "$NOW")" && S[memd]=1
+--
+🕐 $(fmt_time "$NOW")" && S[memd]=1
     fi
   else
     S[memn]=0
     if ((pct >= 10)) && [[ -n ${S[memd]:-} ]]; then
       send "✅ 内存恢复 · $(host)
-可用 $((avail / 1024)) MB（$pct%）
-时间：$(fmt_time "$NOW")" && unset "S[memd]"
+--
+🧠 可用 $((avail / 1024)) MB（$pct%）
+--
+🕐 $(fmt_time "$NOW")" && unset "S[memd]"
     fi
   fi
 }
@@ -235,8 +268,11 @@ tr_update() {
   if [[ ${S[tr_period]:-} != "$period" ]]; then
     if [[ -n ${S[tr_period]:-} ]]; then
       send "📊 流量账期结算 · $(host)
-上期（${S[tr_period]}）用量 $(fmt_gb "$(tr_used)")$( ((${TG_QUOTA_GB:-0} > 0)) && echo " / ${TG_QUOTA_GB} GB")
-时间：$(fmt_time "$NOW")" silent
+--
+📅 上期　${S[tr_period]}
+📦 用量　$(fmt_gb "$(tr_used)")$( ((${TG_QUOTA_GB:-0} > 0)) && echo " / ${TG_QUOTA_GB} GB")
+--
+🕐 $(fmt_time "$NOW")" silent
     fi
     S[tr_period]=$period S[tr_rx]=0 S[tr_tx]=0 S[tr_base]=0 S[tr_lvl]=0
   fi
@@ -262,8 +298,11 @@ chk_traffic() {
   if ((pct >= 100)); then lvl=100; elif ((pct >= 95)); then lvl=95; elif ((pct >= 80)); then lvl=80; fi
   if ((lvl > ${S[tr_lvl]:-0})); then
     send "$( ((lvl >= 100)) && echo 🔴 || echo 🟠) 流量已用 $pct% · $(host)
-本期 $(fmt_gb "$used") / ${TG_QUOTA_GB} GB，$(tr_reset_date) 重置
-时间：$(fmt_time "$NOW")" && S[tr_lvl]=$lvl
+--
+📦 本期　$(fmt_gb "$used") / ${TG_QUOTA_GB} GB
+🔄 重置　$(tr_reset_date)
+--
+🕐 $(fmt_time "$NOW")" && S[tr_lvl]=$lvl
   fi
 }
 
@@ -281,9 +320,14 @@ chk_certs() {
     key="cert_${name//[^A-Za-z0-9]/_}"
     if ((left < 14)) && [[ ${S[$key]:-} != "$endts" ]]; then
       send "🟠 证书即将过期 · $(host)
-$name 剩 $left 天
-到期：$(fmt_time "$endts")
-certbot 自动续期可能失败，检查：certbot renew --dry-run" && S[$key]=$endts
+--
+🔒 \`$name\`
+⏳ 剩 $left 天（$(fmt_time "$endts" | head -n 1) 到期）
+--
+💡 certbot 自动续期可能失败，检查：
+\`certbot renew --dry-run\`
+--
+🕐 $(fmt_time "$NOW")" && S[$key]=$endts
     fi
   done
 }
@@ -366,18 +410,24 @@ chk_xray() {
   while IFS=$'\t' read -r e n ns np nh nb tp bp bx; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
     if ((nh >= ${TG_XR_DST:-300} || np >= ${TG_XR_PORTS:-100})) && ! xr_cooling "$e" scan; then
-      msg[$e]+="🔍 疑似扫描：$n 个连接，$nh 个不同目标 IP、$np 个不同端口
-　　常见端口：$tp
+      msg[$e]+="## 🔍 疑似扫描
+🔗 $n 个连接 · $nh 个目标 IP · $np 个端口
+🎯 常见端口　\`$tp\`
+--
 "; kinds[$e]+=" scan"
     fi
     if ((nb >= ${TG_XR_BLOCK:-20})) && ! xr_cooling "$e" block; then
-      msg[$e]+="⛔ 撞到拦截规则 $nb 次（BT / 邮件端口 / 内网等）
-　　端口：$bp
-　　例：$bx
+      msg[$e]+="## ⛔ 撞到拦截规则 $nb 次
+🧱 BT / 邮件端口 / 内网等
+🎯 端口　\`$bp\`
+📝 例　\`$bx\`
+--
 "; kinds[$e]+=" block"
     fi
     if ((ns >= ${TG_XR_SRC:-5})) && ! xr_cooling "$e" src; then
-      msg[$e]+="👥 来源 IP $ns 个（链接可能被分享 / 转卖）
+      msg[$e]+="## 👥 来源 IP $ns 个
+💬 链接可能被分享 / 转卖
+--
 "; kinds[$e]+=" src"
     fi
   done < <(((XR_LEN > 0)) && tail -c +$((XR_FROM + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$XR_LEN" | xr_scan)
@@ -393,7 +443,9 @@ chk_xray() {
       S[$k]=$used
       [[ -n $last ]] && ((used >= last && used - last >= TG_XR_GB * 1000000000)) || continue
       xr_cooling "$e" gb && continue
-      msg[$e]+="📈 $mins 分钟内流量 $(fmt_gb $((used - last)))
+      msg[$e]+="## 📈 流量异常
+📦 $mins 分钟内 $(fmt_gb $((used - last)))
+--
 "; kinds[$e]+=" gb"
     done < <(sqlite3 -readonly -cmd '.timeout 5000' -separator $'\t' "$XUI_DB" \
       'SELECT email, COALESCE(up, 0) + COALESCE(down, 0) FROM client_traffics;' 2>/dev/null)
@@ -401,8 +453,10 @@ chk_xray() {
 
   for e in "${!msg[@]}"; do
     send "⚠️ 代理用户异常 · $(host)
-用户：$e
-${msg[$e]}时间：$(fmt_time "$NOW")" || continue
+--
+👤 用户　\`$e\`
+--
+${msg[$e]}🕐 $(fmt_time "$NOW")" || continue
     for t in ${kinds[$e]}; do S[xra_${t}_$(xr_key "$e")]=$NOW; done
   done
 }
@@ -436,24 +490,33 @@ daily() {
   read -r mt ma st sf < <(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} /^SwapTotal:/ {s = $2} /^SwapFree:/ {f = $2}
                                END {print t, a, s, f}' /proc/meminfo)
   msg="📋 每日摘要 · $(host)
-运行 $(fmt_dur "$up")，负载 $l1 / $l5 / $l15（$(nproc) 核）
-内存 $(((mt - ma) / 1024)) / $((mt / 1024)) MB（$(((mt - ma) * 100 / mt))%）$( ((st > 0)) && echo "，Swap $(((st - sf) / 1024)) / $((st / 1024)) MB")
-磁盘 $(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null |
-    awk 'NR > 1 {printf "%s%s %s（剩 %.1f GB）", (NR > 2 ? "，" : ""), $6, $5, $4 * 1024 / 1e9}')"
+--
+## 🖥 系统
+⏱ 运行　$(fmt_dur "$up")
+📈 负载　$l1 / $l5 / $l15（$(nproc) 核）
+🧠 内存　$(((mt - ma) / 1024)) / $((mt / 1024)) MB（$(((mt - ma) * 100 / mt))%）$( ((st > 0)) && echo " · Swap $(((st - sf) / 1024)) / $((st / 1024)) MB")
+$(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null |
+    awk 'NR > 1 {printf "💽 磁盘　%s %s（剩 %.1f GB）\n", $6, $5, $4 * 1024 / 1e9}')"
 
   # 流量：两次摘要之间 + 本期累计
   if tr_on && [[ -n ${S[tr_period]:-} ]]; then
+    msg+="
+--
+## 🌐 流量"
     if [[ -n ${S[d_tot_rx]:-} ]]; then
       msg+="
-流量 自上次摘要 入 $(fmt_gb $((S[tot_rx] - S[d_tot_rx]))) / 出 $(fmt_gb $((S[tot_tx] - S[d_tot_tx])))"
+⬇️ 入　$(fmt_gb $((S[tot_rx] - S[d_tot_rx])))　⬆️ 出　$(fmt_gb $((S[tot_tx] - S[d_tot_tx])))（自上次摘要）"
     else
       msg+="
-流量 从本次起统计每日用量"
+🆕 从本次起统计每日用量"
     fi
     if ((${TG_QUOTA_GB:-0} > 0)); then
-      msg+="；本期 $(fmt_gb "$(tr_used)") / ${TG_QUOTA_GB} GB（$(($(tr_used) * 100 / (TG_QUOTA_GB * 1000000000)))%），$(tr_reset_date) 重置"
+      msg+="
+📅 本期　$(fmt_gb "$(tr_used)") / ${TG_QUOTA_GB} GB（$(($(tr_used) * 100 / (TG_QUOTA_GB * 1000000000)))%）
+🔄 重置　$(tr_reset_date)"
     else
-      msg+="；本月 $(fmt_gb "$(tr_used)")"
+      msg+="
+📅 本月　$(fmt_gb "$(tr_used)")"
     fi
   fi
 
@@ -465,21 +528,20 @@ daily() {
   oks=$(awk '/^Accepted / {for (i = 1; i <= NF; i++) if ($i == "from") {print $(i + 1); break}}' <<<"$j")
   nf=$(grep -c . <<<"$fails"); nfi=$(sort -u <<<"$fails" | grep -c .)
   nok=$(grep -c . <<<"$oks")
-  okips=$(sort <<<"$oks" | uniq -c | sort -rn | head -n 3 | awk '{printf "%s%s×%s", (NR > 1 ? "，" : ""), $2, $1}')
+  okips=$(sort <<<"$oks" | uniq -c | sort -rn | head -n 3 | awk '{printf "　▫️ `%s` × %s\n", $2, $1}')
   msg+="
-SSH 24 小时：失败 $nf 次（$nfi 个 IP），成功登录 $nok 次${okips:+（$okips）}"
+--
+## 🔐 安全（24 小时）
+$( ((nf)) && echo "🚫" || echo "✅") SSH 失败　$nf 次（$nfi 个 IP）
+🔑 SSH 登录　$nok 次${okips:+
+$okips}"
 
   # Fail2ban：当前封禁，及两次摘要之间新增（Total banned 在 fail2ban 重启后归零）
   if fail2ban-client ping &>/dev/null; then
     read -r cur tot < <(fail2ban-client status sshd 2>/dev/null |
       awk -F: '/Currently banned/ {c = $2 + 0} /Total banned/ {t = $2 + 0} END {print c + 0, t + 0}')
-    if [[ -n ${S[d_f2b]:-} ]]; then
-      msg+="
-Fail2ban 当前封禁 $cur 个，新增 $((tot >= S[d_f2b] ? tot - S[d_f2b] : tot)) 个"
-    else
-      msg+="
-Fail2ban 当前封禁 $cur 个"
-    fi
+    msg+="
+🛡 Fail2ban　封禁 $cur 个$([[ -n ${S[d_f2b]:-} ]] && echo "，新增 $((tot >= S[d_f2b] ? tot - S[d_f2b] : tot)) 个")"
   fi
 
   # 更新：待装（安全更新）、是否需重启、近 24 小时自动更新装了什么
@@ -497,27 +559,39 @@ Fail2ban 当前封禁 $cur 个"
   fi
   nuu=$(grep -c . <<<"$uu")
   msg+="
-更新 待装 $upd 个$( ((IS_ALPINE)) || echo "（安全 $sec 个）")$( ((nuu)) && echo "，自动更新装了 $nuu 个：$(head -n 6 <<<"$uu" | paste -sd' ')$( ((nuu > 6)) && echo " 等")")"
+--
+## 📦 更新
+⏳ 待装　$upd 个$( ((IS_ALPINE)) || echo "（安全 $sec 个）")"
+  ((nuu)) && msg+="
+🤖 已自动安装 $nuu 个
+　▫️ $(head -n 6 <<<"$uu" | paste -sd' ')$( ((nuu > 6)) && echo " 等")"
   [[ -f /var/run/reboot-required ]] && msg+="
-⚠️ 有更新需要重启生效$( [[ -s /var/run/reboot-required.pkgs ]] && echo "（$(sort -u /var/run/reboot-required.pkgs | head -n 3 | paste -sd' ')）")"
+⚠️ 需要重启生效$( [[ -s /var/run/reboot-required.pkgs ]] && echo "（$(sort -u /var/run/reboot-required.pkgs | head -n 3 | paste -sd' ')）")"
 
   # 服务与证书
-  svc=$(svc_list | awk -F'|' '{printf "%s%s %s", (NR > 1 ? "  " : ""), $1, ($2 == "active" ? "✅" : "❌ " $2)}')
-  [[ -n $svc ]] && msg+="
-服务 $svc"
+  svc=$(svc_list | awk -F'|' '{printf "%s %s\n", ($2 == "active" ? "✅" : "❌"), $1 ($2 == "active" ? "" : "（" $2 "）")}')
   certs=""
   for f in /etc/letsencrypt/live/*/fullchain.pem; do
     [[ -r $f ]] || continue
     name=${f%/fullchain.pem}; name=${name##*/}
     end=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)
     left=$((($(date -d "$end" +%s 2>/dev/null || echo "$NOW") - NOW) / 86400))
-    certs+="${certs:+，}$name 剩 $left 天"
+    certs+="${certs:+$'\n'}$( ((left < 14)) && echo "⚠️" || echo "🔒") \`$name\` 剩 $left 天"
   done
-  [[ -n $certs ]] && msg+="
-证书 $certs"
+  if [[ -n $svc || -n $certs ]]; then
+    msg+="
+--"
+    [[ -n $svc ]] && msg+="
+## ⚙️ 服务
+$svc"
+    [[ -n $certs ]] && msg+="
+## 📜 证书
+$certs"
+  fi
 
   msg+="
-时间：$(fmt_time "$NOW")"
+--
+🕐 $(fmt_time "$NOW")"
   local rc=1
   if send "$msg" silent; then
     rc=0 S[d_tot_rx]=${S[tot_rx]:-0} S[d_tot_tx]=${S[tot_tx]:-0}
@@ -560,15 +634,18 @@ boot() {
   ((up < 600)) || return 0
   bootts=$(($(date +%s) - up))
   if [[ -s $STATE/shutdown ]]; then
-    last="正常关机 / 重启（$(fmt_time "$(<"$STATE/shutdown")" | head -n 1)）"
+    last="✅ 正常关机 / 重启（$(fmt_time "$(<"$STATE/shutdown")" | head -n 1)）"
   else
     last="⚠️ 未记录到正常关机：可能断电、宿主机故障、内核崩溃或被商家强制重启"
   fi
   rm -f "$STATE/shutdown"
   msg="🟢 服务器已启动 · $(host)
-上次关机：$last
-内核：$(uname -r)
-时间：$(fmt_time "$bootts")"
+--
+## 🔁 上次关机
+$last
+🐧 内核　\`$(uname -r)\`
+--
+🕐 $(fmt_time "$bootts")"
   # 后台重试发送（网络可能还没完全就绪），不拖慢开机
   (for _ in {1..12}; do send "$msg" && exit 0; sleep 10; done) </dev/null &>/dev/null &
 }
@@ -606,7 +683,10 @@ main() {
     boot) [[ ${TG_BOOT:-0} == 1 ]] && boot ;;
     shutdown) date +%s >"$STATE/shutdown" ;;
     test) send "🧪 测试消息 · $(host)
-时间：$(fmt_time)" ;;
+--
+✅ Telegram 通知工作正常
+--
+🕐 $(fmt_time)" ;;
     *) echo "用法：$0 {check|daily|status|test}"; exit 1 ;;
   esac
 }
