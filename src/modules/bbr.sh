@@ -21,6 +21,11 @@ readonly BBR_PROBE_FALLBACK="北京 电信 42.81.80.86 443
 北京 联通 221.194.175.109 443
 北京 移动 120.255.0.180 443"
 readonly BBR_UP_URL=https://speed.cloudflare.com/__up
+# 初始拥塞窗口：挂在默认路由上，重启 / 网络重配后会丢，由开机服务重新设置
+readonly CWND_SCRIPT=/usr/local/sbin/server-harden-initcwnd
+readonly CWND_UNIT=server-harden-initcwnd
+readonly CWND_UNIT_FILE=/etc/systemd/system/server-harden-initcwnd.service
+readonly CWND_LOCALD=/etc/local.d/server-harden-initcwnd.start
 
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
 
@@ -154,6 +159,7 @@ bbr_show() {
   info "内核 $(uname -r)$(bbr_is_xanmod && echo "（XanMod，bbr 即 BBRv3）")，内存 $(mem_mb) MB$([[ -n $ver ]] && echo "，tcp_bbr 版本 $ver")"
   info "拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
   info "单连接缓冲上限 读 $(($(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) >> 10)) KB / 写 $(($(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) >> 10)) KB"
+  info "初始拥塞窗口：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "内核默认 10")"
   [[ -n $avail ]] && info "可用算法：$avail"
 }
 
@@ -255,8 +261,8 @@ bbr_probe_targets() {
   echo "$BBR_PROBE_FALLBACK"
 }
 
-# 并行探测，每个点 3 次：stdin 探测点 → stdout「省份 运营商 最小ms 丢包次数」（全失败时最小值为 -）。
-# 握手 ≥1 秒说明 SYN 丢了靠重传才连上，也记一次丢包
+# 并行探测，每个点 3 次：stdin 探测点 → stdout「省份 运营商 最小ms 丢包次数」（没有有效样本时最小值为 -）。
+# 握手 ≥1 秒说明 SYN 丢了靠重传才连上：记一次丢包，耗时含 1 秒重传等待，不算进延迟
 bbr_probe_all() {
   local prov isp ip port d i=0
   d=$(mktemp -d)
@@ -266,7 +272,7 @@ bbr_probe_all() {
       local min="" lost=0 v _
       for _ in 1 2 3; do
         if v=$(bbr_tcp_ms "$ip" "$port"); then
-          ((v >= 1000)) && lost=$((lost + 1))
+          if ((v >= 1000)); then lost=$((lost + 1)); continue; fi
           [[ -z $min ]] || ((v < min)) && min=$v
         else
           lost=$((lost + 1))
@@ -326,7 +332,95 @@ bbr_auto() {  # bbr_auto v1|v3
   fi
   ((bw > 100000)) && bw=100000
   info "带宽约 ${bw}Mbps，最远延迟 ${rtt}ms → 单连接缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB（上限按内存 ${mem}MB）"
-  bbr_apply auto "$mem" "$bw" "$rtt"
+  bbr_apply auto "$mem" "$bw" "$rtt" || return 1
+  info "握手丢包 ${loss}% → 初始拥塞窗口取 $(bbr_cwnd_pick "$loss")"
+  bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始拥塞窗口没设上，不影响 BBR 方案"
+  return 0
+}
+
+# ---- 初始拥塞窗口（initcwnd / initrwnd）
+tpl_initcwnd_sh() {
+  cat <<'__TPL__'
+#@embed templates/initcwnd.sh
+__TPL__
+}
+tpl_initcwnd_service() {
+  cat <<'__TPL__'
+#@embed templates/initcwnd.service
+__TPL__
+}
+bbr_cwnd_unit() { tpl_render initcwnd_service SCRIPT="$CWND_SCRIPT"; }
+
+# 当前默认路由上的 initcwnd，没设置时为空（内核默认 10）
+bbr_cwnd_now() { { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -o 'initcwnd [0-9]*' | awk 'NR == 1 {print $2}'; }
+
+# 自动调优用的窗口：握手丢包严重时取小一点，免得新连接一开始的突发加重丢包
+bbr_cwnd_pick() { if (($1 >= 20)); then echo 16; else echo 32; fi; }
+
+bbr_cwnd_set() {  # 窗口
+  local n=$1 before after
+  before=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c .)
+  tpl_write "$CWND_SCRIPT" tpl_render initcwnd_sh WIN="$n" || return 1
+  chmod 755 "$CWND_SCRIPT"
+  "$CWND_SCRIPT" "$n" 2>&1 | sed 's/^/    /'
+  after=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c .)
+  ((after == before)) || warn "默认路由数量变化（$before → $after），请检查：ip route show default; ip -6 route show default"
+  # 能改的默认路由都要设上（RA / nhid 路由由内核管理，脚本跳过）：一条都没设上就撤销，部分成功时提示
+  local total set
+  total=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -v '^[[:space:]]' | grep -vcE ' proto ra | nhid ')
+  set=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c "initcwnd $n ")
+  if ((total == 0)); then
+    err "默认路由都由路由通告（RA）管理，无法设置"; bbr_cwnd_off quiet; return 1
+  fi
+  if ((set == 0)); then
+    err "设置失败（容器虚拟化或网络由其它程序管理时常见），已撤销"
+    bbr_cwnd_off quiet; return 1
+  fi
+  ((set < total)) && warn "只有 $set / $total 条默认路由设置成功"
+  { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -qE ' proto ra | nhid ' &&
+    info "路由通告（RA）学到的 IPv6 默认路由由内核管理，不设置（只影响 IPv6 出站的新连接）"
+  if has_systemd; then
+    tpl_write "$CWND_UNIT_FILE" bbr_cwnd_unit || return 1
+    svc_daemon_reload; svc_enable "$CWND_UNIT"
+  else
+    mkdir -p "${CWND_LOCALD%/*}"
+    printf '#!/bin/sh
+# 由 v（server-harden） 生成
+%s >/dev/null 2>&1 &
+' "$CWND_SCRIPT" >"$CWND_LOCALD"
+    chmod 755 "$CWND_LOCALD"
+    svc_enable local default
+  fi
+  ok "初始拥塞窗口 initcwnd / initrwnd = $n（开机自动设置）"
+}
+
+bbr_cwnd_off() {  # [quiet]
+  [[ -x $CWND_SCRIPT ]] && "$CWND_SCRIPT" 0 &>/dev/null
+  if [[ -f $CWND_UNIT_FILE ]]; then
+    svc_disable_now "$CWND_UNIT"; rm -f "$CWND_UNIT_FILE"; svc_daemon_reload
+  fi
+  rm -f "$CWND_LOCALD" "$CWND_SCRIPT"
+  [[ ${1:-} == quiet ]] || ok "初始拥塞窗口已恢复内核默认（10）"
+}
+
+bbr_cwnd_menu() {
+  title "初始拥塞窗口（initcwnd）"
+  cat <<'EOF'
+  新连接一开始能连发的包数（内核默认 10 个，约 14KB）。调大后网页、API 这类短连接起步更快；
+  对代理的大流量下载影响很小。丢包严重的线路不宜过大。同时设置 initrwnd（初始接收窗口）。
+EOF
+  info "当前：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "内核默认 10")"
+  echo
+  ui_item 1 "16（保守，丢包较多的线路）"
+  ui_item 2 "32（推荐）"
+  ui_item 3 "64（激进，干净的大带宽线路）"
+  ui_item 4 "恢复内核默认（10）"
+  local c
+  ui_prompt c
+  case $c in
+    1) bbr_cwnd_set 16 ;; 2) bbr_cwnd_set 32 ;; 3) bbr_cwnd_set 64 ;;
+    4) bbr_cwnd_off ;;
+  esac
 }
 
 bbr_read_num() {  # bbr_read_num 变量 提示 最小 最大
@@ -353,6 +447,7 @@ bbr_menu() {
   else
     ui_item 9 "安装 BBRv3 内核（XanMod，需重启）"
   fi
+  ui_item 10 "初始拥塞窗口（initcwnd，新连接起步更快）"
   local c mem bw rtt
   ui_prompt c
   mem=$(mem_mb)
@@ -384,6 +479,7 @@ bbr_menu() {
     8)
       bbr_restore_orig
       rm -f "$BBR_FILE" "$BBR_ORIG"
+      bbr_cwnd_off quiet
       # 应用方案时注释掉的 sysctl.conf 同名设置，恢复回来（重启后生效）
       sed -i -E 's/^# server-harden: (net\.(core|ipv4)\.)/\1/' /etc/sysctl.conf 2>/dev/null
       ok "已恢复为 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
@@ -391,6 +487,7 @@ bbr_menu() {
     9)
       if [[ -n $(bbr_xm_pkgs) ]]; then bbr_xanmod_remove; else bbr_xanmod_install; fi
       return ;;
+    10) bbr_cwnd_menu; return ;;
     *) return ;;
   esac
   if [[ $(cc_now) == bbr ]]; then

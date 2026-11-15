@@ -20,3 +20,5 @@ for alp in 0 1; do
   et_unit >"$out/easytier-alpine$alp"
 done
 xui_initd >"$out/xui-openrc"
+bbr_cwnd_unit >"$out/initcwnd-service"
+tpl_render initcwnd_sh WIN=32 >"$out/initcwnd-sh"

@@ -47,6 +47,9 @@ if [[ -n $SC ]]; then
   if out=$(sed 's/@@[A-Z_]*@@/x/g' src/templates/landing-rules-update.sh | "$SC" -s sh -S warning - 2>&1); then
     pass "templates/landing-rules-update.sh"
   else fail "templates/landing-rules-update.sh" "$out"; fi
+  if out=$(sed 's/@@[A-Z_]*@@/32/g' src/templates/initcwnd.sh | "$SC" -s sh -S warning - 2>&1); then
+    pass "templates/initcwnd.sh"
+  else fail "templates/initcwnd.sh" "$out"; fi
 else
   skip "没有 shellcheck（pip install shellcheck-py 或设 SHELLCHECK=路径）"
 fi

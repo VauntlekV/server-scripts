@@ -1,0 +1,13 @@
+# 由 v（server-harden） 生成
+[Unit]
+Description=Set initcwnd / initrwnd on default routes (server-harden)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/server-harden-initcwnd
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

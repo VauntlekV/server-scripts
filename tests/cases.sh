@@ -339,3 +339,6 @@ eq "bbr_rtt_summary 全不通" "0 100 0" "$(printf '%s\n' '北京 电信 - 3' '�
 out=$(bbr_conf auto 464 560 109)
 [[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((16 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
 eq "bbr_profile_name auto" "自动 560Mbps/109ms" "$(bbr_profile_name "auto 560Mbps/109ms")"
+eq "bbr_cwnd_pick 低丢包" 32 "$(bbr_cwnd_pick 11)"
+eq "bbr_cwnd_pick 高丢包" 16 "$(bbr_cwnd_pick 29)"
+eq "bbr_rtt_summary 无有效样本的点不参与延迟" "94 50 1" "$(printf '%s\n' '北京 电信 94 0' '北京 移动 - 3' | bbr_rtt_summary)"
