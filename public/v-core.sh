@@ -4567,13 +4567,16 @@ EOF
       warn "Hy2 用了 NAT 端口映射：跳跃范围 $LD_HY_HOP 需商家原样映射（公网与内网同号），否则只有主端口能用"
   fi
 
-  if ld_direct; then
+  # 节点地址：直连客户端和中转机（SS 出站 / ss:// 链接）都用它，NAT 机常要换成商家给的域名
+  if ((LD_SS)) || ld_direct; then
     echo
     [[ -n $LD_ADDR ]] || { info "探测公网地址 ..."; LD_ADDR=$(net_probe 4); LD_ADDR=${LD_ADDR:-$(local_ip4)}; }
-    read -rp "节点地址（客户端连接用：NAT 公网 IP 或商家给的域名）[$LD_ADDR]: " v
+    read -rp "节点地址（客户端 / 中转机连接用：公网 IP，NAT 机可填商家给的域名）[$LD_ADDR]: " v
     v=${v:-$LD_ADDR}
     valid_ip "$v" || valid_domain "$v" || { err "地址格式不对：$v"; return 1; }
     LD_ADDR=${v%/*}
+  fi
+  if ld_direct; then
     read -rp "节点名称前缀 [${LD_NAME:-$(hostname -s)}]: " v
     v=${v:-${LD_NAME:-$(hostname -s)}}
     LD_NAME=$(tr -d "'\"\\\\ #" <<<"$v")
@@ -4590,7 +4593,7 @@ EOF
   ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
   ld_upstream && info "出站经上游落地机 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）"
   ld_warp && info "出站经 Cloudflare WARP（菜单 11 管理）"
-  ld_direct && info "节点地址 $LD_ADDR"
+  { ((LD_SS)) || ld_direct; } && info "节点地址 $LD_ADDR"
   info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
   confirm "应用？" Y || return
 
