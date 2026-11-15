@@ -2451,6 +2451,14 @@ net.ipv4.tcp_mtu_probing net.ipv4.tcp_fastopen net.core.netdev_max_backlog net.c
 readonly XM_LIST=/etc/apt/sources.list.d/xanmod-server-harden.list
 readonly XM_KEY=/etc/apt/keyrings/xanmod-server-harden.asc
 readonly XM_REPO=http://deb.xanmod.org
+# 自动调优：到国内的延迟用 TcpQuality 作者维护的三网节点（getNodes），拉不到时用北京三网兜底；
+# 本机带宽用 Cloudflare 测速上传（最多 5 秒 / 50MB）。缓冲区 = 2 × 带宽 × 最远节点延迟。
+readonly BBR_NODES_URL='https://tcpquality.ibsgss.uk/getNodes?format=tsv&scope=v4'
+readonly BBR_PROBE_PROV="北京 上海 广东"
+readonly BBR_PROBE_FALLBACK="北京 电信 42.81.80.86 443
+北京 联通 221.194.175.109 443
+北京 移动 120.255.0.180 443"
+readonly BBR_UP_URL=https://speed.cloudflare.com/__up
 
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
 
@@ -2458,7 +2466,7 @@ bbr_profile() { sed -n 's/^# profile: //p' "$BBR_FILE" 2>/dev/null | head -n1; }
 bbr_profile_name() {
   case $1 in
     basic) echo "标准" ;; balanced) echo "均衡优化" ;; longhaul) echo "跨境高延迟" ;;
-    lowlat) echo "低延迟" ;; custom*) echo "定制 ${1#custom }" ;; *) echo "$1" ;;
+    lowlat) echo "低延迟" ;; custom*) echo "定制 ${1#custom }" ;; auto*) echo "自动 ${1#auto }" ;; *) echo "$1" ;;
   esac
 }
 
@@ -2489,7 +2497,7 @@ bbr_conf() {
     balanced) buf=$(bbr_buf_cap "$mem") ;;
     lowlat) buf=$(bbr_buf_cap "$mem"); lowat=16384 ;;
     longhaul) buf=$(bbr_buf_cap "$mem" big) ;;
-    custom) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="custom ${3}Mbps/${4}ms" ;;
+    custom|auto) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
     *) return 1 ;;
   esac
   printf '# 由 v（server-harden） 生成\n# profile: %s\n' "$tag"
@@ -2666,6 +2674,99 @@ bbr_xanmod_remove() {
   return 0
 }
 
+# ---- 自动调优
+# TCP 握手耗时（ms），连不上返回 1
+bbr_tcp_ms() {
+  local t0 t1
+  t0=$(date +%s%N)
+  timeout 2 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null || return 1
+  t1=$(date +%s%N)
+  echo $(((t1 - t0) / 1000000))
+}
+
+# 探测点：每行「省份 运营商 IP 端口」
+bbr_probe_targets() {
+  local r
+  r=$(curl -fsS --max-time 10 "$BBR_NODES_URL" 2>/dev/null) &&
+    awk -F'\t' -v want=" $BBR_PROBE_PROV " '$1 == "cdn" && $2 == 4 && $6 != "" && index(want, " " $3 " ") {
+      print $3, $4, $6, ($7 ? $7 : 80) }' <<<"$r" | grep . && return 0
+  echo "$BBR_PROBE_FALLBACK"
+}
+
+# 并行探测，每个点 3 次：stdin 探测点 → stdout「省份 运营商 最小ms 丢包次数」（全失败时最小值为 -）。
+# 握手 ≥1 秒说明 SYN 丢了靠重传才连上，也记一次丢包
+bbr_probe_all() {
+  local prov isp ip port d i=0
+  d=$(mktemp -d)
+  while read -r prov isp ip port; do
+    i=$((i + 1))
+    (
+      local min="" lost=0 v _
+      for _ in 1 2 3; do
+        if v=$(bbr_tcp_ms "$ip" "$port"); then
+          ((v >= 1000)) && lost=$((lost + 1))
+          [[ -z $min ]] || ((v < min)) && min=$v
+        else
+          lost=$((lost + 1))
+        fi
+      done
+      echo "$prov $isp ${min:--} $lost" >"$d/$i"
+    ) &
+  done
+  wait
+  cat "$d"/* 2>/dev/null
+  rm -rf "$d"
+}
+
+# 汇总：stdin 为 bbr_probe_all 的输出 → 「延迟ms 丢包% 成功点数」，延迟取各点最小值里最大的（最远的也要跑满）
+bbr_rtt_summary() {
+  awk '{ n++; lost += $4; if ($3 != "-") { ok++; if ($3 > rtt) rtt = $3 } }
+    END { printf "%d %d %d\n", rtt, n ? lost * 100 / (n * 3) : 0, ok }'
+}
+
+# 本机上传带宽（Mbps），失败输出空
+bbr_upload_mbps() {
+  local v
+  v=$(head -c 50000000 /dev/zero | curl -s -o /dev/null --max-time 6 -w '%{speed_upload}' -T - -X POST "$BBR_UP_URL" 2>/dev/null)
+  awk -v v="${v:-0}" 'BEGIN { m = int(v * 8 / 1000000); if (m >= 1) print m }'
+}
+
+bbr_auto() {  # bbr_auto v1|v3
+  local mem res rtt loss ok bw line
+  if [[ $1 == v3 ]]; then
+    if ! bbr_is_xanmod; then
+      if [[ -n $(bbr_xm_pkgs) ]]; then warn "XanMod 内核已安装但还没启用，重启后再选此项"; return 1; fi
+      info "BBRv3 需要先安装 XanMod 内核"
+      bbr_xanmod_install || return 1
+      info "重启后再次运行 v → 16 → 2 完成自动调优"
+      return 0
+    fi
+  elif bbr_is_xanmod; then
+    err "当前运行的是 XanMod 内核（bbr 即 BBRv3）；要用 BBRv1，请先在本菜单卸载 BBRv3 内核"; return 1
+  fi
+  mem=$(mem_mb)
+  info "测到国内三网的延迟（TcpQuality 节点：${BBR_PROBE_PROV// / / }）..."
+  res=$(bbr_probe_targets | bbr_probe_all)
+  read -r rtt loss ok <<<"$(bbr_rtt_summary <<<"$res")"
+  # 每个运营商取最远的点
+  for line in 电信 联通 移动; do
+    awk -v isp="$line" '$2 == isp && $3 != "-" { if ($3 > m) m = $3; f = 1 } END { if (f) printf "  %s %dms", isp, m; else printf "  %s 不通", isp }' <<<"$res"
+  done
+  echo
+  if ((ok == 0)); then
+    warn "国内节点都连不上，按 150ms 计算"; rtt=150
+  fi
+  ((loss >= 5)) && warn "握手丢包约 ${loss}%，线路丢包明显$([[ $1 == v3 ]] && echo "：BBRv3 遇丢包会主动降速，这类线路实测不如 BBRv1")"
+  info "测本机上传带宽（最多 5 秒）..."
+  bw=$(bbr_upload_mbps)
+  if [[ -z $bw ]]; then
+    warn "带宽测速失败，按 1000Mbps 计算"; bw=1000
+  fi
+  ((bw > 100000)) && bw=100000
+  info "带宽约 ${bw}Mbps，最远延迟 ${rtt}ms → 单连接缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB（上限按内存 ${mem}MB）"
+  bbr_apply auto "$mem" "$bw" "$rtt"
+}
+
 bbr_read_num() {  # bbr_read_num 变量 提示 最小 最大
   local v
   read -rp "$2: " v || return 1
@@ -2677,22 +2778,24 @@ bbr_menu() {
   title "BBR 拥塞控制"
   bbr_show
   echo
-  ui_item 1 "标准 BBR（只开 fq + bbr）"
-  ui_item 2 "均衡优化（推荐：按内存放大缓冲区，适合多数 VPS）"
-  ui_item 3 "跨境高延迟（大窗口，RTT 150ms+ 的落地 / 中转机）"
-  ui_item 4 "低延迟（游戏 / SSH / 网页，压低发送队列）"
-  ui_item 5 "按带宽定制（输入带宽和延迟，按 BDP 算缓冲区）"
-  ui_item 6 "恢复默认（还原修改前的参数）"
+  ui_item 1 "自动调优 BBR（推荐：测国内三网延迟和本机带宽，约 10 秒）"
+  ui_item 2 "自动调优 BBRv3（需 XanMod 内核；丢包高的线路不如 v1）"
+  ui_item 3 "标准 BBR（只开 fq + bbr）"
+  ui_item 4 "均衡优化（按内存放大缓冲区）"
+  ui_item 5 "跨境高延迟（大窗口，RTT 150ms+ 的落地 / 中转机）"
+  ui_item 6 "低延迟（游戏 / SSH / 网页，压低发送队列）"
+  ui_item 7 "按带宽定制（输入带宽和延迟，按 BDP 算缓冲区）"
+  ui_item 8 "恢复默认（还原修改前的参数）"
   if [[ -n $(bbr_xm_pkgs) ]]; then
-    ui_item 7 "卸载 BBRv3 内核（删除 XanMod，切回系统内核）"
+    ui_item 9 "卸载 BBRv3 内核（删除 XanMod，切回系统内核）"
   else
-    ui_item 7 "安装 BBRv3（XanMod 内核，需重启；丢包高的线路不如 v1）"
+    ui_item 9 "安装 BBRv3 内核（XanMod，需重启）"
   fi
   local c mem bw rtt
   ui_prompt c
   mem=$(mem_mb)
   case $c in
-    [1-5])
+    [1-7])
       grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || modprobe tcp_bbr &>/dev/null
       if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
         if in_container; then err "容器虚拟化（LXC/OpenVZ）共用宿主机内核，无法开启 BBR，需要服务商在宿主机开启"
@@ -2701,11 +2804,13 @@ bbr_menu() {
       fi
       in_container && warn "容器虚拟化可能无法修改部分参数"
       ;;&
-    1) bbr_apply basic "$mem" ;;
-    2) bbr_apply balanced "$mem" ;;
-    3) bbr_apply longhaul "$mem" ;;
-    4) bbr_apply lowlat "$mem" ;;
-    5)
+    1) bbr_auto v1 || return ;;
+    2) bbr_auto v3 || return; bbr_is_xanmod || return ;;
+    3) bbr_apply basic "$mem" ;;
+    4) bbr_apply balanced "$mem" ;;
+    5) bbr_apply longhaul "$mem" ;;
+    6) bbr_apply lowlat "$mem" ;;
+    7)
       info "带宽取本机端口和对端的较小值；延迟为客户端到本机的 ping 值（如国内到美西约 150-200ms）"
       bbr_read_num bw "带宽（Mbps）" 1 100000 || return
       bbr_read_num rtt "往返延迟（ms）" 1 1000 || return
@@ -2714,14 +2819,14 @@ bbr_menu() {
       info "BDP $((bw * rtt * 125 >> 10)) KB，缓冲区上限取 $((buf >> 20)) MB"
       ((buf >= cap && bw * rtt * 250 > cap)) && warn "已按内存（${mem} MB）限制在 $((cap >> 20)) MB，单连接跑不满该带宽"
       bbr_apply custom "$mem" "$bw" "$rtt" ;;
-    6)
+    8)
       bbr_restore_orig
       rm -f "$BBR_FILE" "$BBR_ORIG"
       # 应用方案时注释掉的 sysctl.conf 同名设置，恢复回来（重启后生效）
       sed -i -E 's/^# server-harden: (net\.(core|ipv4)\.)/\1/' /etc/sysctl.conf 2>/dev/null
       ok "已恢复为 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
       return ;;
-    7)
+    9)
       if [[ -n $(bbr_xm_pkgs) ]]; then bbr_xanmod_remove; else bbr_xanmod_install; fi
       return ;;
     *) return ;;

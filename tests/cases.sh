@@ -332,3 +332,10 @@ undef=$(grep -hE '^\s+[a-z][a-z0-9]*_[a-z0-9_]+( |$)' "$1" | grep -v ';[[:space:
     declare -F "$fn" >/dev/null || command -v "$fn" >/dev/null || grep -q "^[[:space:]]*$fn()" "$1" || echo "$fn"
   done)
 eq "被调用的 xx_yy 形式函数都有定义" "" "$undef"
+
+# ---------- BBR 自动调优
+eq "bbr_rtt_summary 取最远点、算丢包" "109 11 9" "$(printf '%s\n' '北京 电信 94 1' '北京 联通 88 0' '北京 移动 61 1' '上海 电信 47 0' '上海 联通 63 1' '上海 移动 40 0' '广东 电信 100 0' '广东 联通 89 0' '广东 移动 109 0' | bbr_rtt_summary)"
+eq "bbr_rtt_summary 全不通" "0 100 0" "$(printf '%s\n' '北京 电信 - 3' '北京 联通 - 3' | bbr_rtt_summary)"
+out=$(bbr_conf auto 464 560 109)
+[[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((16 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
+eq "bbr_profile_name auto" "自动 560Mbps/109ms" "$(bbr_profile_name "auto 560Mbps/109ms")"
