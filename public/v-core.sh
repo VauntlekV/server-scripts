@@ -5556,40 +5556,50 @@ ld_import_natnode() {
   ld_show_info
 }
 
+# landing_menu [cli]：循环显示，操作完按回车回到列表；回车空选返回主菜单（cli：sb / v nat 直达时退出）
 landing_menu() {
-  title "落地 / 直连 / 中转节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）"
-  ld_status
-  echo
-  ui_item 1 "部署 / 重新配置（选协议、端口、中转机 IP、端口跳跃、IPv6 出站）"
-  ui_item 2 "显示配置（链接、mihomo、sing-box、订阅、二维码）"
-  ui_item 3 "更换密钥"
-  ui_item 4 "本机作中转 / 取消中转（粘贴上游落地机 ss:// 链接）"
-  ui_item 5 "升级 sing-box 到最新版（不兼容当前配置则保留旧版）"
-  ui_item 6 "安装指定版本 / 回退"
-  ui_item 7 "重启服务"
-  ui_item 8 "最近日志"
-  ui_item 9 "卸载"
-  nn_detected && ui_item 10 "从旧 nat-node.sh 迁移"
-  ui_item 11 "WARP 出站（本机 IP 被风控时，节点流量改从 Cloudflare WARP 出去）"
-  ui_item 12 "分流规则（部分网站走其它出口；规则可在 sh.vauntlek.cc/route 生成）"
-  local c
-  ui_prompt c
-  case $c in
-    1) ld_deploy ;;
-    2) ld_ready && ld_show_info ;;
-    3) ld_rotate_key ;;
-    4) ld_relay_setup ;;
-    5) ld_ready && ld_install_bin && ld_apply ;;
-    6) ld_pick_version ;;
-    7) ld_ready && svc_restart "$LD_UNIT" && sleep 2 && ld_active && ok "已重启" ;;
-    8) svc_logs "$LD_UNIT" 50 ;;
-    9) ld_uninstall ;;
-    10) ld_import_natnode ;;
-    11) ld_warp_menu ;;
-    12) ld_route_menu ;;
-  esac
+  local c first=1 back=返回
+  [[ ${1:-} == cli ]] && back=退出
+  MENU_SUBLOOP=1
+  while :; do
+    # 第一次不清屏：保留进入前的提示（如刚装好快捷命令）
+    ((first)) || { clear 2>/dev/null || true; }
+    first=0
+    title "落地 / 直连 / 中转节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）"
+    ld_status
+    echo
+    ui_item 1 "部署 / 重新配置（选协议、端口、中转机 IP、端口跳跃、IPv6 出站）"
+    ui_item 2 "显示配置（链接、mihomo、sing-box、订阅、二维码）"
+    ui_item 3 "更换密钥"
+    ui_item 4 "本机作中转 / 取消中转（粘贴上游落地机 ss:// 链接）"
+    ui_item 5 "升级 sing-box 到最新版（不兼容当前配置则保留旧版）"
+    ui_item 6 "安装指定版本 / 回退"
+    ui_item 7 "重启服务"
+    ui_item 8 "最近日志"
+    ui_item 9 "卸载"
+    nn_detected && ui_item 10 "从旧 nat-node.sh 迁移"
+    ui_item 11 "WARP 出站（本机 IP 被风控时，节点流量改从 Cloudflare WARP 出去）"
+    ui_item 12 "分流规则（部分网站走其它出口；规则可在 sh.vauntlek.cc/route 生成）"
+    ui_prompt c "选择（回车${back}）" || return 0
+    case $c in
+      "") return 0 ;;
+      1) ld_deploy ;;
+      2) ld_ready && ld_show_info ;;
+      3) ld_rotate_key ;;
+      4) ld_relay_setup ;;
+      5) ld_ready && ld_install_bin && ld_apply ;;
+      6) ld_pick_version ;;
+      7) ld_ready && svc_restart "$LD_UNIT" && sleep 2 && ld_active && ok "已重启" ;;
+      8) svc_logs "$LD_UNIT" 50 ;;
+      9) ld_uninstall ;;
+      10) nn_detected && ld_import_natnode ;;
+      11) ld_warp_menu ;;
+      12) ld_route_menu ;;
+      *) continue ;;
+    esac
+    pause
+  done
 }
-
 # ---------- 21. 安全状态 ----------
 security_status() {
   title "安全状态（$OS_DESC，内核 $(uname -r)）"
@@ -6472,7 +6482,7 @@ EOF
 readonly MENU_FEATURED=22
 
 # 直达参数的入口：落地机相关的都顺带装好快捷命令 v
-cli_landing() { ensure_shortcut; landing_menu; }
+cli_landing() { ensure_shortcut; landing_menu cli; }
 cli_landing_info() { ensure_shortcut; ld_ready && ld_show_info; }
 cli_relay() { ensure_shortcut; ld_relay_setup; }
 cli_route() { ensure_shortcut; if (($#)); then ld_route_add "$*"; else ld_route_menu; fi; }
@@ -6662,8 +6672,10 @@ menu() {
     esac
     # 提示符里只认编号（直达参数走命令行）
     [[ $c =~ ^[0-9]+$ ]] && fn=$(menu_lookup "$c") || continue
+    # 自带循环的子菜单（设 MENU_SUBLOOP=1）退出时已经停过，不再多按一次回车
+    MENU_SUBLOOP=0
     "$fn"
-    pause
+    ((MENU_SUBLOOP)) || pause
   done
 }
 main() {

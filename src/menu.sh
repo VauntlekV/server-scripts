@@ -50,7 +50,7 @@ EOF
 readonly MENU_FEATURED=22
 
 # 直达参数的入口：落地机相关的都顺带装好快捷命令 v
-cli_landing() { ensure_shortcut; landing_menu; }
+cli_landing() { ensure_shortcut; landing_menu cli; }
 cli_landing_info() { ensure_shortcut; ld_ready && ld_show_info; }
 cli_relay() { ensure_shortcut; ld_relay_setup; }
 cli_route() { ensure_shortcut; if (($#)); then ld_route_add "$*"; else ld_route_menu; fi; }
@@ -240,7 +240,9 @@ menu() {
     esac
     # 提示符里只认编号（直达参数走命令行）
     [[ $c =~ ^[0-9]+$ ]] && fn=$(menu_lookup "$c") || continue
+    # 自带循环的子菜单（设 MENU_SUBLOOP=1）退出时已经停过，不再多按一次回车
+    MENU_SUBLOOP=0
     "$fn"
-    pause
+    ((MENU_SUBLOOP)) || pause
   done
 }
