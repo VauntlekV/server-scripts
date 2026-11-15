@@ -3,7 +3,7 @@ wizard() {
   title "一键加固向导"
   cat <<'EOF'
   步骤：添加公钥 → 改 SSH 端口 → 关闭密码登录 → SSH 加固 → (登录确认)
-        → Fail2ban → UFW → 自动更新 → sysctl → Swap → 修改 root 密码 → 登录通知
+        → Fail2ban → UFW → 自动更新 → sysctl → Swap → 日志上限 → 修改 root 密码 → 登录通知
   每一步都可跳过；SSH 相关修改合并为一次重启 + 一次登录确认。
 EOF
   confirm "开始？" Y || return
@@ -61,6 +61,9 @@ EOF
   confirm "内核网络参数加固？" Y && setup_sysctl
   if ! in_container && ! swapon --show --noheadings 2>/dev/null | grep . >/dev/null; then
     confirm "没有 Swap，按内存与硬盘自动创建？" Y && swap_auto
+  fi
+  if jd_available && [[ ! -s $JD_DROPIN ]]; then
+    confirm "按硬盘大小限制系统日志（journald）占用，约 $(jd_recommend_mb) MB？" Y && jd_auto
   fi
   confirm "修改 root 密码？" Y && change_root_password
   confirm "配置 Telegram 通知（SSH 登录 / 异常告警 / 开机 / 每日摘要）？" N && notify_menu

@@ -47,6 +47,7 @@ FILES=(
   modules/reinstall.sh
   modules/shortcut.sh
   modules/swap.sh
+  modules/journald.sh
   menu.sh             # 菜单注册表、主菜单、直达参数
   main.sh
 )

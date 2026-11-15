@@ -43,6 +43,7 @@ menu_items() {
 25|--reinstall-cancel|ri_cancel|撤销重装|撤销已准备的重装
 26||shortcut_menu|快捷命令 v|
 27|--swap|swap_menu|Swap 虚拟内存|Swap 虚拟内存（按内存与硬盘自动定大小）
+28|--journald|jd_menu|日志大小上限|journald 日志占用上限（按硬盘大小自动设定）
 EOF
 }
 

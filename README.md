@@ -18,7 +18,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 - **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、分流（[规则生成器](https://sh.vauntlek.cc/route)）
 - **3x-ui** — Reality + 伪装站 + 订阅
 - **EasyTier** — 私有组网 / 中继
-- **其它** — Swap、IPv6 管理、重装 Debian 13
+- **其它** — Swap、日志大小上限、IPv6 管理、重装 Debian 13
 
 ## 用法
 

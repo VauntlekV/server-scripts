@@ -73,7 +73,7 @@ done < <(menu_items)
 eq "菜单：入口函数都存在" "" "$bad"
 eq "菜单：编号不重复" "" "$(printf '%s\n' "${nums[@]}" | sort | uniq -d)"
 eq "菜单：直达参数不重复" "" "$(printf '%s\n' "${flags[@]}" | sort | uniq -d)"
-eq "菜单：编号 1-27 连续" "$(seq 1 27 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
+eq "菜单：编号 1-28 连续" "$(seq 1 28 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
 eq "menu_lookup 编号" "bbr_menu" "$(menu_lookup 16)"
 eq "menu_lookup 参数" "cli_relay" "$(menu_lookup --relay)"
 menu_lookup 99 >/dev/null && F "menu_lookup 未知编号" "应失败" || T "menu_lookup 未知编号"
@@ -100,7 +100,7 @@ for c in 120 80 60 40; do
   cols_n=1; ((c >= 80)) && cols_n=2
   eq "菜单 ${c} 列：没有超宽的行" "" "$over"
   eq "菜单 ${c} 列：分组线右端对齐（${cols_n} 列）" "$cols_n" "$(printf '%s\n' "${ends[@]}" | sort -u | wc -l)"
-  eq "菜单 ${c} 列：27 项都在" "27" "$(grep -oE '(^| )[0-9]{1,2}  [^ ]' <<<"$out" | wc -l)"
+  eq "菜单 ${c} 列：28 项都在" "28" "$(grep -oE '(^| )[0-9]{1,2}  [^ ]' <<<"$out" | wc -l)"
 done
 
 # ---------- 落地机：sing-box 配置、客户端输出、端口跳跃规则
