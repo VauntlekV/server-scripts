@@ -4473,7 +4473,7 @@ xui_rules_apply() {
   [[ -n $tpl ]] || { err "库里没有 Xray 模板：先在面板「Xray 配置」里保存一次"; return 1; }
   tpl=$(jq -c --argjson new "$new" "$XUI_RULES_JQ" <<<"$tpl") || { err "处理 Xray 模板失败"; return 1; }
   if [[ -s $XUI_DIR/bin/config.json ]]; then
-    cfg=$(mktemp)
+    cfg=$(mktemp --suffix=.json)   # xray 按扩展名判断配置格式
     if ! jq --argjson new "$new" "$XUI_RULES_JQ" "$XUI_DIR/bin/config.json" >"$cfg" ||
       ! out=$(XRAY_LOCATION_ASSET=$XUI_DIR/bin "$(xui_xray)" run -test -c "$cfg" 2>&1); then
       rm -f "$cfg"
