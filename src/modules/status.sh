@@ -47,7 +47,7 @@ security_status() {
     ok "  Telegram 通知已启用（登录 $([[ $TG_LOGIN == 1 ]] && echo 开 || echo 关)，告警 $([[ $TG_ALERT == 1 ]] && echo 开 || echo 关)，开机 $([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)，每日摘要 $([[ $TG_DAILY == 1 ]] && echo 开 || echo 关)）"
   else info "  Telegram 通知未启用"; fi
   [[ -f /var/run/reboot-required ]] && warn "  有更新需要重启生效"
-  info "  拥塞控制：$(cc_now)，内核 $(uname -r)"
+  info "  拥塞控制：$(cc_now)$([[ -n $(bbr_profile) ]] && echo "（$(bbr_profile_name "$(bbr_profile)")）")，内核 $(uname -r)"
   local sw_mb
   sw_mb=$(awk '/^SwapTotal:/ {print int($2 / 1024)}' /proc/meminfo)
   if ((sw_mb > 0)); then info "  Swap ${sw_mb} MB（内存 $(mem_mb) MB，swappiness $(sysctl -n vm.swappiness 2>/dev/null)）"

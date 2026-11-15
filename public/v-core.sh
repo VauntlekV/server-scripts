@@ -2412,38 +2412,198 @@ notify_menu() {
 }
 
 # ---------- 16. BBR ----------
+# 方案写在 $BBR_FILE 里，第二行「# profile: 名称」标记当前方案。
+# 首次应用前把要改的参数原值存到 $BBR_ORIG，「恢复默认」和切换方案时先还原，避免旧方案的参数残留。
+# 缓冲区上限按内存定（tcp_mem 由内核按内存自动限制总量，这里只放开单连接上限）：
+#   均衡 / 低延迟：<2G 8MB，2-4G 16MB，≥4G 32MB；跨境 / 定制上限：<512M 16MB，<2G 32MB，≥2G 64MB
+# rmem_max ≥ 8MB 同时满足 Hysteria2（quic-go 需要约 7MB 的 UDP 接收缓冲）。
+readonly BBR_ORIG=$STATE_DIR/bbr.orig
+readonly BBR_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max
+net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.tcp_notsent_lowat net.ipv4.tcp_slow_start_after_idle
+net.ipv4.tcp_mtu_probing net.ipv4.tcp_fastopen net.core.netdev_max_backlog net.core.somaxconn net.ipv4.tcp_max_syn_backlog"
+
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
 
-enable_bbr_sysctl() {
-  printf '# 由 v（server-harden） 生成\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$BBR_FILE"
-  # 注释掉 sysctl.conf 里的旧设置，避免覆盖
-  sed -i -E '/^[[:space:]]*net\.(ipv4\.tcp_congestion_control|core\.default_qdisc)/s/^/# server-harden: /' \
-    /etc/sysctl.conf 2>/dev/null
+bbr_profile() { sed -n 's/^# profile: //p' "$BBR_FILE" 2>/dev/null | head -n1; }
+bbr_profile_name() {
+  case $1 in
+    basic) echo "标准" ;; balanced) echo "均衡优化" ;; longhaul) echo "跨境高延迟" ;;
+    lowlat) echo "低延迟" ;; custom*) echo "定制 ${1#custom }" ;; *) echo "$1" ;;
+  esac
+}
+
+# 单连接缓冲区上限（字节）：bbr_buf_cap 内存MB [big]
+bbr_buf_cap() {
+  local mem=$1 mb
+  if [[ ${2:-} == big ]]; then
+    if ((mem < 512)); then mb=16; elif ((mem < 2048)); then mb=32; else mb=64; fi
+  else
+    if ((mem < 2048)); then mb=8; elif ((mem < 4096)); then mb=16; else mb=32; fi
+  fi
+  echo $((mb << 20))
+}
+
+# 按 BDP 算缓冲区：bbr_bdp_buf 带宽Mbps 延迟ms 内存MB → 2×BDP 向上取 2 的幂（MB），限制在 8MB 到上限之间
+bbr_bdp_buf() {
+  local bdp=$(($1 * $2 * 125)) cap buf=$((8 << 20))
+  cap=$(bbr_buf_cap "$3" big)
+  while ((buf < bdp * 2 && buf < cap)); do buf=$((buf * 2)); done
+  echo "$buf"
+}
+
+# 生成配置：bbr_conf 方案 内存MB [带宽Mbps 延迟ms]
+bbr_conf() {
+  local p=$1 mem=$2 buf lowat=131072 tag=$1
+  case $p in
+    basic) ;;
+    balanced) buf=$(bbr_buf_cap "$mem") ;;
+    lowlat) buf=$(bbr_buf_cap "$mem"); lowat=16384 ;;
+    longhaul) buf=$(bbr_buf_cap "$mem" big) ;;
+    custom) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="custom ${3}Mbps/${4}ms" ;;
+    *) return 1 ;;
+  esac
+  printf '# 由 v（server-harden） 生成\n# profile: %s\n' "$tag"
+  printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n'
+  [[ $p == basic ]] && return 0
+  cat <<EOF
+net.core.rmem_max = $buf
+net.core.wmem_max = $buf
+net.ipv4.tcp_rmem = 4096 131072 $buf
+net.ipv4.tcp_wmem = 4096 16384 $buf
+net.ipv4.tcp_notsent_lowat = $lowat
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_fastopen = 3
+net.core.netdev_max_backlog = 16384
+net.core.somaxconn = 4096
+net.ipv4.tcp_max_syn_backlog = 8192
+EOF
+}
+
+bbr_save_orig() {
+  [[ -s $BBR_ORIG ]] && return 0
+  mkdir -p "$STATE_DIR"
+  local k v
+  for k in $BBR_KEYS; do
+    v=$(sysctl -n "$k" 2>/dev/null) || continue
+    printf '%s = %s\n' "$k" "${v//$'\t'/ }"
+  done >"$BBR_ORIG"
+}
+
+bbr_restore_orig() {
+  if [[ -s $BBR_ORIG ]]; then
+    sysctl -p "$BBR_ORIG" &>/dev/null
+  else  # 旧版本开启的 BBR 没有存原值
+    sysctl -qw net.ipv4.tcp_congestion_control=cubic net.core.default_qdisc=fq_codel &>/dev/null
+  fi
+}
+
+# 其它 sysctl 文件里同名的设置会覆盖本方案（按文件名排序，后加载的生效；/etc/sysctl.conf 最后加载）
+bbr_conflicts() {
+  local keys f
+  keys=$(sed -n 's/^\([a-z0-9._]*\) = .*/\1/p' "$BBR_FILE" | paste -sd'|' | sed 's/\./\\./g')
+  [[ -n $keys ]] || return 0
+  for f in /etc/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /run/sysctl.d/*.conf; do
+    [[ -f $f && $f != "$BBR_FILE" ]] || continue
+    [[ ${f##*/} > ${BBR_FILE##*/} ]] || continue
+    grep -EHn "^[[:space:]]*($keys)[[:space:]]*=" "$f" 2>/dev/null
+  done
+}
+
+bbr_apply() {
+  local conf out
+  conf=$(bbr_conf "$@") || return 1
+  bbr_save_orig
+  bbr_restore_orig
+  printf '%s\n' "$conf" >"$BBR_FILE"
+  # 注释掉 sysctl.conf 里的同名设置，避免覆盖
+  local keys
+  keys=$(sed -n 's/^\([a-z0-9._]*\) = .*/\1/p' "$BBR_FILE" | paste -sd'|' | sed 's/\./\\./g')
+  sed -i -E "/^[[:space:]]*($keys)[[:space:]]*=/s/^/# server-harden: /" /etc/sysctl.conf 2>/dev/null
   modprobe tcp_bbr &>/dev/null
-  sysctl -p "$BBR_FILE" &>/dev/null
+  out=$(sysctl -p "$BBR_FILE" 2>&1 >/dev/null)
+  if [[ -n $out ]]; then
+    warn "部分参数未生效（OpenVZ/LXC 等容器虚拟化常见）："
+    sed 's/^/    /' <<<"$out"
+  fi
   sysctl_persist
+  out=$(bbr_conflicts)
+  if [[ -n $out ]]; then
+    warn "以下文件在本方案之后加载，同名参数会在重启后覆盖本方案："
+    sed 's/^/    /' <<<"$out"
+  fi
+  [[ $(cc_now) == bbr ]]
+}
+
+
+bbr_show() {
+  local p avail ver
+  p=$(bbr_profile)
+  avail=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)
+  ver=$(modinfo tcp_bbr 2>/dev/null | awk '/^version:/ {print $2}')
+  info "内核 $(uname -r)，内存 $(mem_mb) MB$([[ -n $ver ]] && echo "，tcp_bbr 版本 $ver")"
+  info "拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
+  info "单连接缓冲上限 读 $(($(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) >> 10)) KB / 写 $(($(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) >> 10)) KB"
+  [[ -n $avail ]] && info "可用算法：$avail"
+}
+
+bbr_read_num() {  # bbr_read_num 变量 提示 最小 最大
+  local v
+  read -rp "$2: " v || return 1
+  [[ $v =~ ^[0-9]+$ ]] && ((10#$v >= $3 && 10#$v <= $4)) || { err "请输入 $3-$4 的整数"; return 1; }
+  printf -v "$1" '%d' "$((10#$v))"
 }
 
 bbr_menu() {
   title "BBR 拥塞控制"
-  info "内核 $(uname -r)，拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+  bbr_show
   echo
-  ui_item 1 "开启 BBR（fq + bbr，立即生效）"
-  ui_item 2 "恢复默认（cubic）"
-  local c
+  ui_item 1 "标准 BBR（只开 fq + bbr）"
+  ui_item 2 "均衡优化（推荐：按内存放大缓冲区，适合多数 VPS）"
+  ui_item 3 "跨境高延迟（大窗口，RTT 150ms+ 的落地 / 中转机）"
+  ui_item 4 "低延迟（游戏 / SSH / 网页，压低发送队列）"
+  ui_item 5 "按带宽定制（输入带宽和延迟，按 BDP 算缓冲区）"
+  ui_item 6 "恢复默认（还原修改前的参数）"
+  local c mem bw rtt
   ui_prompt c
+  mem=$(mem_mb)
   case $c in
-    1)
-      in_container && warn "容器虚拟化可能无法修改拥塞控制"
-      enable_bbr_sysctl
-      [[ $(cc_now) == bbr ]] && ok "已开启 BBR" || err "开启失败，当前为 $(cc_now)" ;;
-    2)
-      rm -f "$BBR_FILE"
-      sysctl -qw net.ipv4.tcp_congestion_control=cubic net.core.default_qdisc=fq_codel &>/dev/null
-      ok "已恢复为 $(cc_now)" ;;
+    [1-5])
+      grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || modprobe tcp_bbr &>/dev/null
+      if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+        if in_container; then err "容器虚拟化（LXC/OpenVZ）共用宿主机内核，无法开启 BBR，需要服务商在宿主机开启"
+        else err "内核没有 BBR 模块（需要 4.9+），当前 $(uname -r)"; fi
+        return
+      fi
+      in_container && warn "容器虚拟化可能无法修改部分参数"
+      ;;&
+    1) bbr_apply basic "$mem" ;;
+    2) bbr_apply balanced "$mem" ;;
+    3) bbr_apply longhaul "$mem" ;;
+    4) bbr_apply lowlat "$mem" ;;
+    5)
+      info "带宽取本机端口和对端的较小值；延迟为客户端到本机的 ping 值（如国内到美西约 150-200ms）"
+      bbr_read_num bw "带宽（Mbps）" 1 100000 || return
+      bbr_read_num rtt "往返延迟（ms）" 1 1000 || return
+      local buf cap
+      buf=$(bbr_bdp_buf "$bw" "$rtt" "$mem") cap=$(bbr_buf_cap "$mem" big)
+      info "BDP $((bw * rtt * 125 >> 10)) KB，缓冲区上限取 $((buf >> 20)) MB"
+      ((buf >= cap && bw * rtt * 250 > cap)) && warn "已按内存（${mem} MB）限制在 $((cap >> 20)) MB，单连接跑不满该带宽"
+      bbr_apply custom "$mem" "$bw" "$rtt" ;;
+    6)
+      bbr_restore_orig
+      rm -f "$BBR_FILE" "$BBR_ORIG"
+      ok "已恢复为 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+      return ;;
+    *) return ;;
   esac
+  if [[ $(cc_now) == bbr ]]; then
+    ok "已应用：$(bbr_profile_name "$(bbr_profile)")（写入 $BBR_FILE）"
+    info "队列 fq 对已存在的网卡在重启后生效；4.13+ 内核的 BBR 自带 pacing，不影响使用"
+  else
+    err "开启失败，当前为 $(cc_now)"
+  fi
 }
-
 # ---------- 17. IPv4 优先 / IPv6 管理 ----------
 # IPv4 优先：在 /etc/gai.conf 写入 glibc 默认优先级表并把 ::ffff:0:0/96 提到 100
 #   （出现任意 precedence 行时 glibc 不再使用内置表，所以整张表都要写全）。
@@ -5652,7 +5812,7 @@ security_status() {
     ok "  Telegram 通知已启用（登录 $([[ $TG_LOGIN == 1 ]] && echo 开 || echo 关)，告警 $([[ $TG_ALERT == 1 ]] && echo 开 || echo 关)，开机 $([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)，每日摘要 $([[ $TG_DAILY == 1 ]] && echo 开 || echo 关)）"
   else info "  Telegram 通知未启用"; fi
   [[ -f /var/run/reboot-required ]] && warn "  有更新需要重启生效"
-  info "  拥塞控制：$(cc_now)，内核 $(uname -r)"
+  info "  拥塞控制：$(cc_now)$([[ -n $(bbr_profile) ]] && echo "（$(bbr_profile_name "$(bbr_profile)")）")，内核 $(uname -r)"
   local sw_mb
   sw_mb=$(awk '/^SwapTotal:/ {print int($2 / 1024)}' /proc/meminfo)
   if ((sw_mb > 0)); then info "  Swap ${sw_mb} MB（内存 $(mem_mb) MB，swappiness $(sysctl -n vm.swappiness 2>/dev/null)）"
@@ -6090,7 +6250,7 @@ ri_write_extra_files() {
     fi
     echo "KbdInteractiveAuthentication no"
   } >"$s/sshd.conf"
-  ((BBR)) && printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
+  ((BBR)) && printf '# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
   if [[ -n $ADDR6 ]]; then
     {
       printf '\niface @IFACE@ inet6 static\n    address %s\n' "$ADDR6"

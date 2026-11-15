@@ -334,7 +334,7 @@ ri_write_extra_files() {
     fi
     echo "KbdInteractiveAuthentication no"
   } >"$s/sshd.conf"
-  ((BBR)) && printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
+  ((BBR)) && printf '# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
   if [[ -n $ADDR6 ]]; then
     {
       printf '\niface @IFACE@ inet6 static\n    address %s\n' "$ADDR6"

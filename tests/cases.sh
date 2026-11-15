@@ -282,3 +282,25 @@ eq "规则更新：没变化不重启" "" "$([[ -f $upd/restarted ]] && echo 1)"
 printf 'newer\n' >"$upd/src/geosite-netflix.srs"; touch "$upd/fail"
 sh "$upd/run.sh" &>/dev/null
 eq "规则更新：校验失败恢复旧文件、不重启" "new|" "$(cat "$upd/rules/geosite-netflix.srs")|$([[ -f $upd/restarted ]] && echo 1)"
+
+# ---------- BBR 方案
+eq "bbr_buf_cap 小内存" $((8 << 20)) "$(bbr_buf_cap 512)"
+eq "bbr_buf_cap 4G" $((32 << 20)) "$(bbr_buf_cap 4096)"
+eq "bbr_buf_cap big 256M" $((16 << 20)) "$(bbr_buf_cap 256 big)"
+eq "bbr_buf_cap big 2G" $((64 << 20)) "$(bbr_buf_cap 2048 big)"
+eq "bbr_bdp_buf 低 BDP 取下限 8MB" $((8 << 20)) "$(bbr_bdp_buf 100 50 4096)"
+eq "bbr_bdp_buf 1G×180ms → 64MB" $((64 << 20)) "$(bbr_bdp_buf 1000 180 4096)"
+eq "bbr_bdp_buf 受内存限制" $((16 << 20)) "$(bbr_bdp_buf 1000 180 256)"
+eq "bbr_conf basic" $'# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n.' "$(bbr_conf basic 1024; echo .)"
+out=$(bbr_conf custom 2048 500 160)
+[[ $out == *"# profile: custom 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
+  T "bbr_conf custom" || F "bbr_conf custom" "$out"
+out=$(bbr_conf lowlat 1024)
+[[ $out == *"tcp_notsent_lowat = 16384"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf lowlat" || F "bbr_conf lowlat" "$out"
+bbr_conf nope 1024 >/dev/null && F "bbr_conf 未知方案" "应失败" || T "bbr_conf 未知方案"
+for p in balanced longhaul lowlat "custom 1Mbps/1ms"; do
+  keys=$(bbr_conf "${p%% *}" 1024 1 1 | sed -n 's/^\([a-z0-9._]*\) = .*/\1/p')
+  bad=$(for k in $keys; do [[ " ${BBR_KEYS//$'\n'/ } " == *" $k "* ]] || echo "$k"; done)
+  [[ -z $bad ]] && T "bbr_conf $p 的参数都在 BBR_KEYS（可还原）" || F "bbr_conf $p 的参数都在 BBR_KEYS" "$bad"
+done
+eq "bbr_profile_name custom" "定制 500Mbps/160ms" "$(bbr_profile_name "custom 500Mbps/160ms")"
