@@ -4446,7 +4446,10 @@ ld_ask_reality() {
     v=${v:-$d}
     valid_domain "$v" || { err "域名格式不对：$v"; continue; }
     ld_sni_banned "$v" && { err "不允许使用微软系域名（$v）：用的人太多，特征明显"; continue; }
-    ld_sni_check "$v" && break
+    if ld_sni_check "$v"; then
+      confirm "使用 $v？" Y && break
+      continue
+    fi
     ld_sni_suggest
     confirm "仍然使用 $v？" N && break
   done
