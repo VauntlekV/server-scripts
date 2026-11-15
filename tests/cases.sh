@@ -304,3 +304,6 @@ for p in balanced longhaul lowlat "custom 1Mbps/1ms"; do
   [[ -z $bad ]] && T "bbr_conf $p 的参数都在 BBR_KEYS（可还原）" || F "bbr_conf $p 的参数都在 BBR_KEYS" "$bad"
 done
 eq "bbr_profile_name custom" "定制 500Mbps/160ms" "$(bbr_profile_name "custom 500Mbps/160ms")"
+eq "bbr_psabi v1" 1 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm")"
+eq "bbr_psabi v3（EPYC 常见 flags）" 3 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave")"
+eq "bbr_psabi 缺 sse2" 0 "$(bbr_psabi "fpu cx8 cmov lm")"

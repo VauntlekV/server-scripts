@@ -2421,6 +2421,10 @@ readonly BBR_ORIG=$STATE_DIR/bbr.orig
 readonly BBR_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max
 net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.tcp_notsent_lowat net.ipv4.tcp_slow_start_after_idle
 net.ipv4.tcp_mtu_probing net.ipv4.tcp_fastopen net.core.netdev_max_backlog net.core.somaxconn net.ipv4.tcp_max_syn_backlog"
+# BBRv3：装 XanMod LTS 内核（自带 BBRv3，名字仍是 bbr）。仓库按系统代号分 suite（旧的 releases suite 已停用）
+readonly XM_LIST=/etc/apt/sources.list.d/xanmod-server-harden.list
+readonly XM_KEY=/etc/apt/keyrings/xanmod-server-harden.asc
+readonly XM_REPO=http://deb.xanmod.org
 
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
 
@@ -2548,10 +2552,89 @@ bbr_show() {
   p=$(bbr_profile)
   avail=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)
   ver=$(modinfo tcp_bbr 2>/dev/null | awk '/^version:/ {print $2}')
-  info "内核 $(uname -r)，内存 $(mem_mb) MB$([[ -n $ver ]] && echo "，tcp_bbr 版本 $ver")"
+  info "内核 $(uname -r)$(bbr_is_xanmod && echo "（XanMod，bbr 即 BBRv3）")，内存 $(mem_mb) MB$([[ -n $ver ]] && echo "，tcp_bbr 版本 $ver")"
   info "拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
   info "单连接缓冲上限 读 $(($(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) >> 10)) KB / 写 $(($(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) >> 10)) KB"
   [[ -n $avail ]] && info "可用算法：$avail"
+}
+
+# x86-64 psABI 等级（同 XanMod 的 check_x86-64_psabi.sh）：bbr_psabi [CPU flags]，不支持 x86-64 输出 0
+bbr_psabi() {
+  local f l=0 lv x
+  f=" ${1:-$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | cut -d: -f2)} "
+  for lv in "lm cmov cx8 fpu fxsr mmx syscall sse2" "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3" \
+    "avx avx2 bmi1 bmi2 f16c fma abm movbe xsave" "avx512f avx512bw avx512cd avx512dq avx512vl"; do
+    for x in $lv; do [[ $f == *" $x "* ]] || break 2; done
+    l=$((l + 1))
+  done
+  echo "$l"
+}
+
+bbr_is_xanmod() { [[ $(uname -r) == *xanmod* ]]; }
+bbr_xm_pkgs() { dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 ~ /^i/ && $2 ~ /xanmod/ {print $2}'; }
+
+# 安装后默认启动的内核（GRUB 按版本号取最新）
+bbr_boot_kernel() { find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sed 's/^vmlinuz-//' | sort -V | tail -n1; }
+
+bbr_xanmod_install() {
+  local lvl code pkg
+  if ((IS_ALPINE)) || ! command -v dpkg >/dev/null; then err "BBRv3 内核只支持 Debian / Ubuntu"; return 1; fi
+  [[ $(uname -m) == x86_64 ]] || { err "XanMod 只提供 x86_64 内核（当前 $(uname -m)）"; return 1; }
+  in_container && { err "容器虚拟化（LXC/OpenVZ）不能更换内核"; return 1; }
+  lvl=$(bbr_psabi)
+  ((lvl >= 1)) || { err "无法识别 CPU 的 x86-64 等级"; return 1; }
+  ((lvl > 3)) && lvl=3   # LTS 分支只有 v1-v3
+  # shellcheck disable=SC1091
+  code=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+  [[ -n $code ]] && curl -fsS --max-time 15 "$XM_REPO/dists/$code/Release" -o /dev/null 2>/dev/null ||
+    { err "XanMod 仓库没有 ${code:-当前系统} 的软件源，或连不上 deb.xanmod.org"; return 1; }
+  pkg=linux-xanmod-lts-x64v$lvl
+  cat <<EOF
+  安装 XanMod LTS 内核（$pkg），自带 BBRv3，装好后需要重启。
+  · BBRv3 丢包超过约 2% 就主动降速：国内三网高峰期等丢包高的跨境线路，实测可能比 BBRv1 慢很多，
+    这类线路建议保持系统内核的 BBRv1；适合丢包低的线路（如 CN2 GIA / CMI / 国际互联）
+  · 当前内核保留在系统里，可在本菜单卸载切回
+  · 云厂商面板「救援模式 / VNC」可用时再操作更稳妥；少数特殊引导的 VPS 可能无法启动新内核
+EOF
+  confirm "继续？" N || return 1
+  mkdir -p "${XM_KEY%/*}"
+  curl -fsSL --max-time 30 https://dl.xanmod.org/gpg.key -o "$XM_KEY.tmp" && grep -q 'BEGIN PGP PUBLIC KEY' "$XM_KEY.tmp" ||
+    { rm -f "$XM_KEY.tmp"; err "下载 XanMod 签名密钥失败"; return 1; }
+  mv "$XM_KEY.tmp" "$XM_KEY"
+  echo "deb [signed-by=$XM_KEY] $XM_REPO $code main" >"$XM_LIST"
+  APT_UPDATED=0
+  if ! pkg_install "$pkg"; then
+    rm -f "$XM_LIST" "$XM_KEY"
+    return 1
+  fi
+  [[ -f $BBR_FILE ]] || bbr_apply basic "$(mem_mb)" >/dev/null
+  if [[ $(bbr_boot_kernel) != *xanmod* ]]; then
+    warn "默认启动的仍是 $(bbr_boot_kernel)（版本号更高），需在 GRUB 里手动选择 XanMod 内核"
+  fi
+  ok "已安装 $pkg，重启后拥塞控制 bbr 即为 BBRv3"
+  confirm "现在重启？" Y && { info "正在重启，稍后重新连接..."; sleep 1; reboot; }
+  return 0
+}
+
+bbr_xanmod_remove() {
+  local pkgs
+  pkgs=$(bbr_xm_pkgs)
+  [[ -n $pkgs ]] || { info "没有安装 XanMod 内核"; rm -f "$XM_LIST" "$XM_KEY"; return 0; }
+  [[ -n $(find /boot -maxdepth 1 -name 'vmlinuz-*' ! -name '*xanmod*' 2>/dev/null) ]] ||
+    { err "/boot 里没有其它内核，卸载后将无法启动"; return 1; }
+  info "将卸载：$(echo $pkgs)"
+  confirm "卸载 XanMod 内核并切回系统内核？" N || return 1
+  # 正在运行的内核默认不让删（debconf 询问），这里明确允许，卸载后立即重启
+  echo 'linux-base linux-base/removing-running-kernel boolean false' | debconf-set-selections 2>/dev/null
+  # shellcheck disable=SC2086
+  DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq $pkgs >/dev/null || { err "卸载失败"; return 1; }
+  rm -f "$XM_LIST" "$XM_KEY"
+  command -v update-grub >/dev/null && update-grub &>/dev/null
+  ok "已卸载，下次启动内核：$(bbr_boot_kernel)"
+  if bbr_is_xanmod; then
+    confirm "当前仍运行 XanMod 内核，现在重启？" Y && { info "正在重启..."; sleep 1; reboot; }
+  fi
+  return 0
 }
 
 bbr_read_num() {  # bbr_read_num 变量 提示 最小 最大
@@ -2571,6 +2654,11 @@ bbr_menu() {
   ui_item 4 "低延迟（游戏 / SSH / 网页，压低发送队列）"
   ui_item 5 "按带宽定制（输入带宽和延迟，按 BDP 算缓冲区）"
   ui_item 6 "恢复默认（还原修改前的参数）"
+  if [[ -n $(bbr_xm_pkgs) ]]; then
+    ui_item 7 "卸载 BBRv3 内核（删除 XanMod，切回系统内核）"
+  else
+    ui_item 7 "安装 BBRv3（XanMod 内核，需重启；丢包高的线路不如 v1）"
+  fi
   local c mem bw rtt
   ui_prompt c
   mem=$(mem_mb)
@@ -2601,6 +2689,9 @@ bbr_menu() {
       bbr_restore_orig
       rm -f "$BBR_FILE" "$BBR_ORIG"
       ok "已恢复为 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+      return ;;
+    7)
+      if [[ -n $(bbr_xm_pkgs) ]]; then bbr_xanmod_remove; else bbr_xanmod_install; fi
       return ;;
     *) return ;;
   esac
