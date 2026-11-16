@@ -14,6 +14,7 @@ notify_load() {
   TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=1 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=5 TG_XR_GB=10
+  TG_XR_VPORTS=20 TG_XR_SWEEP=50
   # shellcheck disable=SC1090
   [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
 }
@@ -22,8 +23,9 @@ notify_save() {
   (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
     "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
     "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
-   printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\n' \
-    "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" >>"$NOTIFY_CONF")
+   printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\n' \
+    "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
+    "$TG_XR_VPORTS" "$TG_XR_SWEEP" >>"$NOTIFY_CONF")
   chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
 }
 
@@ -361,7 +363,8 @@ notify_ask_xray() {
   pkg_install sqlite3 || return 1
   cat <<'EOF'
   按用户（3x-ui 客户端）读 Xray 访问日志和流量，每 5 分钟检查一次，发现以下情况推送 Telegram（只告警，不封禁）：
-    扫描：两次检查之间连了大量不同 IP / 端口     拦截：频繁撞到屏蔽规则（BT、邮件端口、内网）
+    探测：单个目标连了很多端口 / 同一端口扫很多主机 / 连了大量不同 IP、端口
+    拦截：频繁撞到屏蔽规则（BT、邮件端口、内网）
     共享：来源 IP 过多（链接可能被分享 / 转卖）  流量：两次检查之间流量过大
   同一用户同一类告警 6 小时内只推一次。自己的客户端在 3x-ui 面板里备注写 #self 即自动排除
 EOF
@@ -374,6 +377,8 @@ EOF
     TG_XR_SKIP="${users[*]}"
   fi
   if ! confirm "使用默认告警阈值？" Y; then
+    notify_ask_num TG_XR_VPORTS "单个目标的端口数" || return 1
+    notify_ask_num TG_XR_SWEEP "同一端口的主机数" || return 1
     notify_ask_num TG_XR_DST "不同目标 IP 数" || return 1
     notify_ask_num TG_XR_PORTS "不同目标端口数" || return 1
     notify_ask_num TG_XR_BLOCK "撞到拦截规则次数" || return 1

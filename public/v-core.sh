@@ -1555,6 +1555,7 @@ notify_load() {
   TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=1 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=5 TG_XR_GB=10
+  TG_XR_VPORTS=20 TG_XR_SWEEP=50
   # shellcheck disable=SC1090
   [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
 }
@@ -1563,8 +1564,9 @@ notify_save() {
   (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
     "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
     "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
-   printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\n' \
-    "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" >>"$NOTIFY_CONF")
+   printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\n' \
+    "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
+    "$TG_XR_VPORTS" "$TG_XR_SWEEP" >>"$NOTIFY_CONF")
   chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
 }
 
@@ -1935,6 +1937,13 @@ xr_skip_list() {
     "SELECT email FROM clients WHERE comment LIKE '%#self%';" 2>/dev/null | paste -sd' ')
   printf '%s\n' ${TG_XR_SKIP:-} $self | sort -u | paste -sd' '
 }
+# 日志时段（Xray 按服务器本地时间写日志）换成第一个显示时区
+xr_win() {
+  local a b z=${TG_TZ%% *}
+  z=${z:-UTC}
+  [[ -n $1 ]] && a=$(date -d "${1//\//-}" +%s 2>/dev/null) && b=$(date -d "${2//\//-}" +%s 2>/dev/null) || return 0
+  printf '⏱ 日志时段　%s ~ %s %s\n' "$(TZ=$z date -d "@$a" +%T)" "$(TZ=$z date -d "@$b" +%T)" "${z##*/}"
+}
 xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
 
 # 算出上次检查以来新增的日志范围（XR_FROM 起 XR_LEN 字节）；首次只记下位置，不回看旧日志。
@@ -1973,7 +1982,8 @@ xr_sb_src() {
 
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
 # 另有 xr_sb_src 的 "@sb 用户 源IP" 行，只计来源 IP；本机来源（sing-box 转进来的）不计
-# 每个用户输出一行：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
+# 每个用户输出一行（\037 分隔，空字段不会像 Tab 那样被 read 合并）：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
+#   单目标最多端口数 该目标 单端口最多主机数（不含 80/443） 该端口 首条时间 末条时间
 xr_scan() {
   awk -v skip=" ${XR_SKIP:-} " '
     function top(e, arr, keys,   k, p, best, bv, out, n, i, used) {
@@ -2014,20 +2024,30 @@ xr_scan() {
       if (src !~ /^(127\.|::1$|::ffff:127\.)/ && !((e, src) in SS)) { SS[e, src] = 1; NS[e]++ }
       if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
       PC[e, port]++
-      if (host ~ /^[0-9.]+$/ || host ~ /:/) if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
+      if (host ~ /^[0-9.]+$/ || host ~ /:/) {
+        if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
+        # 单目标多端口（纵向扫描）/ 同一端口扫多台主机（横向扫描，网页端口除外）
+        if (!((e, host, port) in HP)) {
+          HP[e, host, port] = 1
+          if (++VP[e, host] > VM[e]) { VM[e] = VP[e, host]; VT[e] = host }
+          if (port != 80 && port != 443 && ++SP[e, port] > SM[e]) { SM[e] = SP[e, port]; ST[e] = port }
+        }
+      }
+      t = $1 " " substr($2, 1, 8); if (!(e in TF)) TF[e] = t; TL[e] = t
       if (st == "rejected" || out == "blocked") { NB[e]++; BC[e, port]++; if (!(e in BX)) BX[e] = dst }
     }
     END {
       for (j = 1; j <= nu; j++) {
         e = U[j]
-        printf "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n", e, N[e], NS[e], NP[e], NH[e], NB[e], top(e, PC, NP), top(e, BC, NP), BX[e]
+        printf "%s\037%d\037%d\037%d\037%d\037%d\037%s\037%s\037%s\037%d\037%s\037%d\037%s\037%s\037%s\n", e, N[e], NS[e], NP[e], NH[e], NB[e],
+          top(e, PC, NP), top(e, BC, NP), BX[e], VM[e], VT[e], SM[e], ST[e], TF[e], TL[e]
       }
     }'
 }
 
 chk_xray() {
   local -A msg=() kinds=()
-  local e n ns np nh nb tp bp bx used last k t mins sbfrom="" XR_FROM XR_LEN XR_SKIP
+  local e n ns np nh nb tp bp bx vm vt sm sp tf tl win used last k t mins sbfrom="" XR_FROM XR_LEN XR_SKIP
   XR_SKIP=$(xr_skip_list)
   xr_range
   if systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null; then
@@ -2035,13 +2055,28 @@ chk_xray() {
     ((NOW - sbfrom > 86400)) && sbfrom=$((NOW - 86400))
     S[xr_sbts]=$NOW
   fi
-  while IFS=$'\t' read -r e n ns np nh nb tp bp bx; do
+  while IFS=$'\037' read -r e n ns np nh nb tp bp bx vm vt sm sp tf tl; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
-    if ((nh >= ${TG_XR_DST:-300} || np >= ${TG_XR_PORTS:-100})) && ! xr_cooling "$e" scan; then
+    win=$(xr_win "$tf" "$tl"); [[ -n $win ]] && win+=$'\n'
+    if ((${vm:-0} >= ${TG_XR_VPORTS:-20})) && ! xr_cooling "$e" vscan; then
+      msg[$e]+="## 🎯 单目标多端口探测
+🖥 目标　\`$vt\` · $vm 个端口
+$win--
+"; kinds[$e]+=" vscan"
+    fi
+    if ((${sm:-0} >= ${TG_XR_SWEEP:-50})) && ! xr_cooling "$e" sweep; then
+      msg[$e]+="## 📡 同端口扫多台主机
+🔌 端口　\`$sp\` · $sm 个 IP
+$win--
+"; kinds[$e]+=" sweep"
+    fi
+    # 已按单目标 / 单端口报过的，不再重复报总量
+    if [[ ${kinds[$e]:-} != *scan* && ${kinds[$e]:-} != *sweep* ]] &&
+      ((nh >= ${TG_XR_DST:-300} || np >= ${TG_XR_PORTS:-100})) && ! xr_cooling "$e" scan; then
       msg[$e]+="## 🔍 疑似扫描
 🔗 $n 个连接 · $nh 个目标 IP · $np 个端口
 🎯 常见端口　\`$tp\`
---
+$win--
 "; kinds[$e]+=" scan"
     fi
     if ((nb >= ${TG_XR_BLOCK:-20})) && ! xr_cooling "$e" block; then
@@ -2049,13 +2084,13 @@ chk_xray() {
 🧱 BT / 邮件端口 / 内网等
 🎯 端口　\`$bp\`
 📝 例　\`$bx\`
---
+$win--
 "; kinds[$e]+=" block"
     fi
     if ((ns >= ${TG_XR_SRC:-5})) && ! xr_cooling "$e" src; then
       msg[$e]+="## 👥 来源 IP $ns 个
 💬 链接可能被分享 / 转卖
---
+$win--
 "; kinds[$e]+=" src"
     fi
   done < <({
@@ -2247,14 +2282,14 @@ status() {
   fi
   if [[ ${TG_XR:-0} == 1 ]]; then
     echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
-    echo "  阈值（每次检查之间）：目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源 IP ≥${TG_XR_SRC:-5}、流量 ≥${TG_XR_GB:-10} GB"
+    echo "  阈值（每次检查之间）：单目标端口 ≥${TG_XR_VPORTS:-20}、单端口主机 ≥${TG_XR_SWEEP:-50}、目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源 IP ≥${TG_XR_SRC:-5}、流量 ≥${TG_XR_GB:-10} GB"
     local XR_SKIP
     XR_SKIP=$(xr_skip_list)
     echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
     if [[ -r ${TG_XR_LOG:-} ]]; then
-      echo "  按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
+      echo "  按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
-        awk -F'\t' '{printf "    %-20s %6d %4d %5d %6d %5d  %s\n", $1, $2, $3, $4, $5, $6, $7}'
+        awk -F'\037' '{printf "    %-20s %6d %4d %5d %6d %5d %4d %4d  %s\n", $1, $2, $3, $4, $5, $6, $10, $12, $7}'
     fi
   fi
 }
@@ -2650,7 +2685,8 @@ notify_ask_xray() {
   pkg_install sqlite3 || return 1
   cat <<'EOF'
   按用户（3x-ui 客户端）读 Xray 访问日志和流量，每 5 分钟检查一次，发现以下情况推送 Telegram（只告警，不封禁）：
-    扫描：两次检查之间连了大量不同 IP / 端口     拦截：频繁撞到屏蔽规则（BT、邮件端口、内网）
+    探测：单个目标连了很多端口 / 同一端口扫很多主机 / 连了大量不同 IP、端口
+    拦截：频繁撞到屏蔽规则（BT、邮件端口、内网）
     共享：来源 IP 过多（链接可能被分享 / 转卖）  流量：两次检查之间流量过大
   同一用户同一类告警 6 小时内只推一次。自己的客户端在 3x-ui 面板里备注写 #self 即自动排除
 EOF
@@ -2663,6 +2699,8 @@ EOF
     TG_XR_SKIP="${users[*]}"
   fi
   if ! confirm "使用默认告警阈值？" Y; then
+    notify_ask_num TG_XR_VPORTS "单个目标的端口数" || return 1
+    notify_ask_num TG_XR_SWEEP "同一端口的主机数" || return 1
     notify_ask_num TG_XR_DST "不同目标 IP 数" || return 1
     notify_ask_num TG_XR_PORTS "不同目标端口数" || return 1
     notify_ask_num TG_XR_BLOCK "撞到拦截规则次数" || return 1
