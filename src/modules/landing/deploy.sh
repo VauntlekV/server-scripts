@@ -184,12 +184,12 @@ EOF
     valid_ip "$v" || valid_domain "$v" || { err "地址格式不对：$v"; return 1; }
     LD_ADDR=${v%/*}
   fi
-  if ld_direct; then
+  if ((LD_SS)) || ld_direct; then
     read -rp "节点名称前缀 [${LD_NAME:-$(hostname -s)}]: " v
     v=${v:-${LD_NAME:-$(hostname -s)}}
     LD_NAME=$(tr -d "'\"\\\\ #" <<<"$v")
-    ld_tls && [[ -z $LD_CN ]] && LD_CN=www.bing.com
   fi
+  ld_tls && [[ -z $LD_CN ]] && LD_CN=www.bing.com
 
   local v6def=n
   [[ $LD_V6 == 1 ]] && v6def=y

@@ -5186,7 +5186,7 @@ xui_menu() {
 #   AnyTLS 可选自签证书或 Reality（与 VLESS 共用密钥，mihomo 不支持），Hysteria2 用自签证书并给出指纹。
 # WARP 出站：sing-box WireGuard 端点直连 Cloudflare WARP，节点流量（route.final）从 WARP 出去，不装 wireproxy。
 # 本机作中转：粘贴上游落地机的 ss:// 链接，客户端入站的流量经 SS-2022 出站转给它（route.final = upstream）。
-# 输出分享链接、mihomo、sing-box 客户端出站（内嵌自签证书）、base64 订阅，终端可看二维码。
+# 输出分享链接、mihomo、base64 订阅，终端可看二维码。
 # 二进制取自 SagerNet/sing-box Release（sha256 校验），可装指定版本回退；替换前先用新二进制
 # 校验当前配置，不兼容则保留旧版（配置格式需 1.12+）。
 # 配置由 $LD_CONF 生成，自签证书内嵌进配置；以固定系统用户 $LD_USER 运行，配置对它只读
@@ -5918,12 +5918,12 @@ EOF
     valid_ip "$v" || valid_domain "$v" || { err "地址格式不对：$v"; return 1; }
     LD_ADDR=${v%/*}
   fi
-  if ld_direct; then
+  if ((LD_SS)) || ld_direct; then
     read -rp "节点名称前缀 [${LD_NAME:-$(hostname -s)}]: " v
     v=${v:-${LD_NAME:-$(hostname -s)}}
     LD_NAME=$(tr -d "'\"\\\\ #" <<<"$v")
-    ld_tls && [[ -z $LD_CN ]] && LD_CN=www.bing.com
   fi
+  ld_tls && [[ -z $LD_CN ]] && LD_CN=www.bing.com
 
   local v6def=n
   [[ $LD_V6 == 1 ]] && v6def=y
@@ -5984,39 +5984,26 @@ ld_show_info() {
 }
 
 ld_relay_info() {
-  local ip name link port=${LD_SS_PUB:-$LD_PORT}
-  ip=${LD_ADDR:-$(net_probe 4)}; ip=${ip:-$(local_ip4)}
-  name="landing-$(hostname -s)"
-  local h=$ip; [[ $h == *:* ]] && h="[$h]"
-  link="ss://$(printf '%s' "$LD_METHOD:$LD_KEY" | base64 -w0 | tr '+/' '-_' | tr -d '=')@$h:$port#$name"
-  title "中转机（3x-ui）配置"
-  echo "  地址 $ip  端口 $port  加密 $LD_METHOD"
-  echo "  密钥 $LD_KEY"
-  echo
-  echo "  ${C_W}1. 添加出站${C_0}：面板 → Xray 设置 → 出站 → 添加出站 → JSON，粘贴："
-  jq -n --arg tag "$name" --arg ip "$ip" --argjson port "$port" --arg m "$LD_METHOD" --arg k "$LD_KEY" \
-    '{tag: $tag, protocol: "shadowsocks", settings: {servers: [{address: $ip, port: $port, method: $m, password: $k}]}}' |
-    sed 's/^/    /'
-  echo "     （也可以在同一处用链接导入：$link）"
-  echo "  ${C_W}2. 添加路由规则${C_0}：Xray 设置 → 路由规则 → 添加：入站标签选你的入站（如 inbound-443），"
-  echo "     出站标签选 $name；保存后重启 Xray"
-  echo "  中转机 Xray 不要把域名提前解析成 IP（路由 domainStrategy 保持 AsIs / IPIfNonMatch 即可），"
-  echo "  让落地机自己解析，DNS 与出口地区才一致"
-  echo "  中转机 3x-ui 依赖 Xray 的 Shadowsocks（新版已标记弃用）：升级前看更新说明，出问题可在面板首页切回旧版 Xray"
-  echo
-  echo "  ${C_W}不用 3x-ui 也行${C_0}：中转机直接运行下面这行，粘贴上面的 ss:// 链接，"
-  echo "  自动部署 sing-box 中转（VLESS-Reality / Hy2 等入站 → 本落地机）："
-  echo "    bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --relay"
-  [[ -n $LD_ALLOW ]] && echo "  本机 SS 只放行 $LD_ALLOW，中转机 IP 不在其中时到菜单 1 里加上"
+  title "中转机（3x-ui：Xray 设置 → 出站 → 添加出站 → 链接导入）"
+  ld_ss_link
+  [[ -n $LD_ALLOW ]] && echo "本机 SS 只放行 $LD_ALLOW，中转机 IP 不在其中时到菜单 1 里加上"
+  return 0
+}
+
+# SIP022：2022 系列 userinfo 用 URL 编码明文；3x-ui 导入时把 # 后的名称当出站 tag
+ld_ss_link() {
+  local h=${LD_ADDR:-$(net_probe 4)}
+  h=${h:-$(local_ip4)}; [[ $h == *:* ]] && h="[$h]"
+  echo "ss://$LD_METHOD:$(ld_urlenc "$LD_KEY")@$h:${LD_SS_PUB:-$LD_PORT}#$(ld_urlenc "${LD_NAME:-$(hostname -s)}-ss")"
 }
 
 ld_urlenc() { printf '%s' "$1" | jq -sRr @uri; }
 ld_urldec() { printf '%b' "${1//%/\\x}"; }
-# 客户端直连：分享链接、mihomo 配置、sing-box 出站、base64 订阅，同时存到 $LD_LINKS；终端里可再看二维码
+# 客户端直连：分享链接、mihomo 配置、base64 订阅，同时存到 $LD_LINKS；终端里可再看二维码
 ld_client_info() {
-  local h=$LD_ADDR fp="" cert="" rq links=()
+  local h=$LD_ADDR fp="" rq links=()
   [[ $h == *:* ]] && h="[$h]"
-  if ld_tls && [[ -s $LD_CERT ]]; then fp=$(ld_cert_sha256); cert=$(<"$LD_CERT"); fi
+  ld_tls && [[ -s $LD_CERT ]] && fp=$(ld_cert_sha256)
   rq="security=reality&sni=$LD_VL_SNI&fp=chrome&pbk=$LD_VL_PBK&sid=$LD_VL_SID&type=tcp"
   ((LD_VL)) && links+=("vless://$LD_VL_UUID@$h:${LD_VL_PUB:-$LD_VL_PORT}?encryption=none&flow=xtls-rprx-vision&$rq#$(ld_urlenc "$LD_NAME-vless")")
   if ((LD_AT && LD_AT_REALITY)); then
@@ -6025,8 +6012,7 @@ ld_client_info() {
     links+=("anytls://$LD_AT_PASS@$h:${LD_AT_PUB:-$LD_AT_PORT}/?sni=$LD_CN&insecure=1#$(ld_urlenc "$LD_NAME-anytls")")
   fi
   ((LD_HY)) && links+=("hysteria2://$LD_HY_PASS@$h:${LD_HY_PUB:-$LD_HY_PORT}/?sni=$LD_CN&alpn=h3&insecure=1&pinSHA256=$fp${LD_HY_HOP:+&mport=$LD_HY_HOP}#$(ld_urlenc "$LD_NAME-hy2")")
-  # SIP002：2022 系列的 userinfo 用 URL 编码明文（不用 base64）
-  ld_ss_client && links+=("ss://$LD_METHOD:$(ld_urlenc "$LD_KEY")@$h:${LD_SS_PUB:-$LD_PORT}#$(ld_urlenc "$LD_NAME-ss")")
+  ld_ss_client && links+=("$(ld_ss_link)")
   {
     title "客户端节点链接（v2rayN / NekoBox / Shadowrocket / Karing 等可直接导入）"
     printf '%s\n\n' "${links[@]}"
@@ -6058,7 +6044,7 @@ EOF
     skip-cert-verify: true
     fingerprint: $fp
 EOF
-    ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持，未列出（用下面的 sing-box 配置或分享链接）"
+    ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持，未列出（用上面的分享链接）"
     ((LD_HY)) && cat <<EOF
   - name: $LD_NAME-hy2
     type: hysteria2
@@ -6081,8 +6067,6 @@ EOF
     password: "$LD_KEY"
     udp: true
 EOF
-    title "sing-box 客户端（outbounds 段，SFA / SFI / SFM 等；自签证书已内嵌，无需跳过验证）"
-    ld_singbox_out "$cert"
     title "订阅（base64：存成文件放到任意静态地址，即可当订阅链接导入 v2rayN / Shadowrocket 等）"
     printf '%s\n' "${links[@]}" | base64 -w0
     echo; echo
@@ -6090,32 +6074,6 @@ EOF
   } | (umask 077; tee "$LD_LINKS")
   echo "以上内容已保存到 $LD_LINKS"
   ld_qr "${links[@]}"
-}
-
-# sing-box 客户端出站 JSON；自签证书直接内嵌（certificate），不用 insecure
-ld_singbox_out() {
-  jq -n --arg name "$LD_NAME" --arg addr "$LD_ADDR" --arg cert "$1" --arg cn "$LD_CN" \
-    --argjson vl "$LD_VL" --arg vlp "${LD_VL_PUB:-$LD_VL_PORT}" --arg uuid "$LD_VL_UUID" \
-    --arg sni "$LD_VL_SNI" --arg pbk "$LD_VL_PBK" --arg sid "$LD_VL_SID" \
-    --argjson at "$LD_AT" --argjson atr "$LD_AT_REALITY" --arg atp "${LD_AT_PUB:-$LD_AT_PORT}" --arg atpass "$LD_AT_PASS" \
-    --argjson hy "$LD_HY" --arg hyp "${LD_HY_PUB:-$LD_HY_PORT}" --arg hypass "$LD_HY_PASS" --arg hop "$LD_HY_HOP" \
-    --argjson ss "$(ld_ss_client && echo 1 || echo 0)" --arg ssp "${LD_SS_PUB:-$LD_PORT}" \
-    --arg method "$LD_METHOD" --arg key "$LD_KEY" '
-    {enabled: true, server_name: $sni, utls: {enabled: true, fingerprint: "chrome"},
-     reality: {enabled: true, public_key: $pbk, short_id: $sid}} as $reality |
-    ({enabled: true, server_name: $cn} +
-     (if $cert != "" then {certificate: $cert} else {insecure: true} end)) as $tls |
-    {outbounds: (
-      (if $vl == 1 then [{type: "vless", tag: ($name + "-vless"), server: $addr, server_port: ($vlp | tonumber),
-                          uuid: $uuid, flow: "xtls-rprx-vision", tls: $reality}] else [] end) +
-      (if $at == 1 then [{type: "anytls", tag: ($name + "-anytls"), server: $addr, server_port: ($atp | tonumber),
-                          password: $atpass, tls: (if $atr == 1 then $reality else $tls end)}] else [] end) +
-      (if $hy == 1 then [{type: "hysteria2", tag: ($name + "-hy2"), server: $addr, server_port: ($hyp | tonumber),
-                          password: $hypass, tls: ($tls + {alpn: ["h3"]})} +
-                         (if $hop != "" then {server_ports: [$hop | sub("-"; ":")], hop_interval: "30s"} else {} end)]
-       else [] end) +
-      (if $ss == 1 then [{type: "shadowsocks", tag: ($name + "-ss"), server: $addr, server_port: ($ssp | tonumber),
-                          method: $method, password: $key}] else [] end))}'
 }
 
 # 终端二维码（手机扫码导入）：只在交互终端、装了 qrencode 时问
@@ -6179,7 +6137,7 @@ ld_relay_setup() {
   if [[ -z $link ]]; then
     cat <<'EOF'
   客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
-  在落地机上运行 v nat --info，复制「中转机配置」里的 ss:// 链接（落地机需先开 SS-2022）。
+  在落地机上运行 v nat --info，复制「中转机」下面的 ss:// 链接（落地机需先开 SS-2022）。
 EOF
     read -rp "粘贴上游落地机的 ss:// 链接: " link || return 1
   fi
@@ -6961,7 +6919,7 @@ landing_menu() {
       echo
       ui_group 节点
       ui_item 1 "修改配置（协议、端口、端口跳跃、IPv6）"
-      ui_item 2 "链接与订阅（二维码、mihomo / sing-box 配置）"
+      ui_item 2 "链接与订阅（二维码、mihomo 配置）"
       ui_item 3 "更换密钥（旧链接立即失效）"
       ui_group 出口
       if ld_upstream; then ui_item 4 "中转（更换 / 取消上游）"; else ui_item 4 "本机作中转（粘贴落地机 ss:// 链接）"; fi

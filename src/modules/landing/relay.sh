@@ -48,7 +48,7 @@ ld_relay_setup() {
   if [[ -z $link ]]; then
     cat <<'EOF'
   客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
-  在落地机上运行 v nat --info，复制「中转机配置」里的 ss:// 链接（落地机需先开 SS-2022）。
+  在落地机上运行 v nat --info，复制「中转机」下面的 ss:// 链接（落地机需先开 SS-2022）。
 EOF
     read -rp "粘贴上游落地机的 ss:// 链接: " link || return 1
   fi

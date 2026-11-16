@@ -133,9 +133,6 @@ if [[ -n ${SB:-} && -x $SB ]]; then
     rm -f "$LD_CERT" "$LD_CERT_KEY"
     if ! ld_ensure_cert || ! ld_config >"$TEST_TMP/srv.json"; then F "sing-box 服务端配置 [$combo]" "生成失败"; continue; fi
     if out=$("$SB" check -c "$TEST_TMP/srv.json" 2>&1); then T "sing-box 服务端配置 [$combo]"; else F "sing-box 服务端配置 [$combo]" "$out"; fi
-    cert=""; [[ -s $LD_CERT ]] && cert=$(<"$LD_CERT")
-    ld_singbox_out "$cert" | jq '{log: {level: "error"}} + .' >"$TEST_TMP/cli.json"
-    if out=$("$SB" check -c "$TEST_TMP/cli.json" 2>&1); then T "sing-box 客户端出站 [$combo]"; else F "sing-box 客户端出站 [$combo]" "$out"; fi
   done
   ld_fill "vl up"; ld_config >"$TEST_TMP/srv.json"
   eq "中转模式：final 走 upstream" "upstream|shadowsocks|198.51.100.7" \
@@ -153,6 +150,13 @@ if [[ -n ${SB:-} && -x $SB ]]; then
 else
   S "sing-box 配置校验（没有 sing-box：设 SING_BOX=路径，或 ./tests/run.sh --fetch）"
 fi
+
+# 中转机 / 客户端共用的 ss:// 链接：SIP022 明文 userinfo，名称 = 前缀-ss，能被 v --relay 解析回来
+ld_fill "ss"; LD_KEY='abc+/xyz=='; LD_NAME=Biglobe-Japan
+eq "ss:// 链接：明文 userinfo + 前缀名称" \
+  "ss://2022-blake3-aes-128-gcm:abc%2B%2Fxyz%3D%3D@203.0.113.9:${LD_PORT}#Biglobe-Japan-ss" "$(ld_ss_link)"
+LD_UP_KEY="" LD_UP_PORT=""; ld_parse_ss "$(ld_ss_link)"
+eq "ss:// 链接可被中转模式解析" "203.0.113.9|${LD_PORT}|abc+/xyz==" "$LD_UP_ADDR|$LD_UP_PORT|$LD_UP_KEY"
 
 # Reality 目标：微软系域名禁用，其它不误伤
 bad="" good=""

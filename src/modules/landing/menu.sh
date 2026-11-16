@@ -12,7 +12,7 @@ landing_menu() {
       echo
       ui_group 节点
       ui_item 1 "修改配置（协议、端口、端口跳跃、IPv6）"
-      ui_item 2 "链接与订阅（二维码、mihomo / sing-box 配置）"
+      ui_item 2 "链接与订阅（二维码、mihomo 配置）"
       ui_item 3 "更换密钥（旧链接立即失效）"
       ui_group 出口
       if ld_upstream; then ui_item 4 "中转（更换 / 取消上游）"; else ui_item 4 "本机作中转（粘贴落地机 ss:// 链接）"; fi
