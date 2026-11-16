@@ -67,6 +67,9 @@ ui_item() {
   printf '   %s%2s%s  %s%s\n' "$C_D" "$1" "$C_0" "$UI_T" "${UI_D:+${pad}${C_D}${UI_D}${C_0}}"
 }
 
+# ui_group 名称：子菜单里的小分组标题
+ui_group() { echo " ${C_B}$1${C_0}"; }
+
 # ui_prompt 变量 [提示，默认「选择（回车返回）」]：菜单输入
 ui_prompt() {
   echo

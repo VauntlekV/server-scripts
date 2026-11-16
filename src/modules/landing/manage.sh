@@ -19,23 +19,47 @@ ld_rotate_key() {
   ld_show_info
 }
 
+# ld_status：菜单顶部的状态表（未部署时返回 1）
+#   ● 运行中  sing-box 1.12.4 · 内存 38M
+#   入站  SS-2022        20000      2 连接
+#         Hysteria2      8443/udp   跳跃 20000-30000
+#   出站  WARP · 分流 2 组 · 仅 IPv4
 ld_status() {
   ld_load
-  if ld_installed && [[ -s $LD_CONF ]] && ld_any; then
-    local pid rss=""
-    pid=$(svc_pid "$LD_UNIT" "${LD_BIN##*/}")
-    [[ -n $pid && $pid != 0 ]] && rss=$(awk '/^VmRSS/{printf "%dM", $2 / 1024}' "/proc/$pid/status" 2>/dev/null)
-    info "sing-box $(ld_version)，服务$(ld_active && echo 运行中 || echo 未运行)${rss:+，内存 $rss}"
-    info "入站：$(ld_summary)"
-    ((LD_SS)) && info "SS-2022 来源 ${LD_ALLOW:-不限}，当前连接 $(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l)"
-    ld_upstream && info "中转模式：出站经上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
-    ld_warp && info "出站经 Cloudflare WARP"
-    [[ $(ld_routes | jq length) == 0 ]] || info "分流规则 $(ld_routes | jq length) 组（12 查看）"
-    info "出站$([[ $LD_V6 == 1 ]] && echo "允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
-  else
-    info "未部署"
-    nn_detected && warn "检测到旧 nat-node.sh 的节点，可用 10) 迁移到本菜单（密钥与证书不变，客户端无需改动）"
+  if ! { ld_installed && [[ -s $LD_CONF ]] && ld_any; }; then
+    echo "   ${C_D}●${C_0} 未部署"
+    nn_detected && warn "检测到旧 nat-node.sh 的节点，可选 10 迁移（密钥与证书不变，客户端无需改动）"
+    return 1
   fi
+  local pid rss="" out=() lbl="入站" n
+  pid=$(svc_pid "$LD_UNIT" "${LD_BIN##*/}")
+  [[ -n $pid && $pid != 0 ]] && rss=$(awk '/^VmRSS/{printf "%dM", $2 / 1024}' "/proc/$pid/status" 2>/dev/null)
+  if ld_active; then
+    echo "   ${C_G}● 运行中${C_0}  ${C_D}sing-box $(ld_version)${rss:+ · 内存 $rss}${C_0}"
+  else
+    echo "   ${C_R}● 未运行${C_0}  ${C_D}sing-box $(ld_version) · 选 8 看日志${C_0}"
+  fi
+  # 一行一个入站：协议、端口、备注
+  _ld_row() {
+    local r
+    printf -v r '   %s%s%s  %-14s %-12s %s' "$C_D" "${lbl:-    }" "$C_0" "$1" "$2" "${3:+$C_D$3$C_0}"
+    echo "${r%"${r##*[! ]}"}"; lbl=""
+  }
+  ((LD_SS)) && _ld_row SS-2022 "$(ld_pp "$LD_PORT" "$LD_SS_PUB")" \
+    "${LD_ALLOW:+仅 $LD_ALLOW · }$(ss -Htn state established "sport = :$LD_PORT" 2>/dev/null | wc -l) 连接"
+  ((LD_VL)) && _ld_row VLESS-Reality "$(ld_pp "$LD_VL_PORT" "$LD_VL_PUB")"
+  ((LD_AT)) && _ld_row "AnyTLS$( ((LD_AT_REALITY)) && echo -Reality)" "$(ld_pp "$LD_AT_PORT" "$LD_AT_PUB")"
+  ((LD_HY)) && _ld_row Hysteria2 "$(ld_pp "$LD_HY_PORT" "$LD_HY_PUB")/udp" "${LD_HY_HOP:+跳跃 $LD_HY_HOP}"
+  unset -f _ld_row
+  # 出站：经哪里出去 · 分流 · IP 版本
+  if ld_upstream; then out+=("中转 → ${LD_UP_NAME:-$LD_UP_ADDR:$LD_UP_PORT}")
+  elif ld_warp; then out+=("Cloudflare WARP")
+  else out+=("直连"); fi
+  n=$(ld_routes | jq length)
+  [[ $n == 0 ]] || out+=("分流 $n 组")
+  [[ $LD_V6 == 1 ]] && out+=("允许 IPv6") || out+=("仅 IPv4")
+  n=$(printf '%s · ' "${out[@]}")
+  printf '   %s出站%s  %s\n' "$C_D" "$C_0" "${n% · }"
 }
 
 ld_uninstall() {
