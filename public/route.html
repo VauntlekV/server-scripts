@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>分流规则生成器 · v</title>
-<meta name="description" content="勾选要分流的网站，生成一条命令，在服务器上运行后粘贴出口节点即可完成 sing-box 分流">
+<meta name="description" content="勾选要分流的网站，生成 sing-box 分流命令，或导出 3x-ui（Xray）路由规则 JSON">
 <meta name="color-scheme" content="light dark">
 <script>
 try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -127,6 +127,11 @@ textarea:focus, input[type="text"]:focus { outline: 2px solid var(--accent); out
 .after li + li { margin-top: 6px; }
 .after b { color: var(--ink); font-weight: 600; }
 
+.target { display: inline-flex; gap: 2px; margin-top: 22px; padding: 4px; border: 1px solid var(--rule); border-radius: 12px; background: var(--paper); }
+.target button { font: 600 14px var(--sans); padding: 8px 18px; color: var(--soft); background: transparent; border: 0; border-radius: 9px; cursor: pointer; }
+.target button:hover { color: var(--ink); }
+.target button[aria-pressed="true"] { color: #fff; background: var(--accent); }
+body[data-target="sb"] [data-for]:not([data-for~="sb"]), body[data-target="xr"] [data-for]:not([data-for~="xr"]) { display: none !important; }
 .how { margin-top: 18px; font-size: 13px; color: var(--soft); }
 .how summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 .how p { margin: 8px 0 0; }
@@ -148,7 +153,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 }
 </style>
 </head>
-<body>
+<body data-target="sb">
 <div class="page">
 
 <header class="top">
@@ -165,14 +170,20 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 
 <section class="head">
   <h1>分流规则生成器</h1>
-  <p class="lead">勾选要分流的网站，复制命令到服务器运行，再粘贴出口节点链接，就完成了。前提：已用 <code>v nat</code> 部署好 VLESS / Hysteria2 / AnyTLS 任一节点。</p>
+  <p class="lead" data-for="sb">勾选要分流的网站，复制命令到服务器运行，再粘贴出口节点链接，就完成了。前提：已用 <code>v nat</code> 部署好 VLESS / Hysteria2 / AnyTLS 任一节点。</p>
+  <p class="lead" data-for="xr">勾选要分流的网站，复制路由规则 JSON，粘贴到 3x-ui 的 Xray 路由规则里。出站（直连、WARP、自建节点）先在面板里建好，这里填它的标签。</p>
+  <div class="target" role="group" aria-label="用于">
+    <button type="button" data-target-set="sb" aria-pressed="true">sing-box（v nat）</button>
+    <button type="button" data-target-set="xr" aria-pressed="false">3x-ui（Xray JSON）</button>
+  </div>
 </section>
 
 <div class="grid">
   <main>
     <section class="card">
       <h2><span class="n">01</span>默认模板</h2>
-      <p>维护在本站的域名名单，含子域名。服务器每天自动同步，名单更新后不用重新添加。</p>
+      <p data-for="sb">维护在本站的域名名单，含子域名。服务器每天自动同步，名单更新后不用重新添加。</p>
+      <p data-for="xr">维护在本站的域名名单，含子域名。3x-ui 里是把名单展开写进规则，名单更新后需要重新复制。</p>
       <label class="tpl">
         <input type="checkbox" id="tpl-stream" checked>
         <div><b>流媒体 · 社交 · AI · IP 检测</b><span>Netflix、Disney+、TikTok、Telegram、X、ChatGPT、Claude、Gemini 等 <span id="tpl-count">475</span> 个域名 · <a href="/rules/stream.txt" target="_blank" rel="noopener">查看名单</a></span></div>
@@ -181,7 +192,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 
     <section class="card">
       <h2><span class="n">02</span>geosite / geoip</h2>
-      <p>社区维护的规则集（SagerNet sing-geosite / sing-geoip），按服务归类。</p>
+      <p data-for="sb">社区维护的规则集（SagerNet sing-geosite / sing-geoip），按服务归类。</p>
+      <p data-for="xr">用 3x-ui 自带的 geosite.dat / geoip.dat（v2fly 社区规则），按服务归类。</p>
       <div id="presets"></div>
     </section>
 
@@ -194,8 +206,20 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     </section>
 
     <section class="card">
-      <h2><span class="n">04</span>名称与出口</h2>
-      <div class="row2">
+      <h2><span class="n">04</span><span data-for="sb">名称与出口</span><span data-for="xr">出站标签</span></h2>
+      <div class="row2" data-for="xr">
+        <div class="field">
+          <label class="t" for="xr-tag">出站标签（outboundTag，和面板「出站」列表里的标签一致）</label>
+          <input type="text" id="xr-tag" value="direct" maxlength="64" spellcheck="false">
+          <div class="chips" style="margin-top:10px">
+            <span class="chip"><input type="radio" name="xr-pre" id="xp-direct" value="direct" checked><label for="xp-direct">direct 直连</label></span>
+            <span class="chip"><input type="radio" name="xr-pre" id="xp-warp" value="warp"><label for="xp-warp">warp</label></span>
+            <span class="chip"><input type="radio" name="xr-pre" id="xp-blocked" value="blocked"><label for="xp-blocked">blocked 拦截</label></span>
+          </div>
+          <p class="hint">WARP 需先在面板「Xray 设置 → 出站」里启用；自建节点就填你添加出站时起的标签。</p>
+        </div>
+      </div>
+      <div class="row2" data-for="sb">
         <div class="field">
           <label class="t" for="name">规则组名称（服务器菜单里显示）</label>
           <input type="text" id="name" value="干净出口" maxlength="20" spellcheck="false">
@@ -216,8 +240,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 
   <aside class="out">
     <section class="card">
-      <div class="out-head"><h2>命令</h2></div>
-      <div class="tabs" role="tablist">
+      <div class="out-head"><h2 data-for="sb">命令</h2><h2 data-for="xr">路由规则 JSON</h2></div>
+      <div class="tabs" role="tablist" data-for="sb">
         <button type="button" role="tab" aria-selected="true" data-mode="v">已装快捷命令 v</button>
         <button type="button" role="tab" aria-selected="false" data-mode="full">首次运行</button>
       </div>
@@ -229,7 +253,15 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
           <span>复制</span>
         </button>
       </div>
-      <div class="after">
+      <div class="after" data-for="xr">
+        <ol>
+          <li>面板 → <b>Xray 设置 → 高级</b>，在 <code>routing.rules</code> 数组里粘贴这些规则（不带最外层的 <code>[ ]</code>，与相邻规则用逗号隔开），保存后<b>重启 Xray</b>。</li>
+          <li>规则从上到下匹配，放在 <code>api</code> 规则之后；不想让拦截规则失效就放在 <code>server-harden-</code> 拦截规则之后。</li>
+          <li>同一条规则里的 domain 与 ip 是「同时满足」，所以域名和 IP 分成了两条。</li>
+          <li id="xr-ip-note">含 geoip / ip 时，把路由的<b>域名策略</b>设为 <code>IPIfNonMatch</code>，域名请求才会按解析出的 IP 匹配。</li>
+        </ol>
+      </div>
+      <div class="after" data-for="sb">
         <ol>
           <li>以 root 在服务器上运行命令，按提示粘贴<b>出口节点链接</b>。</li>
           <li>脚本会先测试出口能否连通、显示出口 IP 与地区，再下载规则集并重启节点。</li>
@@ -238,7 +270,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
         </ol>
       </div>
     </section>
-    <details class="how">
+    <details class="how" data-for="sb">
       <summary>sing-box 分流是怎么工作的</summary>
       <p>每个连接先嗅探出目标域名，再从上到下匹配路由规则：命中某组就交给该组的出口，都没命中就走默认出站。可以添加多组，例如流媒体走一个出口、AI 走另一个。</p>
       <p>geosite / 模板按域名匹配；geoip / ip 按目标 IP 匹配，会先把域名解析成 IP。</p>
@@ -292,7 +324,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 
   var $ = function (id) { return document.getElementById(id); };
   var cmd = $('cmd'), stat = $('stat'), errs = $('errs'), copyBtn = $('copy');
-  var mode = 'v', text = '';
+  var mode = 'v', text = '', target = 'sb', streamList = null;
 
   function collect() {
     var m = {}, bad = [];
@@ -323,9 +355,39 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 
   function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
 
+  // 3x-ui：转成 Xray 路由规则数组；domain 与 ip 分两条（同一条规则内各字段是「且」）
+  function renderXray(r) {
+    var dom = [], ip = [], m = r.m;
+    var push = function (a, v) { a.indexOf(v) < 0 && a.push(v); };
+    if (m.template) {
+      if (!streamList) { text = ''; cmd.className = 'cmd empty'; cmd.textContent = '正在加载默认模板名单…'; copyBtn.disabled = true; stat.textContent = ''; return; }
+      streamList.forEach(function (d) { push(dom, 'domain:' + d); });
+    }
+    (m.geosite || []).forEach(function (v) { push(dom, 'geosite:' + v); });
+    (m.suffix || []).forEach(function (v) { push(dom, 'domain:' + v.replace(/^\./, '')); });
+    (m.domain || []).forEach(function (v) { push(dom, 'full:' + v); });
+    (m.keyword || []).forEach(function (v) { push(dom, 'keyword:' + v); });
+    (m.geoip || []).forEach(function (v) { push(ip, 'geoip:' + v); });
+    (m.ip || []).forEach(function (v) { push(ip, v); });
+    var tag = $('xr-tag').value.trim() || 'direct', rules = [];
+    if (dom.length) rules.push({ type: 'field', domain: dom, outboundTag: tag });
+    if (ip.length) rules.push({ type: 'field', ip: ip, outboundTag: tag });
+    $('xr-ip-note').style.display = ip.length ? '' : 'none';
+    if (!rules.length) {
+      text = ''; cmd.className = 'cmd empty'; cmd.textContent = '先勾选模板、规则集或填写自定义规则';
+      copyBtn.disabled = true; stat.textContent = ''; return;
+    }
+    text = JSON.stringify(rules, null, 2);
+    cmd.className = 'cmd'; cmd.textContent = text;
+    stat.textContent = rules.length + ' 条规则 · ' + dom.length + ' 个域名' + (ip.length ? ' · ' + ip.length + ' 个 IP' : '') +
+      ' → ' + tag + (r.bad.length ? ' · ' + r.bad.length + ' 项有误已忽略' : '');
+    copyBtn.disabled = false;
+  }
+
   function render() {
     var r = collect(), parts = [], n = 0;
     errs.innerHTML = r.bad.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('');
+    if (target === 'xr') return renderXray(r);
     ORDER.forEach(function (t) { if (r.m[t]) { parts.push(t + ':' + r.m[t].join(',')); n += r.m[t].length; } });
     var name = $('name').value.replace(/[\s'"\\`$]/g, '');
     var exit = document.querySelector('input[name="exit"]:checked').value;
@@ -352,6 +414,26 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     copyBtn.disabled = false;
   }
 
+  var setTarget = function (t) {
+    target = t === 'xr' ? 'xr' : 'sb';
+    document.body.dataset.target = target;
+    document.querySelectorAll('[data-target-set]').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.targetSet === target ? 'true' : 'false'); });
+    render();
+  };
+  document.querySelectorAll('[data-target-set]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      setTarget(b.dataset.targetSet);
+      try { history.replaceState(null, '', target === 'xr' ? '#3x-ui' : location.pathname); } catch (e) {}
+    });
+  });
+  document.querySelectorAll('input[name="xr-pre"]').forEach(function (i) {
+    i.addEventListener('change', function () { $('xr-tag').value = i.value; });
+  });
+  $('xr-tag').addEventListener('input', function () {
+    var v = this.value.trim();
+    document.querySelectorAll('input[name="xr-pre"]').forEach(function (i) { i.checked = i.value === v; });
+  });
+
   document.addEventListener('input', render);
   document.addEventListener('change', render);
   document.querySelectorAll('.tabs button').forEach(function (b, _, all) {
@@ -377,9 +459,11 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
   });
 
   fetch('/rules/stream.txt').then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
-    var n = t.split('\n').filter(function (l) { return l.trim() && l.trim()[0] !== '#'; }).length;
-    if (n) $('tpl-count').textContent = n;
-  }).catch(function () {});
+    streamList = t.split('\n').map(function (l) { return l.trim().toLowerCase(); })
+      .filter(function (l) { return l && l[0] !== '#' && RE.suffix.test(l); });
+    if (streamList.length) $('tpl-count').textContent = streamList.length;
+    render();
+  }).catch(function () { streamList = []; render(); });
 
   var root = document.documentElement, themeBtns = document.querySelectorAll('[data-theme-set]');
   var metas = document.querySelectorAll('meta[name="theme-color"]');
@@ -399,7 +483,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     });
   });
 
-  render();
+  setTarget(/^#(3x-?ui|xray)$/i.test(location.hash) ? 'xr' : 'sb');
 })();
 </script>
 </body>
