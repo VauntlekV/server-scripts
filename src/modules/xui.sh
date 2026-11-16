@@ -85,15 +85,18 @@ resolve_addrs() {
 
 valid_domain() { [[ $1 =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]; }
 
-# 域名应解析到本机；NAT 机器或在别处转发时可以确认后继续
+# 域名应解析到本机：网卡地址或公网出口 IP 之一（AWS / GCP / 阿里云等公网 IP 是 1:1 NAT，不在网卡上）；
+# 都对不上时（端口转发的 NAT 机器、在别处转发）可以确认后继续
 xui_check_dns() {
   local addrs mine a
   addrs=$(resolve_addrs "$1")
   [[ -n $addrs ]] || { err "$1 没有解析记录，请先添加 A / AAAA 记录指向本机"; return 1; }
   mine=$(ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')
   for a in $addrs; do grep -qxF "$a" <<<"$mine" && return 0; done
-  warn "$1 解析到 $(paste -sd' ' <<<"$addrs")，不在本机网卡上"
-  warn "NAT 机器属正常；若开了 Cloudflare 代理（橙色云朵）必须关掉，Reality 和证书签发都需要直连"
+  mine=$(net_probe 4; net_probe 6)
+  for a in $addrs; do grep -qxiF "$a" <<<"$mine" && { ok "$1 解析到本机公网 IP $a"; return 0; }; done
+  warn "$1 解析到 $(paste -sd' ' <<<"$addrs")，与本机网卡和公网出口 IP${mine:+（$(paste -sd' ' <<<"$mine")）}都对不上"
+  warn "若开了 Cloudflare 代理（橙色云朵）必须关掉，Reality 和证书签发都需要直连；端口转发的 NAT 机器可继续"
   confirm "继续？" N
 }
 
@@ -829,10 +832,13 @@ xui_deploy() {
   local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE v
   [[ -s $XUI_CONF ]] && { first=0; XUI_OLD_TARGET=$(xui_target); }
   cat <<'EOF'
-  架构：443 留给 Xray（自动创建 VLESS + Reality 入站与客户端），面板只听 127.0.0.1，经 SSH 隧道访问
-    1) 带伪装站：需要自己的域名（已解析到本机）；nginx 只听本机作为 Reality 回落目标，提供伪装站与订阅，
-       证书由 certbot 申请（需公网 80 端口）
-    2) 不要伪装站：只填 Reality 目标域名（借用别人的网站），不装 nginx / certbot、不开 80；
+  443 留给 Xray（自动建 VLESS + Reality 入站与客户端）
+  面板只听 127.0.0.1，经 SSH 隧道访问
+    1) 带伪装站：需要自己的域名（已解析到本机）
+       nginx 作 Reality 回落，提供伪装站与订阅
+       certbot 申请证书（需公网 80 端口）
+    2) 不要伪装站：只填 Reality 目标域名（借用别人的网站）
+       不装 nginx / certbot、不开 80
        没有订阅，部署完给 vless:// 分享链接
 EOF
   local cur_mode=2
