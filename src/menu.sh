@@ -28,7 +28,7 @@ menu_items() {
 16||bbr_menu|BBR 拥塞控制|
 17|--ipv6|ipv6_menu|IPv4 / IPv6 管理|IPv4 优先 / IPv6 管理
 18|--easytier|easytier_menu|EasyTier 组网|EasyTier 私有组网 / 中继管理
-19|--xui|xui_menu|Nginx + 3x-ui|Nginx + 3x-ui（Reality 伪装站 + 订阅）
+19|--xui|xui_menu|3x-ui|3x-ui（Reality，可选 Nginx 伪装站 + 订阅）
 20||landing_menu|落地 / 直连 / 中转节点|
 |--landing|cli_landing||落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2），同 v nat
 |--landing-info|cli_landing_info||打印节点链接 / 中转机配置，同 v nat --info
