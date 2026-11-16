@@ -334,9 +334,11 @@ chk_certs() {
 
 # ---------- 3x-ui 代理用户滥用监控（只告警） ----------
 # 每次检查读 Xray 访问日志里上次之后新增的部分，按用户（客户端 email）统计；流量取 3x-ui 的 client_traffics。
+# 另外每小时把这一小时的日志再整体看一遍，抓每 5 分钟都不到阈值的慢速扫描 / 分散共享。
 # 3x-ui 每天清空访问日志、超过 64 MB 时截断：文件变小或 inode 变了就从头读。
 readonly XR_COOL=21600      # 同一用户同一类告警 6 小时内只推一次
 readonly XR_MAXREAD=33554432  # 单次最多读 32 MB（定时器停过很久时只看最近的）
+readonly XR_HOUR=3600       # 累计检查的间隔
 # sing-box 前置：给不兼容新版 REALITY 的 sing-box 客户端用，解开后从本机转给 Xray，
 # Xray 日志里来源全是 127.0.0.1，真实来源 IP 从这个服务的 journal（info 级）里取
 readonly XR_SB_UNIT=sing-box-xui
@@ -360,15 +362,16 @@ xr_win() {
 }
 xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
 
-# 算出上次检查以来新增的日志范围（XR_FROM 起 XR_LEN 字节）；首次只记下位置，不回看旧日志。
-# 必须在当前 shell 里调用（要更新状态），不能放进管道 / 进程替换
+# xr_range <状态前缀>：算出该前缀上次读到之后新增的日志范围（XR_FROM 起 XR_LEN 字节）；
+# 首次只记下位置，不回看旧日志。必须在当前 shell 里调用（要更新状态），不能放进管道 / 进程替换
 xr_range() {
-  local log=${TG_XR_LOG:-} size ino pino=${S[xr_ino]:-} poff=${S[xr_off]:-}
+  local p=$1 log=${TG_XR_LOG:-} size ino pino poff
+  pino=${S[${p}_ino]:-} poff=${S[${p}_off]:-}
   XR_FROM=0 XR_LEN=0
   [[ -n $log && -r $log ]] || return 0
   read -r size ino < <(stat -c '%s %i' "$log" 2>/dev/null) || return 0
   [[ $size =~ ^[0-9]+$ ]] || return 0
-  S[xr_off]=$size S[xr_ino]=$ino
+  S[${p}_off]=$size S[${p}_ino]=$ino
   [[ -n $poff ]] || return 0
   [[ $pino == "$ino" ]] && ((size >= poff)) || poff=0
   ((size - poff > XR_MAXREAD)) && poff=$((size - XR_MAXREAD))
@@ -395,18 +398,22 @@ xr_sb_src() {
 }
 
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
-# 另有 xr_sb_src 的 "@sb 用户 源IP" 行，只计来源 IP；本机来源（sing-box 转进来的）不计
-# 每个用户输出一行（\037 分隔，空字段不会像 Tab 那样被 read 合并）：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
-#   单目标最多端口数 该目标 单端口最多主机数（不含 80/443） 该端口 首条时间 末条时间
+# 另有 xr_sb_src 的 "@sb 用户 源IP" 行，只计来源；本机来源（sing-box 转进来的）不计。
+# 来源网段：IPv4 取 /16、IPv6 取 /32——同一人换网 / 代理池轮换出口通常仍在同一网段，几个人分享则落在不同网段。
+# 每个用户输出一行，\037 分隔（空字段不会像 Tab 那样被 read 合并）：
+#   用户 连接数 来源IP数 来源网段数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
+#   单目标最多端口数 该目标 单端口最多主机数（不含 80/443） 该端口
+#   单目标连接次数（80/443/53/853 折算成 1/5） 该目标 实际次数 主要来源 首条时间 末条时间
 xr_scan() {
   awk -v skip=" ${XR_SKIP:-} " '
-    function top(e, arr, keys,   k, p, best, bv, out, n, i, used) {
+    # 按次数取前 lim 个：键表 kl[e, 1..nk[e]]，次数 cnt[e, 键]
+    function top(e, cnt, nk, kl, lim,   p, best, bv, out, n, i, used) {
       out = ""
-      for (n = 0; n < 5; n++) {
+      for (n = 0; n < lim; n++) {
         best = ""; bv = 0
-        for (i = 1; i <= keys[e]; i++) {
-          p = KL[e, i]
-          if (((e, p) in arr) && arr[e, p] > bv && !((e, p) in used)) { best = p; bv = arr[e, p] }
+        for (i = 1; i <= nk[e]; i++) {
+          p = kl[e, i]
+          if (((e, p) in cnt) && cnt[e, p] > bv && !((e, p) in used)) { best = p; bv = cnt[e, p] }
         }
         if (best == "") break
         used[e, best] = 1
@@ -414,12 +421,21 @@ xr_scan() {
       }
       return out
     }
+    function netof(s,   a) {
+      if (index(s, ":")) { split(s, a, ":"); return a[1] ":" a[2] }
+      split(s, a, "."); return a[1] "." a[2]
+    }
+    function user(e) { if (!(e in N)) { U[++nu] = e; N[e] = 0 } }
+    function addsrc(e, s,   k) {
+      sub(/^::ffff:/, "", s)
+      if (s == "" || s ~ /^(127\.|::1$)/) return
+      if (!((e, s) in SC)) { NS[e]++; SL[e, NS[e]] = s }
+      SC[e, s]++
+      k = netof(s); if (!((e, k) in SN)) { SN[e, k] = 1; NN[e]++ }
+    }
     $1 == "@sb" {
-      e = $2; src = $3
-      if (e == "" || src == "" || index(skip, " " e " ")) next
-      if (!(e in N)) { U[++nu] = e; N[e] = 0 }
-      if (!((e, src) in SS)) { SS[e, src] = 1; NS[e]++ }
-      next
+      if ($2 == "" || index(skip, " " $2 " ")) next
+      user($2); addsrc($2, $3); next
     }
     {
       i = index($0, " email: "); if (!i) next
@@ -433,11 +449,13 @@ xr_scan() {
       port = dst; sub(/^.*:/, "", port)
       host = dst; sub(/:[0-9]+$/, "", host); gsub(/[\[\]]/, "", host)
       out = ""; b = index($0, " ["); if (b) { d = substr($0, b + 2); c = index(d, "]"); if (c) { d = substr(d, 1, c - 1); n = split(d, a, " "); out = a[n] } }
-      if (!(e in N)) { U[++nu] = e }
-      N[e]++
-      if (src !~ /^(127\.|::1$|::ffff:127\.)/ && !((e, src) in SS)) { SS[e, src] = 1; NS[e]++ }
+      user(e); N[e]++
+      addsrc(e, src)
       if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
       PC[e, port]++
+      # 单目标高频连接（暴力破解 / 刷接口 / 攻击）；网页、DNS 端口正常也会连很多次，按 1/5 折算
+      k = ++CC[e, host, port]; w = (port == 80 || port == 443 || port == 53 || port == 853) ? 5 : 1
+      if (int(k / w) > BF[e]) { BF[e] = int(k / w); BT[e] = host ":" port; BN[e] = k }
       if (host ~ /^[0-9.]+$/ || host ~ /:/) {
         if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
         # 单目标多端口（纵向扫描）/ 同一端口扫多台主机（横向扫描，网页端口除外）
@@ -453,36 +471,47 @@ xr_scan() {
     END {
       for (j = 1; j <= nu; j++) {
         e = U[j]
-        printf "%s\037%d\037%d\037%d\037%d\037%d\037%s\037%s\037%s\037%d\037%s\037%d\037%s\037%s\037%s\n", e, N[e], NS[e], NP[e], NH[e], NB[e],
-          top(e, PC, NP), top(e, BC, NP), BX[e], VM[e], VT[e], SM[e], ST[e], TF[e], TL[e]
+        printf "%s\037%d\037%d\037%d\037%d\037%d\037%d\037%s\037%s\037%s\037%d\037%s\037%d\037%s\037%d\037%s\037%d\037%s\037%s\037%s\n",
+          e, N[e], NS[e], NN[e], NP[e], NH[e], NB[e], top(e, PC, NP, KL, 5), top(e, BC, NP, KL, 5), BX[e],
+          VM[e], VT[e], SM[e], ST[e], BF[e], BT[e], BN[e], top(e, SC, NS, SL, 3), TF[e], TL[e]
       }
     }'
 }
 
-chk_xray() {
-  local -A msg=() kinds=()
-  local e n ns np nh nb tp bp bx vm vt sm sp tf tl win used last k t mins sbfrom="" XR_FROM XR_LEN XR_SKIP
-  XR_SKIP=$(xr_skip_list)
-  xr_range
-  if systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null; then
-    sbfrom=${S[xr_sbts]:-$((NOW - 300))}
-    ((NOW - sbfrom > 86400)) && sbfrom=$((NOW - 86400))
-    S[xr_sbts]=$NOW
-  fi
-  while IFS=$'\037' read -r e n ns np nh nb tp bp bx vm vt sm sp tf tl; do
+# xr_eval 5m|1h：读 xr_scan 的输出，把告警写进调用方（chk_xray）的 msg / kinds / srcs。
+# 1h 只看「个数」类指标（单目标端口、单端口主机、来源网段），次数类指标按小时累计会误报
+xr_eval() {
+  local mode=$1 e n ns nn np nh nb tp bp bx vm vt sm sp bf bt bn sx tf tl win tag=""
+  [[ $mode == 1h ]] && tag="（1 小时累计）"
+  while IFS=$'\037' read -r e n ns nn np nh nb tp bp bx vm vt sm sp bf bt bn sx tf tl; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
+    [[ -n $sx && -z ${srcs[$e]:-} ]] && srcs[$e]=$sx
     win=$(xr_win "$tf" "$tl"); [[ -n $win ]] && win+=$'\n'
     if ((${vm:-0} >= ${TG_XR_VPORTS:-20})) && ! xr_cooling "$e" vscan; then
-      msg[$e]+="## 🎯 单目标多端口探测
+      msg[$e]+="## 🎯 单目标多端口探测$tag
 🖥 目标　\`$vt\` · $vm 个端口
 $win--
 "; kinds[$e]+=" vscan"
     fi
     if ((${sm:-0} >= ${TG_XR_SWEEP:-50})) && ! xr_cooling "$e" sweep; then
-      msg[$e]+="## 📡 同端口扫多台主机
+      msg[$e]+="## 📡 同端口扫多台主机$tag
 🔌 端口　\`$sp\` · $sm 个 IP
 $win--
 "; kinds[$e]+=" sweep"
+    fi
+    if ((${nn:-0} >= ${TG_XR_SRC:-4})) && ! xr_cooling "$e" src; then
+      msg[$e]+="## 👥 来源 $nn 个网段（$ns 个 IP）$tag
+💬 链接可能被分享 / 转卖
+$win--
+"; kinds[$e]+=" src"
+    fi
+    [[ $mode == 1h ]] && continue
+    if ((${bf:-0} >= ${TG_XR_BRUTE:-200})) && ! xr_cooling "$e" brute; then
+      msg[$e]+="## 🔨 单目标高频连接
+🎯 目标　\`$bt\` · $bn 次
+💬 疑似暴力破解 / 刷接口 / 攻击
+$win--
+"; kinds[$e]+=" brute"
     fi
     # 已按单目标 / 单端口报过的，不再重复报总量
     if [[ ${kinds[$e]:-} != *scan* && ${kinds[$e]:-} != *sweep* ]] &&
@@ -501,16 +530,34 @@ $win--
 $win--
 "; kinds[$e]+=" block"
     fi
-    if ((ns >= ${TG_XR_SRC:-5})) && ! xr_cooling "$e" src; then
-      msg[$e]+="## 👥 来源 IP $ns 个
-💬 链接可能被分享 / 转卖
-$win--
-"; kinds[$e]+=" src"
-    fi
-  done < <({
-    ((XR_LEN > 0)) && tail -c +$((XR_FROM + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$XR_LEN"
-    [[ -n $sbfrom ]] && { echo; xr_sb_src "$sbfrom"; }
-  } | xr_scan)
+  done
+}
+
+# xr_sb_since <状态前缀> <默认回看秒数>：设置 SB_FROM（sing-box 前置没在跑则为空）
+xr_sb_since() {
+  SB_FROM=""
+  systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null || return 0
+  SB_FROM=${S[${1}_sbts]:-$((NOW - $2))}
+  ((NOW - SB_FROM > 86400)) && SB_FROM=$((NOW - 86400))
+  S[${1}_sbts]=$NOW
+}
+# 输出 xr_range / xr_sb_since 算好的范围：访问日志 + sing-box 来源行（交给 xr_scan）
+xr_feed() {
+  ((XR_LEN > 0)) && tail -c +$((XR_FROM + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$XR_LEN"
+  [[ -n $SB_FROM ]] && { echo; xr_sb_src "$SB_FROM"; }
+}
+
+chk_xray() {
+  local -A msg=() kinds=() srcs=()
+  local e used last k t mins head XR_FROM XR_LEN XR_SKIP SB_FROM
+  XR_SKIP=$(xr_skip_list)
+  xr_range xr; xr_sb_since xr 300
+  xr_eval 5m < <(xr_feed | xr_scan)
+  if ((NOW - ${S[xrh_ts]:-0} >= XR_HOUR)); then
+    S[xrh_ts]=$NOW
+    xr_range xrh; xr_sb_since xrh "$XR_HOUR"
+    xr_eval 1h < <(xr_feed | xr_scan)
+  fi
 
   # 流量：与上次检查比的增量（3x-ui 重置流量后变小，只更新基准）
   mins=$(((NOW - ${S[xr_tts]:-$((NOW - 300))}) / 60)); ((mins < 1)) && mins=1
@@ -532,9 +579,12 @@ $win--
   fi
 
   for e in "${!msg[@]}"; do
+    head="👤 用户　\`$e\`"
+    [[ -n ${srcs[$e]:-} ]] && head+="
+📍 来源　\`${srcs[$e]}\`"
     send "⚠️ 代理用户异常 · $(host)
 --
-👤 用户　\`$e\`
+$head
 --
 ${msg[$e]}🕐 $(fmt_time "$NOW")" || continue
     for t in ${kinds[$e]}; do S[xra_${t}_$(xr_key "$e")]=$NOW; done
@@ -696,14 +746,15 @@ status() {
   fi
   if [[ ${TG_XR:-0} == 1 ]]; then
     echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
-    echo "  阈值（每次检查之间）：单目标端口 ≥${TG_XR_VPORTS:-20}、单端口主机 ≥${TG_XR_SWEEP:-50}、目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源 IP ≥${TG_XR_SRC:-5}、流量 ≥${TG_XR_GB:-10} GB"
+    echo "  阈值（每次检查之间）：单目标端口 ≥${TG_XR_VPORTS:-20}、单端口主机 ≥${TG_XR_SWEEP:-50}、单目标连接 ≥${TG_XR_BRUTE:-200}、目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源网段 ≥${TG_XR_SRC:-4}、流量 ≥${TG_XR_GB:-10} GB"
+    echo "  每小时另查一次累计：单目标端口、单端口主机、来源网段"
     local XR_SKIP
     XR_SKIP=$(xr_skip_list)
     echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
     if [[ -r ${TG_XR_LOG:-} ]]; then
-      echo "  按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机）："
+      echo "  最近 2 万行按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
-        awk -F'\037' '{printf "    %-20s %6d %4d %5d %6d %5d %4d %4d  %s\n", $1, $2, $3, $4, $5, $6, $10, $12, $7}'
+        awk -F'\037' '{printf "    %-20s %6d %3d %4d %5d %6d %5d %4d %4d %5d  %s\n", $1, $2, $4, $3, $5, $6, $7, $11, $13, $17, $8}'
     fi
   fi
 }
