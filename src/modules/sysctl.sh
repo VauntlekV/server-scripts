@@ -8,10 +8,7 @@ sysctl_persist() {
 
 setup_sysctl() {
   title "内核网络参数加固"
-  cat <<'EOF'
-  SYN Cookies、反向路径过滤(宽松模式)、禁止 ICMP 重定向与源路由、忽略广播 ping、
-  记录异常包、限制内核指针/dmesg 访问。不修改 ip_forward，不影响代理 / WireGuard / Docker。
-EOF
+  echo "  防 SYN 洪水、ICMP 重定向等，不影响代理和 Docker"
   confirm "应用？" Y || return
   cat >"$SYSCTL_FILE" <<'__TPL__'
 #@embed templates/sysctl-harden.conf
@@ -19,7 +16,7 @@ __TPL__
   local out
   out=$(sysctl -p "$SYSCTL_FILE" 2>&1 >/dev/null)
   if [[ -n $out ]]; then
-    warn "部分参数未生效（OpenVZ/LXC 等容器虚拟化常见，可忽略）："
+    warn "部分参数未生效（容器常见，可忽略）："
     sed 's/^/    /' <<<"$out"
   fi
   sysctl_persist

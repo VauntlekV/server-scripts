@@ -37,14 +37,14 @@ swap_disk_cap_mb() {
 swap_show() {
   local mem foreign ours
   mem=$(mem_mb) foreign=$(swap_foreign_mb) ours=$(swap_ours_mb)
-  info "内存 ${mem} MB，根分区可用 $(df -Pm / | awk 'NR == 2 {print $4}') MB，swappiness $(sysctl -n vm.swappiness 2>/dev/null)"
+  info "内存 ${mem} MB，磁盘可用 $(df -Pm / | awk 'NR == 2 {print $4}') MB"
   if swapon --show --noheadings 2>/dev/null | grep . >/dev/null; then
     swapon --show=NAME,TYPE,SIZE,USED 2>/dev/null | sed 's/^/    /'
   else
     info "当前没有 swap"
   fi
-  ((ours > 0)) && info "其中 $SWAP_FILE（${ours} MB）由本脚本管理"
-  ((foreign > 0)) && info "非本脚本的 swap 共 ${foreign} MB，不会改动"
+  ((ours > 0)) && info "本脚本的 swap：${ours} MB"
+  ((foreign > 0)) && info "其它 swap：${foreign} MB（不动）"
   return 0
 }
 
@@ -55,10 +55,10 @@ swap_remove_ours() {
     used=$(swapon --show=NAME,USED --bytes --noheadings | awk -v f="$SWAP_FILE" '$1 == f {print int($2 / 1048576)}')
     avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
     if ((used + 256 > avail)); then
-      err "swap 已用 ${used} MB，可用内存只有 ${avail} MB，现在关闭会触发 OOM，请先释放内存"
+      err "内存不够放回 swap 里的 ${used} MB，现在关闭会 OOM"
       return 1
     fi
-    info "关闭 $SWAP_FILE（已用 ${used} MB，回写内存中）..."
+    info "关闭 swap..."
     swapoff "$SWAP_FILE" || { err "swapoff 失败"; return 1; }
   fi
   rm -f "$SWAP_FILE"
@@ -70,15 +70,15 @@ swap_create() {  # MB
   swap_remove_ours || return 1
   fs=$(stat -f -c %T / 2>/dev/null)
   case $fs in
-    zfs|tmpfs|overlay*|nfs*) err "根分区文件系统是 $fs，不支持 swap 文件"; return 1 ;;
+    zfs|tmpfs|overlay*|nfs*) err "$fs 不支持 swap 文件"; return 1 ;;
   esac
-  info "创建 ${mb} MB 的 $SWAP_FILE（$fs）..."
+  info "创建 ${mb} MB swap..."
   : >"$SWAP_FILE" && chmod 600 "$SWAP_FILE"
   # btrfs 上的 swap 文件必须关闭写时复制，且要在写入数据前设置
   [[ $fs == btrfs ]] && chattr +C "$SWAP_FILE" 2>/dev/null
   if ! fallocate -l "${mb}M" "$SWAP_FILE" 2>/dev/null; then
     dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$mb" status=none ||
-      { err "写入 swap 文件失败（硬盘空间不足？）"; rm -f "$SWAP_FILE"; return 1; }
+      { err "写入 swap 失败"; rm -f "$SWAP_FILE"; return 1; }
   fi
   if ! mkswap "$SWAP_FILE" >/dev/null || ! swapon "$SWAP_FILE" 2>/dev/null; then
     # 部分文件系统不接受 fallocate 预分配的空洞，退回 dd 再试一次
@@ -86,13 +86,13 @@ swap_create() {  # MB
     [[ $fs == btrfs ]] && chattr +C "$SWAP_FILE" 2>/dev/null
     if ! dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$mb" status=none || ! mkswap "$SWAP_FILE" >/dev/null ||
        ! swapon "$SWAP_FILE"; then
-      err "启用 swap 失败（容器虚拟化或文件系统不支持）"; swapoff "$SWAP_FILE" 2>/dev/null; rm -f "$SWAP_FILE"; return 1
+      err "启用 swap 失败（容器常见）"; swapoff "$SWAP_FILE" 2>/dev/null; rm -f "$SWAP_FILE"; return 1
     fi
   fi
   echo "$SWAP_FILE none swap sw 0 0  # server-harden" >>/etc/fstab
   # Alpine：fstab 里的 swap 由 OpenRC 的 swap 服务在开机时挂载
   ((IS_ALPINE)) && rc-service --exists swap 2>/dev/null && ! svc_enabled swap && svc_enable swap boot
-  ok "已启用 ${mb} MB swap，开机自动挂载"
+  ok "已启用 ${mb} MB swap"
 }
 
 # 小内存机器更依赖 swap 兜底，但仍尽量让进程留在内存里
@@ -110,16 +110,16 @@ swap_auto() {
   cap=$(swap_disk_cap_mb)
   mb=$((want - foreign))
   if ((mb <= 0)); then
-    ok "已有 ${foreign} MB 非本脚本的 swap，达到推荐的 ${want} MB，无需再建"
+    ok "已有 ${foreign} MB swap，够用了"
     return 0
   fi
   if ((mb > cap)); then
-    warn "推荐 ${mb} MB，但硬盘只允许 ${cap} MB（可用空间的 25%，且留 2G 给系统）"
+    warn "磁盘空间有限，最多 ${cap} MB"
     mb=$cap
   fi
   mb=$((mb / 128 * 128))
-  ((mb >= 256)) || { err "硬盘空间不足，至少要能放下 256 MB 的 swap"; return 1; }
-  info "内存 ${mem} MB → 推荐 swap 总量 ${want} MB$( ((foreign > 0)) && echo "（已有 ${foreign} MB）")，本次创建 ${mb} MB"
+  ((mb >= 256)) || { err "磁盘空间不足 256 MB"; return 1; }
+  info "将创建 ${mb} MB swap"
   [[ $(swap_ours_mb) == "$mb" ]] && swapon --show=NAME --noheadings 2>/dev/null | grep -qxF "$SWAP_FILE" &&
     { ok "$SWAP_FILE 已是 ${mb} MB，无需调整"; swap_set_swappiness "$( ((mem < 2048)) && echo 20 || echo 10)"; return 0; }
   confirm "继续？" Y || return 0
@@ -130,10 +130,10 @@ swap_auto() {
 swap_custom() {
   local v cap
   cap=$(swap_disk_cap_mb)
-  read -rp "swap 文件大小 MB（硬盘建议上限 ${cap}）: " v
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 128)) || { err "请输入不小于 128 的整数"; return 1; }
+  read -rp "大小 MB（建议 ≤${cap}）: " v
+  [[ $v =~ ^[0-9]+$ ]] && ((v >= 128)) || { err "至少 128"; return 1; }
   local avail=$(( $(df -Pm / | awk 'NR == 2 {print $4}') + $(swap_ours_mb) ))
-  ((v + 1024 <= avail)) || { err "根分区可用 ${avail} MB，放不下 ${v} MB 并留 1G 余量"; return 1; }
+  ((v + 1024 <= avail)) || { err "磁盘空间不够"; return 1; }
   ((v > cap)) && { warn "超过建议上限 ${cap} MB"; confirm "仍然创建？" N || return 0; }
   swap_create "$v" || return 1
   swap_set_swappiness "$( (($(mem_mb) < 2048)) && echo 20 || echo 10)"
@@ -146,9 +146,9 @@ swap_menu() {
   fi
   swap_show
   echo
-  ui_item 1 "自动设置（按内存与硬盘空间计算大小）"
+  ui_item 1 "自动设置"
   ui_item 2 "自定义大小"
-  ui_item 3 "删除本脚本创建的 swap 文件"
+  ui_item 3 "删除 swap"
   local c
   ui_prompt c
   case $c in
@@ -156,7 +156,7 @@ swap_menu() {
     2) swap_custom ;;
     3)
       if ! swap_ours && [[ ! -f $SWAP_SYSCTL ]]; then info "没有本脚本创建的 swap"; return 0; fi
-      confirm "关闭并删除 $SWAP_FILE？" N || return 0
+      confirm "删除 swap？" N || return 0
       swap_remove_ours && rm -f "$SWAP_SYSCTL" && sysctl -qw vm.swappiness=60 vm.vfs_cache_pressure=100 &>/dev/null &&
         ok "已删除，swappiness 恢复为 60" ;;
   esac

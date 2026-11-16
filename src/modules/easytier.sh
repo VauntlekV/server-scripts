@@ -49,7 +49,7 @@ et_norm_peer() {
   local p=$1
   [[ $p == *://* ]] || p="tcp://$p"
   [[ $p =~ ^(tcp|udp|ws|wss|wg|quic|faketcp)://[^[:space:]\"\\]+:[0-9]+(/[^[:space:]\"\\]*)?$ ]] ||
-    { err "地址格式不对，忽略：$1"; return 1; }
+    { err "地址无效，已忽略：$1"; return 1; }
   echo "$p"
 }
 
@@ -118,9 +118,9 @@ et_fw_open() {
     firewall-cmd -q --permanent --add-port="$p/tcp" --add-port="$p/udp" && firewall-cmd -q --reload &&
       ok "firewalld 已放行 $p/tcp、$p/udp"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
-    warn "检测到自定义 nftables 默认丢弃策略，请自行放行 TCP/UDP $p"
+    warn "nftables 默认拒绝，请自行放行 TCP/UDP $p"
   fi
-  warn "如有云厂商安全组，请放行 TCP + UDP $p"
+  warn "安全组记得放行 TCP + UDP $p"
 }
 
 et_fw_close() {
@@ -144,7 +144,7 @@ et_fw_trust() {
     ufw allow in on "$ET_DEV" comment 'EasyTier (server-harden)' >/dev/null && ok "UFW 已信任网卡 $ET_DEV"
   elif firewalld_active; then
     firewall-cmd -q --permanent --zone=trusted --add-interface="$ET_DEV" && firewall-cmd -q --reload &&
-      ok "firewalld 已将 $ET_DEV 加入 trusted 区域"
+      ok "firewalld 已信任网卡 $ET_DEV"
   fi
 }
 
@@ -200,7 +200,7 @@ et_install() {
   install -m 755 "$dir/easytier-core" "$ET_CORE.new" && mv -f "$ET_CORE.new" "$ET_CORE"
   install -m 755 "$dir/easytier-cli" "$ET_CLI.new" && mv -f "$ET_CLI.new" "$ET_CLI"
   rm -rf "$tmp"
-  ok "已安装 EasyTier $(et_version)（仅 easytier-core / easytier-cli，无 GUI / Web）"
+  ok "已安装 EasyTier $(et_version)"
 
   if [[ -s $ET_CONF ]]; then
     et_load; et_apply
@@ -213,18 +213,14 @@ et_configure() {
   title "EasyTier 配置"
   et_installed || { err "EasyTier 未安装，请先选 1"; return 1; }
   if [[ -f $ET_UNIT_FILE ]] && ! grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
-    err "$ET_UNIT_FILE 不是本脚本创建的，请先移除原有的 EasyTier 服务"; return 1
+    err "已有别的 EasyTier 服务，请先移除"; return 1
   fi
   et_load
   local old_port="" v p peers=() proxy=()
   [[ -s $ET_CONF ]] && old_port=$ET_PORT
-  cat <<'EOF'
-  角色：
-    1) 组网节点：分配虚拟 IP，与同网络节点互通，可把本机所在内网共享出去
-    2) 纯中继：不建虚拟网卡，只为同网络节点转发流量 / 协助打洞
-  始终开启 private_mode：网络名和密钥都相同的节点才能连接或借用本机中继。
-  以下各项回车保留 [] 中的当前值。
-EOF
+  ui_item 1 "组网节点（有虚拟 IP）"
+  ui_item 2 "纯中继（只转发）"
+  echo "  回车保留 [] 里的值"
   read -rp "角色 [$([[ $ET_ROLE == relay ]] && echo 2 || echo 1)]: " v
   case ${v:-$([[ $ET_ROLE == relay ]] && echo 2 || echo 1)} in
     1) ET_ROLE=node ;; 2) ET_ROLE=relay ;; *) err "无效选择"; return 1 ;;
@@ -233,24 +229,24 @@ EOF
   [[ -n $ET_NAME ]] || ET_NAME="net-$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 8)"
   read -rp "网络名（所有节点相同）[$ET_NAME]: " v
   ET_NAME=${v:-$ET_NAME}
-  [[ $ET_NAME =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { err "网络名只能用字母数字 . _ -，最长 64"; return 1; }
+  [[ $ET_NAME =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { err "网络名只能用字母数字 . _ -"; return 1; }
 
   [[ -n $ET_SECRET ]] || ET_SECRET=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
-  read -rp "网络密钥（所有节点相同，首个节点可直接回车用随机值）[$ET_SECRET]: " v
+  read -rp "网络密钥（所有节点相同）[$ET_SECRET]: " v
   ET_SECRET=${v:-$ET_SECRET}
   [[ $ET_SECRET =~ ^[[:graph:]]{8,128}$ && $ET_SECRET != *[\"\'\\]* ]] ||
-    { err "密钥需 8-128 位可见字符，不含引号和反斜杠"; return 1; }
+    { err "密钥需 8-128 位，不含引号和反斜杠"; return 1; }
 
   if [[ $ET_ROLE == node ]]; then
-    [[ -c /dev/net/tun ]] || warn "没有 /dev/net/tun（容器虚拟化需在面板开启 TUN），组网节点可能无法启动"
-    read -rp "本机虚拟 IPv4（如 10.126.126.1/24，dhcp=自动分配）[$ET_IP]: " v
+    [[ -c /dev/net/tun ]] || warn "没有 TUN 设备，需在商家面板开启"
+    read -rp "虚拟 IP（如 10.126.126.1/24，或 dhcp）[$ET_IP]: " v
     v=${v:-$ET_IP}
     [[ $v == dhcp || $v == */* ]] || v="$v/24"
-    [[ $v == dhcp ]] || valid_cidr4 "$v" || { err "IP 格式不对"; return 1; }
+    [[ $v == dhcp ]] || valid_cidr4 "$v" || { err "IP 无效"; return 1; }
     ET_IP=$v
   fi
 
-  read -rp "监听端口（TCP + UDP）[$ET_PORT]: " v
+  read -rp "监听端口 [$ET_PORT]: " v
   v=${v:-$ET_PORT}
   [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
   if [[ $v != "$old_port" ]] && [[ -n $(ss -Htuln "sport = :$v" 2>/dev/null) ]]; then
@@ -258,9 +254,7 @@ EOF
   fi
   ET_PORT=$v
 
-  echo "对等节点：本机启动后主动连接的其它节点，如 tcp://1.2.3.4:11010（省略协议默认 tcp）"
-  echo "         网络里的第一个节点留空即可，其它节点填它的地址"
-  read -rp "对等节点，空格分隔（- 清空）[${ET_PEERS:-无}]: " v
+  read -rp "对等节点（如 tcp://1.2.3.4:11010，第一个节点留空，- 清空）[${ET_PEERS:-无}]: " v
   if [[ $v == - ]]; then ET_PEERS=""
   elif [[ -n $v ]]; then
     for p in $v; do p=$(et_norm_peer "$p") && peers+=("$p"); done
@@ -268,10 +262,10 @@ EOF
   fi
 
   if [[ $ET_ROLE == node ]]; then
-    read -rp "共享本机所在内网（子网代理，如 192.168.1.0/24，空格分隔，- 清空）[${ET_PROXY:-无}]: " v
+    read -rp "共享本机内网（如 192.168.1.0/24，- 清空）[${ET_PROXY:-无}]: " v
     if [[ $v == - ]]; then ET_PROXY=""
     elif [[ -n $v ]]; then
-      for p in $v; do valid_cidr4 "$p" && proxy+=("$p") || err "网段格式不对，忽略：$p"; done
+      for p in $v; do valid_cidr4 "$p" && proxy+=("$p") || err "网段无效，已忽略：$p"; done
       ET_PROXY="${proxy[*]}"
     fi
   fi
@@ -280,7 +274,7 @@ EOF
   info "角色 $([[ $ET_ROLE == relay ]] && echo 纯中继 || echo 组网节点)，网络 $ET_NAME，端口 $ET_PORT"
   [[ $ET_ROLE == node ]] && info "虚拟 IP $ET_IP，子网代理 ${ET_PROXY:-无}"
   info "对等节点 ${ET_PEERS:-无}"
-  confirm "应用？" Y || return
+  confirm "开始配置？" Y || return
 
   et_save
   et_apply || return 1
@@ -290,7 +284,7 @@ EOF
   fi
   if [[ $ET_ROLE == relay ]]; then
     et_fw_untrust
-  elif ! et_fw_trusted && confirm "信任虚拟网卡 $ET_DEV（同网络节点可访问本机所有端口）？" Y; then
+  elif ! et_fw_trusted && confirm "信任虚拟网卡 $ET_DEV（组网节点可访问本机全部端口）？" Y; then
     et_fw_trust
   fi
   et_join_info
@@ -308,7 +302,7 @@ et_peers() {
   else
     info "当前没有对等节点"
   fi
-  read -rp "输入地址添加（空格分隔），或输入编号删除（回车返回）: " v
+  read -rp "输入地址添加，或编号删除（回车返回）: " v
   [[ -n $v ]] || return
   if [[ $v =~ ^[0-9]+$ ]]; then
     ((v >= 1 && v <= ${#peers[@]})) || { err "编号无效"; return 1; }
@@ -344,7 +338,7 @@ et_join_info() {
   [[ -n $ip4 ]] && echo "  地址：  tcp://$ip4:$ET_PORT   udp://$ip4:$ET_PORT"
   [[ -n ${ip6:-} ]] && echo "          tcp://[$ip6]:$ET_PORT"
   [[ $ip4 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]] &&
-    warn "出口地址是内网地址（NAT 机器），请换成公网 IP 和映射后的端口"
+    warn "NAT 机：请换成公网 IP 和映射端口"
   cat <<EOF
   其它服务器：运行本脚本 → EasyTier → 配置，填同样的网络名和密钥，对等节点填上面的地址
   其它设备（命令行）：
@@ -356,7 +350,7 @@ EOF
 et_uninstall() {
   title "卸载 EasyTier"
   et_installed || [[ -f $ET_UNIT_FILE ]] || { info "未安装"; return 0; }
-  confirm "停止服务并删除 EasyTier 程序、配置与防火墙规则？" N || return
+  confirm "删除 EasyTier 及其配置、防火墙规则？" N || return
   et_load
   if [[ -f $ET_UNIT_FILE ]] && grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
     svc_disable_now "$ET_UNIT"
@@ -370,24 +364,24 @@ et_uninstall() {
 }
 
 easytier_menu() {
-  title "EasyTier 私有组网 / 中继"
+  title "EasyTier 组网"
   et_load
   if et_installed; then
     info "版本 $(et_version)，服务$(et_active && echo 运行中 || echo 未运行)"
     if [[ -s $ET_CONF ]]; then
-      info "网络 $ET_NAME，$([[ $ET_ROLE == relay ]] && echo 纯中继 || echo "组网节点 $ET_IP")，监听 TCP/UDP $ET_PORT，对等节点 $(wc -w <<<"$ET_PEERS") 个"
+      info "网络 $ET_NAME，$([[ $ET_ROLE == relay ]] && echo 纯中继 || echo "$ET_IP")，端口 $ET_PORT，对等节点 $(wc -w <<<"$ET_PEERS") 个"
     fi
   else
     info "未安装"
   fi
   echo
-  ui_item 1 "安装 / 升级到最新版"
-  ui_item 2 "配置（角色、网络名、密钥、虚拟 IP、端口、对等节点）"
-  ui_item 3 "添加 / 删除对等节点"
-  ui_item 4 "查看节点与路由"
-  ui_item 5 "显示接入信息（给其它节点用）"
-  ui_item 6 "重启服务"
-  ui_item 7 "最近日志"
+  ui_item 1 "安装 / 升级"
+  ui_item 2 "配置"
+  ui_item 3 "对等节点"
+  ui_item 4 "节点与路由"
+  ui_item 5 "接入信息"
+  ui_item 6 "重启"
+  ui_item 7 "日志"
   ui_item 8 "卸载"
   local c
   ui_prompt c

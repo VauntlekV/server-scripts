@@ -46,14 +46,14 @@ ld_fw_all() {
 ld_ensure_ntp() {
   [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] && { ok "系统时间已同步"; return 0; }
   if in_container; then
-    warn "容器虚拟化无法自行校时，请确认宿主机时间准确（SS-2022 要求误差 30 秒内）"; return 0
+    warn "容器内无法校时，SS-2022 要求时间误差 30 秒内"; return 0
   fi
   if ((IS_ALPINE)); then
     pidof chronyd ntpd &>/dev/null && { ok "NTP 时间同步服务运行中"; return 0; }
     pkg_install chrony || return 1
     svc_enable chronyd
     svc_start chronyd
-    ok "已开启 chrony 时间同步（SS-2022 要求两端时间误差在 30 秒内）"
+    ok "已开启 chrony 时间同步"
     return 0
   fi
   if ! systemctl is-active --quiet chrony 2>/dev/null; then
@@ -67,7 +67,7 @@ ld_ensure_ntp() {
 ld_ask_port() {
   local def=$3 v
   [[ -n $4 && $4 != "$3" ]] && def="$3:$4"
-  read -rp "$1 端口（NAT 映射填 内网端口:公网端口，相同只写一个）[$def]: " v
+  read -rp "$1 端口（NAT 写 内网:公网）[$def]: " v
   v=${v:-$def}
   P_IN=${v%%:*} P_PUB=${v#*:}
   ld_valid_port "$P_IN" && ld_valid_port "$P_PUB" || { err "端口无效：$v"; return 1; }
@@ -81,7 +81,7 @@ ld_port_conflict() {
   local d
   d=$(ld_ports_list | tr ' ' '\n' | grep . | sort | uniq -d)
   # SS 自己的 tcp/udp 同端口是正常的，上面已各计一次；只有真重复才会出现
-  [[ -n $d ]] && { err "端口冲突：$(echo $d)（同为 TCP 或同为 UDP 的入站不能共用端口）"; return 0; }
+  [[ -n $d ]] && { err "端口冲突：$(echo $d)"; return 0; }
   return 1
 }
 

@@ -29,12 +29,12 @@ ld_route_parse() {
   R_MATCH="" R_NAME="" R_EXIT=""
   read -ra toks <<<"$1"
   for tok in "${toks[@]}"; do
-    [[ $tok == *:* ]] || { err "无法识别：$tok（格式 类型:值，如 geosite:netflix）"; return 1; }
+    [[ $tok == *:* ]] || { err "无法识别：$tok（格式 类型:值）"; return 1; }
     key=${tok%%:*} key=${key,,}
     case $key in
       name) R_NAME=$(tr -d "'\"\\\\" <<<"${tok#*:}"); continue ;;
       exit) R_EXIT=${tok#*:} R_EXIT=${R_EXIT,,}
-            [[ $R_EXIT =~ ^(direct|warp|block)$ ]] || { err "exit 只能是 direct / warp / block（节点链接在运行时粘贴）"; return 1; }
+            [[ $R_EXIT =~ ^(direct|warp|block)$ ]] || { err "exit 只能是 direct / warp / block"; return 1; }
             continue ;;
       domain|full) k=domain re='^[A-Za-z0-9.-]+$' ;;
       suffix|domain_suffix|domain-suffix) k=domain_suffix re='^\.?[A-Za-z0-9.-]+$' ;;
@@ -43,13 +43,13 @@ ld_route_parse() {
       geoip) k=geoip re='^[a-z]{2}$' ;;
       template|tpl) k=template re='^[a-z0-9-]+$' ;;
       ip|cidr|ip_cidr|ip-cidr) k=ip_cidr re='^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$' ;;
-      *) err "未知类型：$key（可用 domain / suffix / keyword / geosite / geoip / ip / template）"; return 1 ;;
+      *) err "未知类型：$key"; return 1 ;;
     esac
     IFS=, read -ra vs <<<"${tok#*:}"
     for v in "${vs[@]}"; do
       [[ -n $v ]] || continue
       [[ $k == geosite || $k == geoip || $k == template ]] && v=${v,,}
-      [[ $v =~ $re ]] || { err "$key 的值格式不对：$v"; return 1; }
+      [[ $v =~ $re ]] || { err "$key 的值无效：$v"; return 1; }
       m[$k]+="$v"$'\n'
     done
   done
@@ -195,7 +195,7 @@ ld_rules_fetch() {
   mkdir -p "$LD_RULES"
   tmp=$(mktemp) || return 1
   if ! curl -fsSL --retry 2 --max-time 60 -o "$tmp" "$url" || ! [[ -s $tmp ]]; then
-    rm -f "$tmp"; err "下载 $1:$2 失败（名称不存在，或网络不通）"; return 1
+    rm -f "$tmp"; err "下载 $1:$2 失败"; return 1
   fi
   if [[ $1 == template ]]; then
     # 每行一个域名后缀 → sing-box source 规则集；格式不对的行跳过
@@ -257,8 +257,8 @@ ld_route_json() {
 ld_route_list() {
   local n
   n=$(ld_routes | jq length)
-  if ((n == 0)); then info "还没有分流规则：全部流量走默认出站"; return; fi
-  info "分流规则（域名规则优先于 IP 规则，同类按顺序；没命中的走默认出站；规则集每天 $LD_RULES_AT（$LD_RULES_TZ）自动更新）："
+  if ((n == 0)); then info "还没有分流规则"; return; fi
+  info "分流规则（规则集每天 $LD_RULES_AT 自动更新）："
   ld_routes | jq -c '.[]' | {
     local i=0 g
     while IFS= read -r g; do
@@ -340,11 +340,7 @@ ld_route_add() {
   n=$(ld_routes | jq length)
   info "规则：$(ld_route_desc "$R_MATCH")"
   if [[ -z $R_EXIT ]]; then
-    cat <<'EOF'
-  出口：粘贴节点链接（ss:// vless:// trojan:// hysteria2:// anytls:// socks5:// http://），
-        或输入 direct（本机直连）/ warp（Cloudflare WARP）/ block（拦截）
-EOF
-    read -rp "出口: " R_EXIT || return 1
+    read -rp "出口（节点链接，或 direct / warp / block）: " R_EXIT || return 1
     R_EXIT=${R_EXIT//[[:space:]]/}
   fi
   case ${R_EXIT,,} in
@@ -355,10 +351,10 @@ EOF
       ld_warp_test || { confirm "WARP 不通，仍然保存？" N || return 1; } ;;
     *)
       ex=$(ld_parse_exit "$R_EXIT") ||
-        { err "出口链接无法识别（支持 ss / socks5 / http(s) / vless / trojan / hysteria2 / anytls，VLESS 与 Trojan 只支持 TCP）"; return 1; }
+        { err "出口链接无法识别（支持 ss / socks5 / http / vless / trojan / hy2 / anytls）"; return 1; }
       info "测试出口 $(ld_exit_desc "$ex") ..."
       if out=$(ld_sb_probe "$(jq '. + {tag: "probe"}' <<<"$ex")" outbound); then
-        ok "出口可用：IP $(awk -F= '$1=="ip"{print $2}' <<<"$out")，地区 $(awk -F= '$1=="loc"{print $2}' <<<"$out")"
+        ok "出口可用：$(awk -F= '$1=="ip"{print $2}' <<<"$out")（$(awk -F= '$1=="loc"{print $2}' <<<"$out")）"
       else
         warn "经该出口访问失败"
         confirm "仍然保存？" N || return 1
@@ -371,29 +367,29 @@ EOF
 }
 
 ld_route_menu() {
-  title "分流规则（按域名 / geosite / IP 把部分流量分到其它出口）"
+  title "分流规则"
   ld_ready || return 1
   ld_route_list
   echo
-  echo "  规则命令可在 $LD_ROUTE_WEB 勾选生成，在本机运行即可添加"
+  echo "  可在 $LD_ROUTE_WEB 勾选生成命令"
   echo
-  ui_item 1 "添加规则组（手动输入规则）"
-  ui_item 2 "删除规则组"
-  ui_item 3 "更新规则集（geosite / geoip / 站点模板）"
-  ui_item 4 "清空全部分流规则"
+  ui_item 1 "添加规则"
+  ui_item 2 "删除规则"
+  ui_item 3 "更新规则集"
+  ui_item 4 "清空规则"
   local c v n
   ui_prompt c
   case $c in
-    1) echo "  格式：类型:值1,值2 …，空格分隔；类型 domain / suffix / keyword / geosite / geoip / ip / template，可加 name:组名"
-       read -rp "规则（如 geosite:netflix,disney suffix:example.com）: " v || return 1
+    1) echo "  类型：domain suffix keyword geosite geoip ip template，可加 name:组名"
+       read -rp "规则（如 geosite:netflix suffix:example.com）: " v || return 1
        ld_route_add "$v" ;;
     2) n=$(ld_routes | jq length)
        ((n > 0)) || return 0
        read -rp "删除第几组 [1-$n]: " v || return 1
        [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= n)) || { err "序号不对"; return 1; }
        ld_routes_commit "$(ld_routes | jq --argjson i "$((v - 1))" 'del(.[$i])')" && ok "已删除" ;;
-    3) ld_rules_sync force && ld_apply && ok "规则集与模板已更新" ;;
-    4) confirm "清空全部分流规则？" N || return 0
-       ld_routes_commit '[]' && ok "已清空，全部流量走默认出站" ;;
+    3) ld_rules_sync force && ld_apply && ok "规则集已更新" ;;
+    4) confirm "清空全部规则？" N || return 0
+       ld_routes_commit '[]' && ok "已清空" ;;
   esac
 }

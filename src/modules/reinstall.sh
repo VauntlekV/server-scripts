@@ -40,7 +40,7 @@ ri_preflight() {
   avail=$(df -BM --output=avail /boot | tail -n1 | tr -dc 0-9)
   ((avail >= 200)) || ri_die "/boot 剩余 ${avail}M，至少需要 200M 存放安装器"
   mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-  ((mem >= 768)) || warn "内存 ${mem}M，安装器可能进入低内存模式；低于 512M 可能失败"
+  ((mem >= 768)) || warn "内存 ${mem}M 偏小，低于 512M 可能失败"
 
   local need=() p
   command -v curl >/dev/null || need+=(curl)
@@ -119,7 +119,7 @@ ri_collect() {
     "SSH 端口" "$CUR_PORT"
   local others
   others=$(lsblk -dnpo NAME,TYPE | awk -v d="$DISK" '$2=="disk" && $1!=d && $1!~/zram/{print $1}' | paste -sd' ')
-  [[ -n $others ]] && warn "还有其它磁盘：$others（不会被动它们，只重装 $DISK）"
+  [[ -n $others ]] && warn "还有其它磁盘：$others（不会动）"
 
   title "新系统配置"
   ri_ask HOST "主机名" "$(hostname -s)"
@@ -127,18 +127,18 @@ ri_collect() {
 
   local def=1
   ((DYN4)) || def=2
-  echo "  网络：1) DHCP   2) 静态（沿用当前 $ADDR4 / $GW4）"
+  echo "  网络：1) DHCP  2) 静态（$ADDR4）"
   ri_ask NET_MODE "选择" "$def"
   if [[ $NET_MODE == 2 ]]; then
     NET_MODE=static
     ri_gw_in_subnet "$ADDR4" "$GW4" ||
-      warn "网关 $GW4 不在 $ADDR4 子网内（点对点 /32 配置），安装器静态配置可能失败；商家支持 DHCP 的话建议选 1"
+      warn "网关不在子网内，静态配置可能失败，建议选 1"
     ri_ask DNS "DNS（空格分隔）" "1.1.1.1 8.8.8.8"
   else
     NET_MODE=dhcp
   fi
 
-  echo "  root 密码：1) 随机生成 20 位（默认）  2) 手动输入"
+  echo "  root 密码：1) 随机  2) 手动"
   local c p2
   ri_ask c "选择" 1
   if [[ $c == 2 ]]; then
@@ -189,15 +189,15 @@ ri_collect() {
 
   title "确认"
   printf "    %-14s %s\n" "安装" "Debian 13 ($RI_SUITE) $ARCH，最小系统 + SSH" \
-    "清空磁盘" "${C_R}$DISK${C_0}（整盘重新分区：EFI(如需) + / + swap）" \
+    "清空磁盘" "${C_R}$DISK${C_0}" \
     "主机名" "$HOST" \
     "网络" "$([[ $NET_MODE == static ]] && echo "静态 $ADDR4 网关 $GW4 DNS $DNS" || echo DHCP)${ADDR6:+；IPv6 $ADDR6}" \
     "SSH" "端口 $SSH_PORT，公钥 $nkeys 个，密码登录 $PW_AUTH" \
     "时区 / 镜像" "$TZ_NEW / $MIRROR" \
     "BBR" "$( ((BBR)) && echo 开启 || echo 不变)"
   echo
-  echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先存入密码管理器（VNC 救援也用它）"
-  [[ $SSH_PORT != "$CUR_PORT" ]] && warn "SSH 端口变化：请先在云厂商安全组放行 TCP $SSH_PORT"
+  echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先保存好"
+  [[ $SSH_PORT != "$CUR_PORT" ]] && warn "SSH 端口变了，安全组记得放行 TCP $SSH_PORT"
   echo
   local yes
   read -rp "确认清空 $DISK 并重装，请输入大写 YES: " yes
@@ -409,7 +409,7 @@ EOF
   grep -F -- "--id $RI_ENTRY" /boot/grub/grub.cfg >/dev/null || { rm -f "$RI_GRUB"; update-grub &>/dev/null; ri_die "GRUB 启动项未生成"; }
   grub-reboot "$RI_ENTRY" || ri_die "grub-reboot 失败"
   grub-editenv list 2>/dev/null | grep "next_entry=$RI_ENTRY" >/dev/null || ri_die "设置下次启动项失败"
-  ok "已添加 GRUB 启动项，仅下一次启动进入安装器"
+  ok "已设置下次启动进入安装器"
 }
 
 ri_cancel() {
@@ -419,7 +419,7 @@ ri_cancel() {
   rm -rf "$RI_WORK"
   grub-editenv - unset next_entry 2>/dev/null
   update-grub &>/dev/null
-  ok "已撤销重装准备，下次启动仍是当前系统"
+  ok "已撤销重装"
 }
 
 reinstall_debian13() (

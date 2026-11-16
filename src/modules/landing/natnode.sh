@@ -5,7 +5,7 @@ ld_import_natnode() {
   title "从 nat-node.sh 迁移"
   nn_detected || { info "没有检测到 nat-node.sh 的部署"; return 0; }
   if ld_installed && [[ -s $LD_CONF ]] && ld_load && ld_any; then
-    err "本机已部署落地机 / 直连节点，为避免覆盖，请先卸载其中一个"; return 1
+    err "本机已部署节点，请先卸载其中一个"; return 1
   fi
   local conv
   # 在子 shell 里读旧配置（POSIX sh 语法），转成本菜单的变量；SS 方法两边相同
@@ -23,7 +23,7 @@ ld_import_natnode() {
   eval "$conv"
   ld_any || { err "旧配置里没有启用任何协议"; return 1; }
   info "旧节点：$(ld_summary)"
-  info "迁移后密钥、端口、证书不变（出站仍允许 IPv6，与旧版一致），客户端无需改动"
+  info "密钥、端口、证书不变，客户端无需改动"
   confirm "停止 nat-node 并迁移？" Y || return 0
   ld_installed || ld_install_bin || return 1
   mkdir -p "$LD_DIR" && chmod 700 "$LD_DIR"

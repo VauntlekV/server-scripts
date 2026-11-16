@@ -187,16 +187,16 @@ check_os() {
       debian:12|debian:13|ubuntu:24.04|ubuntu:26.04) ;;
       *)
         if [[ "${ID:-} ${ID_LIKE:-}" == *debian* || "${ID:-} ${ID_LIKE:-}" == *ubuntu* ]]; then
-          warn "当前系统 $OS_DESC 未经测试，功能大概率可用"
+          warn "$OS_DESC 未经测试"
           confirm "继续？" N || exit 1
         else
-          err "仅支持 Debian / Ubuntu 系与 Alpine（当前：$OS_DESC）"; exit 1
+          err "只支持 Debian / Ubuntu / Alpine"; exit 1
         fi ;;
     esac
   fi
   if ! command -v sshd >/dev/null && [[ ! -x /usr/sbin/sshd ]]; then
     if ((IS_ALPINE)); then
-      err "未安装 OpenSSH 服务端（本脚本只管理 OpenSSH）。若当前用 dropbear，请在控制台执行："
+      err "需要 OpenSSH（dropbear 不支持），在控制台执行："
       echo "      apk add openssh && rc-update add sshd default && rc-service sshd start"
       echo "      确认 OpenSSH 能登录后再：rc-update del dropbear; rc-service dropbear stop"
     else
@@ -216,9 +216,9 @@ alpine_base() {
   have=" $(apk info -e "${ALPINE_BASE[@]}" 2>/dev/null | tr '\n' ' ') "
   for p in "${ALPINE_BASE[@]}"; do [[ $have == *" $p "* ]] || need+=("$p"); done
   ((${#need[@]})) || return 0
-  info "Alpine：安装基础工具 ${need[*]} ..."
+  info "安装 ${need[*]} ..."
   apk add --no-cache -q "${need[@]}" >/dev/null ||
-    { err "apk 安装失败（检查 /etc/apk/repositories 与网络）"; return 1; }
+    { err "apk 安装失败"; return 1; }
   hash -r
 }
 
@@ -518,7 +518,7 @@ txn_abort() {
 handle_ssh_socket() {
   has_systemd || return 0
   if systemctl is-enabled --quiet ssh.socket 2>/dev/null || systemctl is-active --quiet ssh.socket 2>/dev/null; then
-    info "检测到 ssh.socket 套接字激活，切换为常规 ssh.service"
+    info "已从 ssh.socket 切换到 ssh.service"
     systemctl disable --now ssh.socket &>/dev/null
     rm -f /etc/systemd/system/ssh.service.d/00-socket.conf /etc/systemd/system/ssh.socket.d/addresses.conf
     systemctl daemon-reload
@@ -533,7 +533,7 @@ txn_apply() {
   errf=$(mktemp)
   if ! "$(sshd_bin)" -t 2>"$errf"; then
     err "sshd 配置校验失败："; sed 's/^/    /' "$errf" >&2; rm -f "$errf"
-    restore_files "$backup" && warn "已还原修改前的配置（未重启 sshd）"
+    restore_files "$backup" && warn "已还原配置"
     return 1
   fi
   rm -f "$errf"
@@ -576,25 +576,25 @@ confirm_or_rollback() {
     echo $! >"$ROLLBACK_PID" && timer=2
   fi
   echo
-  warn "${C_W}不要关闭当前会话！${C_0}请另开一个终端测试登录："
+  warn "${C_W}别关当前窗口！${C_0}另开终端测试登录："
   echo "      ssh -p $port root@<服务器地址>"
   if ((timer)); then
-    warn "已设置 ${ROLLBACK_SECS}s 后自动回滚（当前会话断开也会照常回滚）"
+    warn "${ROLLBACK_SECS} 秒内不确认将自动回滚"
   else
-    warn "无法创建后台回滚任务，超时未确认将由本脚本立即回滚"
+    warn "超时不确认将自动回滚"
   fi
   read -rt $((ROLLBACK_SECS - 5)) -p "新终端登录成功后输入 yes 保留配置: " ans || ans=""
   if [[ $ans == yes ]]; then
     ((timer == 1)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
     ((timer == 2)) && rollback_bg_stop
-    ok "已确认，配置保留。备份：$backup"
+    ok "已确认"
     return 0
   fi
   echo
   ((timer == 1)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
   ((timer == 2)) && rollback_bg_stop
   restore_files "$backup" && restart_ssh
-  warn "未确认，已回滚到修改前的 SSH 配置"
+  warn "未确认，已回滚"
   return 1
 }
 
@@ -604,7 +604,7 @@ rollback_menu() {
   mapfile -t list < <(ls -1t "$BACKUP_DIR"/ssh-*.tar.gz 2>/dev/null)
   ((${#list[@]})) || { warn "没有备份"; return; }
   for i in "${!list[@]}"; do
-    ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（← 最早，首次运行前的原始配置）')"
+    ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（最早的原始配置）')"
   done
   ui_prompt n "选择要还原的备份编号（回车取消）"
   [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
@@ -636,7 +636,7 @@ fw_allow_port() {
   elif firewalld_active; then
     firewall-cmd -q --permanent --add-port="$p/tcp" && firewall-cmd -q --reload && ok "firewalld 已放行 $p/tcp"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
-    warn "检测到自定义 nftables 默认丢弃策略，请自行放行 $p/tcp"
+    warn "nftables 默认拒绝，请自行放行 $p/tcp"
   fi
 }
 
@@ -648,11 +648,11 @@ fw_remove_port() {
     ufw delete allow "$p/tcp" &>/dev/null
     ufw delete allow "$p" &>/dev/null
     [[ $p == 22 ]] && ufw delete allow OpenSSH &>/dev/null
-    ok "已从 UFW 删除端口 $p 的放行规则"
+    ok "UFW 已关闭端口 $p"
   elif firewalld_active; then
     firewall-cmd -q --permanent --remove-port="$p/tcp" &>/dev/null
     [[ $p == 22 ]] && firewall-cmd -q --permanent --remove-service=ssh &>/dev/null
-    firewall-cmd -q --reload && ok "已从 firewalld 删除端口 $p"
+    firewall-cmd -q --reload && ok "firewalld 已关闭端口 $p"
   fi
 }
 
@@ -719,7 +719,7 @@ change_ssh_port() {
   cur=$(ssh_ports | paste -sd' ')
   info "当前端口：${cur:-未知}"
   while :; do
-    read -rp "新端口（1024-65535，回车随机生成）: " new
+    read -rp "新端口（回车随机）: " new
     if [[ -z $new ]]; then
       new=$(shuf -i 20000-60999 -n1)
       port_used_by_other "$new" && continue
@@ -727,7 +727,7 @@ change_ssh_port() {
     fi
     [[ $new =~ ^[0-9]+$ ]] && ((new >= 1 && new <= 65535)) || { err "无效端口"; continue; }
     ((new < 1024 && new != 22)) && { confirm "$new 是特权端口，确定使用？" N || continue; }
-    port_used_by_other "$new" && { err "端口 $new 已被其它进程占用"; continue; }
+    port_used_by_other "$new" && { err "端口 $new 已被占用"; continue; }
     break
   done
   [[ " $cur " == *" $new "* && $cur != *" "* ]] && { info "端口未变化"; return; }
@@ -736,12 +736,12 @@ change_ssh_port() {
   comment_foreign_ports
   set_opt Port "$new"
   fw_allow_port "$new"
-  warn "如果使用云厂商安全组 / 面板防火墙，请先在控制台放行 TCP $new"
+  warn "安全组记得先放行 TCP $new"
   if txn_apply 1; then
     f2b_sync_port
     for old in $cur; do
       [[ $old != "$new" ]] || continue
-      if (ufw_active || firewalld_active) && confirm "从防火墙删除旧端口 $old 的放行规则？" Y; then
+      if (ufw_active || firewalld_active) && confirm "关闭旧端口 $old？" Y; then
         fw_remove_port "$old"
       fi
     done
@@ -776,7 +776,7 @@ append_keys() {
     line=$(sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/\r$//' <<<"$line")
     [[ -z $line || $line == \#* ]] && continue
     if [[ $line == *"PRIVATE KEY"* ]]; then
-      err "检测到私钥！请只粘贴 .pub 公钥，已忽略。私钥已暴露，建议重新生成" >&2; continue
+      err "这是私钥！已忽略，建议重新生成密钥" >&2; continue
     fi
     printf '%s\n' "$line" >"$tmp"
     if ! ssh-keygen -lf "$tmp" &>/dev/null; then
@@ -791,7 +791,7 @@ append_keys() {
       local kept
       kept=$(awk -v b="$blob" 'index($0, b) && /command=/ {next} {print}' "$AUTH_KEYS")
       printf '%s\n' "$kept" | sed '/^$/d' >"$AUTH_KEYS"
-      warn "替换了该公钥的受限条目（command=，只能提示登录别的用户）" >&2
+      warn "已替换该公钥的受限条目" >&2
     fi
     printf '%s\n' "$line" >>"$AUTH_KEYS"
     ok "已添加：$(ssh-keygen -lf "$tmp")" >&2
@@ -804,12 +804,12 @@ append_keys() {
 add_pubkeys() {
   title "添加公钥"
   ui_item 1 "粘贴公钥（可多行）"
-  ui_item 2 "从 GitHub 用户导入（https://github.com/<用户名>.keys）"
+  ui_item 2 "从 GitHub 导入"
   local c n=0 u keys
   ui_prompt c "选择 [1]"
   case ${c:-1} in
     1)
-      info "粘贴公钥，每行一个（ssh-ed25519 / ssh-rsa / ecdsa-...），输入空行结束："
+      info "粘贴公钥，每行一个，空行结束："
       local buf="" line
       while IFS= read -r line && [[ -n $line ]]; do buf+="$line"$'\n'; done
       n=$(append_keys <<<"$buf") ;;
@@ -823,14 +823,14 @@ add_pubkeys() {
       n=$(append_keys <<<"$keys") ;;
     *) return 1 ;;
   esac
-  info "本次新增 $n 个，当前共 $(key_count) 个有效公钥"
+  info "新增 $n 个，共 $(key_count) 个公钥"
   [[ $(sshd_get pubkeyauthentication) == yes ]] || {
     txn_begin; set_opt PubkeyAuthentication yes; txn_apply 0; }
   ((n > 0))
 }
 
 manage_keys() {
-  title "管理已有公钥（$AUTH_KEYS）"
+  title "管理公钥"
   [[ -s $AUTH_KEYS ]] || { warn "没有公钥"; return; }
   local lines=() i n tmp fp
   tmp=$(mktemp)
@@ -841,7 +841,7 @@ manage_keys() {
     ui_item $((i + 1)) "$fp"
   done
   rm -f "$tmp"
-  read -rp "输入要删除的编号（空格分隔，回车返回）: " n
+  read -rp "删除编号（空格分隔，回车返回）: " n
   [[ -n $n ]] || return
   local del=() k
   for k in $n; do
@@ -851,12 +851,12 @@ manage_keys() {
   ((${#del[@]})) || return
   local remain=$(( ${#lines[@]} - ${#del[@]} ))
   if ((remain < 1)) && [[ $(sshd_get passwordauthentication) == no ]]; then
-    err "密码登录已关闭，不能删除全部公钥（会彻底锁死）"; return 1
+    err "密码登录已关闭，不能删光公钥"; return 1
   fi
   confirm "确认删除 ${#del[@]} 个公钥？" N || return
   cp -p "$AUTH_KEYS" "$STATE_DIR/authorized_keys.$(date +%Y%m%d-%H%M%S)"
   sed -i "$(IFS=';'; echo "${del[*]}")" "$AUTH_KEYS"
-  ok "已删除，剩余 $(key_count) 个（原文件已备份到 $STATE_DIR）"
+  ok "已删除，剩余 $(key_count) 个"
 }
 
 # ---------- 4/5. 密码登录 ----------
@@ -872,9 +872,9 @@ disable_password_login() {
   title "关闭密码登录"
   local akf
   akf=$(sshd_get authorizedkeysfile)
-  [[ $akf == *".ssh/authorized_keys"* ]] || warn "AuthorizedKeysFile 被改为：$akf，请确认公钥位置"
+  [[ $akf == *".ssh/authorized_keys"* ]] || warn "AuthorizedKeysFile 是 $akf，请确认公钥位置"
   if (($(key_count) == 0)); then
-    err "root 没有任何有效公钥，关闭密码登录会锁死服务器"
+    err "root 没有公钥，关闭密码登录会锁死"
     confirm "现在添加公钥？" Y && add_pubkeys || return 1
     (($(key_count) > 0)) || return 1
   fi
@@ -886,7 +886,7 @@ disable_password_login() {
 
 enable_password_login() {
   title "重新开启密码登录"
-  warn "开启后务必确保 root 密码足够强，并建议配合 Fail2ban"
+  warn "请确保 root 密码足够强"
   confirm "确定开启 root 密码登录？" N || return
   txn_begin
   set_opt PasswordAuthentication yes
@@ -914,7 +914,7 @@ stage_ssh_hardening() {
   set_opt KexAlgorithms -diffie-hellman-group14-sha256,diffie-hellman-group14-sha1
   if ! "$(sshd_bin)" -t &>/dev/null; then
     del_opt MACs; del_opt KexAlgorithms
-    warn "当前 OpenSSH 不支持算法剔除语法，已跳过算法调整"
+    warn "OpenSSH 版本较旧，跳过算法调整"
   fi
   # 删除 3072 位以下的 DH 模数
   if [[ -f /etc/ssh/moduli ]]; then
@@ -946,7 +946,7 @@ EOF
 change_root_password() {
   title "修改 root 密码"
   ui_item 1 "手动输入"
-  ui_item 2 "随机生成 24 位强密码"
+  ui_item 2 "随机生成"
   local c p1 p2
   ui_prompt c "选择 [2]"
   case ${c:-2} in
@@ -965,8 +965,8 @@ change_root_password() {
   esac
   if printf 'root:%s\n' "$p1" | chpasswd; then
     ok "root 密码已修改"
-    [[ ${c:-2} == 2 ]] && echo "    新密码：${C_W}$p1${C_0}    ← 请立即存入密码管理器，不会再次显示"
-    [[ $(sshd_get passwordauthentication) == no ]] && info "SSH 密码登录已关闭，该密码用于 VNC/控制台救援登录"
+    [[ ${c:-2} == 2 ]] && echo "    新密码：${C_W}$p1${C_0}    ← 只显示一次"
+    [[ $(sshd_get passwordauthentication) == no ]] && info "SSH 密码登录已关闭，此密码用于 VNC 登录"
   else
     err "修改失败"
   fi
@@ -979,16 +979,16 @@ ensure_syslog() {
   if pidof syslogd rsyslogd syslog-ng &>/dev/null; then
     [[ -n $(syslog_files) ]] && return 0
     sleep 1; [[ -n $(syslog_files) ]] && return 0
-    err "syslog 在运行但没有 /var/log/messages 或 auth.log，无法读取 sshd 日志"; return 1
+    err "找不到 sshd 日志"; return 1
   fi
   if ((IS_ALPINE)) && rc-service --exists syslog 2>/dev/null; then
-    info "启用 syslog（sshd 日志写入 /var/log/messages）"
+    info "启用 syslog"
     svc_enable syslog boot
     svc_start syslog
     sleep 1
     pidof syslogd &>/dev/null && return 0
   fi
-  err "没有运行中的 syslog，sshd 日志无处可读（Alpine：rc-update add syslog boot && rc-service syslog start）"
+  err "没有 syslog，读不到 sshd 日志"
   return 1
 }
 
@@ -1003,12 +1003,12 @@ setup_fail2ban() {
   fi
   ports=$(ssh_ports | paste -sd,)
   cip=${SSH_CLIENT:-}; cip=${cip%% *}
-  if [[ -n $cip ]] && confirm "把当前登录 IP 加入白名单（永不封禁）？家宽动态 IP 不建议" N; then
+  if [[ -n $cip ]] && confirm "把当前 IP 加入白名单？" N; then
     ignore+=" $cip"
   fi
   read -rp "最大失败次数 [5]: " maxretry
   [[ $maxretry =~ ^[1-9][0-9]*$ ]] || maxretry=5
-  read -rp "首次封禁时长（如 30m、1h、1d）[1h]: " bantime
+  read -rp "封禁时长（如 30m、1d）[1h]: " bantime
   [[ $bantime =~ ^[1-9][0-9]*[smhdw]?$ ]] || bantime=1h
   info "失败 $maxretry 次封禁 $bantime"
   cat >"$F2B_JAIL" <<EOF
@@ -1040,7 +1040,7 @@ bantime  = $bantime
 EOF
   svc_enable fail2ban
   if svc_restart fail2ban && sleep 2 && fail2ban-client status sshd &>/dev/null; then
-    ok "Fail2ban 已运行，监控端口 $ports${logf:+（读取 $logf）}"
+    ok "Fail2ban 已运行，监控端口 $ports"
     fail2ban-client status sshd | sed 's/^/    /'
   else
     err "Fail2ban 启动失败，查看：$(has_systemd && echo "journalctl -u fail2ban -n 30" || echo "tail -n 30 /var/log/fail2ban.log")"
@@ -1056,14 +1056,14 @@ client_ip() { local c=${SSH_CLIENT:-}; echo "${c%% *}"; }
 f2b_manage() {
   title "Fail2ban 管理"
   if ! svc_active fail2ban; then
-    warn "Fail2ban 未运行，请先用菜单安装"; return 1
+    warn "Fail2ban 未运行"; return 1
   fi
   fail2ban-client status sshd 2>/dev/null | sed 's/^/    /'
   echo
   ui_item 1 "解封 IP"
   ui_item 2 "手动封禁 IP"
   ui_item 3 "最近封禁记录"
-  ui_item 4 "近 24 小时 SSH 失败来源 Top 10"
+  ui_item 4 "24 小时失败来源 Top 10"
   local c ip
   ui_prompt c
   case $c in
@@ -1098,21 +1098,21 @@ ssh_fail_sources() {
 # ---------- 10. UFW ----------
 # 端口规格：80  443/udp  10000:10100/tcp（范围必须带协议）
 valid_port_spec() {
-  [[ $1 =~ ^[0-9]+(:[0-9]+)?(/(tcp|udp))?$ ]] || { err "格式不对，忽略：$1"; return 1; }
-  [[ $1 == *:* && $1 != */* ]] && { err "端口范围必须指定 /tcp 或 /udp，忽略：$1"; return 1; }
+  [[ $1 =~ ^[0-9]+(:[0-9]+)?(/(tcp|udp))?$ ]] || { err "格式无效，已忽略：$1"; return 1; }
+  [[ $1 == *:* && $1 != */* ]] && { err "端口范围要写 /tcp 或 /udp：$1"; return 1; }
   return 0
 }
 
 setup_ufw() {
   title "UFW 防火墙"
-  if firewalld_active; then err "检测到 firewalld 正在运行，请勿同时使用 UFW"; return 1; fi
+  if firewalld_active; then err "firewalld 在运行，不能同时用 UFW"; return 1; fi
   pkg_install ufw || return 1
   local p extra ok_ports=()
-  info "默认策略：拒绝所有入站，允许所有出站；自动放行 SSH 端口：$(ssh_ports | paste -sd' ')"
-  read -rp "额外放行端口（空格分隔，如 80 443 443/udp 10000:10100/tcp，回车跳过）: " extra
+  info "拒绝所有入站，自动放行 SSH $(ssh_ports | paste -sd' ')"
+  read -rp "额外放行端口（如 80 443/udp，回车跳过）: " extra
   for p in $extra; do valid_port_spec "$p" && ok_ports+=("$p"); done
   confirm "启用 UFW？" Y || return
-  [[ -n $(ssh_ports) ]] || { err "读不到 SSH 端口（sshd -T 失败），为防锁死不启用 UFW"; return 1; }
+  [[ -n $(ssh_ports) ]] || { err "读不到 SSH 端口，为防锁死不启用"; return 1; }
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
   for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null; done
@@ -1122,7 +1122,7 @@ setup_ufw() {
   ((IS_ALPINE)) && svc_enable ufw boot
   ufw status verbose | sed 's/^/    /'
   if command -v docker >/dev/null && ! docker_ufw_enabled; then
-    warn "检测到 Docker：Docker 发布的端口默认绕过 UFW，对公网全开"
+    warn "Docker 端口默认会绕过 UFW"
     confirm "现在修复？" Y && setup_docker_ufw
   fi
 }
@@ -1130,19 +1130,19 @@ setup_ufw() {
 # ---------- 11. UFW 规则管理 ----------
 ufw_manage() {
   title "UFW 规则管理"
-  ufw_active || { warn "UFW 未启用，请先用菜单配置"; return 1; }
+  ufw_active || { warn "UFW 未启用"; return 1; }
   ufw status numbered | sed 's/^/    /'
   echo
   ui_item 1 "放行端口"
-  ui_item 2 "删除规则（按编号）"
-  ui_item 3 "端口仅允许指定 IP 访问"
+  ui_item 2 "删除规则"
+  ui_item 3 "端口只允许指定 IP"
   ui_item 4 "封禁 IP（所有端口）"
   local c p ip n rule sp
   ui_prompt c
   case $c in
     1)
       local ports
-      read -rp "端口（空格分隔，如 80 443/udp 10000:10100/tcp）: " ports
+      read -rp "端口（如 80 443/udp）: " ports
       for p in $ports; do valid_port_spec "$p" && ufw allow "$p" >/dev/null && ok "放行 $p"; done ;;
     2)
       read -rp "规则编号: " n
@@ -1150,7 +1150,7 @@ ufw_manage() {
       rule=$(ufw status numbered | grep -E "^\[ *$n\]") || { err "没有编号 $n"; return 1; }
       for sp in $(ssh_ports); do
         if [[ $rule =~ \]\ +$sp(/tcp)?\  && $rule == *ALLOW* ]]; then
-          warn "这是 SSH 端口 $sp 的放行规则，删除后可能无法连接！"
+          warn "这是 SSH 端口 $sp，删除后可能连不上！"
           confirm "仍然删除？" N || return
         fi
       done
@@ -1167,7 +1167,7 @@ ufw_manage() {
       else
         ufw allow from "$ip" to any port "$sp" >/dev/null
       fi && ok "已允许 $ip 访问 $p"
-      warn "若之前有对所有人放行 $p 的规则，请用「删除规则」去掉，否则限制不生效" ;;
+      warn "如有对所有人放行 $p 的旧规则，需删除才生效" ;;
     4)
       read -rp "要封禁的 IP / 网段: " ip
       valid_ip "$ip" || { err "IP 格式不对"; return 1; }
@@ -1225,7 +1225,7 @@ docker_route_allow() {
 }
 
 setup_docker_ufw() {
-  title "Docker 端口绕过 UFW 修复"
+  title "Docker 端口与 UFW"
   cat <<'EOF'
   问题：docker run -p 8080:80 发布的端口不经过 UFW 的入站规则，默认对公网全开。
   修复后：容器端口默认不对公网开放；需要公开的用 ufw route allow 放行，
@@ -1238,14 +1238,14 @@ EOF
     ok "当前状态：已修复"
     echo
     ui_item 1 "开放容器端口"
-    ui_item 2 "查看 / 删除已开放的端口（UFW 规则管理）"
+    ui_item 2 "管理已开放端口"
     ui_item 3 "撤销修复"
     ui_prompt c
     case $c in
       1) docker_allow_menu ;;
       2) ufw_manage ;;
       3)
-        confirm "撤销后所有发布的容器端口将重新对公网开放，继续？" N || return
+        confirm "撤销后容器端口会对公网全开，继续？" N || return
         sed -i "/^$UFW_DOCKER_BEGIN\$/,/^$UFW_DOCKER_END\$/d" /etc/ufw/after.rules /etc/ufw/after6.rules
         iptables -F DOCKER-USER &>/dev/null; ip6tables -F DOCKER-USER &>/dev/null
         ufw_active && ufw reload >/dev/null
@@ -1253,9 +1253,9 @@ EOF
     esac
     return
   fi
-  command -v docker >/dev/null || warn "当前未安装 Docker，修复会预先生效，安装 Docker 后自动起作用"
+  command -v docker >/dev/null || warn "还没装 Docker，装好后自动生效"
   if [[ $(docker info -f '{{.FirewallBackend.Driver}}' 2>/dev/null) == nftables ]]; then
-    err "Docker 使用 nftables 防火墙后端，没有 DOCKER-USER 链，本方案不适用"; return 1
+    err "Docker 用的是 nftables 后端，不适用"; return 1
   fi
   confirm "应用修复？" Y || return
   pkg_install ufw || return 1
@@ -1275,7 +1275,7 @@ EOF
     if command -v docker >/dev/null && ! iptables -S FORWARD 2>/dev/null | grep -- '-j DOCKER-USER' >/dev/null; then
       warn "FORWARD 链里没有跳转到 DOCKER-USER，请重启 Docker 后再检查：$(has_systemd && echo systemctl restart docker || echo rc-service docker restart)"
     fi
-    ok "已修复（原文件备份在 $STATE_DIR）"
+    ok "已修复"
   else
     ok "已写入规则，UFW 启用后生效"
   fi
@@ -1298,9 +1298,9 @@ docker_allow_menu() {
       docker_route_allow "$cport" "$name"
     done
   fi
-  read -rp "手动开放容器端口（如 80/tcp 443/udp，空格分隔，回车跳过）: " n
+  read -rp "开放容器端口（如 80/tcp，回车跳过）: " n
   for k in $n; do
-    [[ $k =~ ^[0-9]+(-[0-9]+)?/(tcp|udp)$ ]] || { err "格式应为 端口/协议，忽略：$k"; continue; }
+    [[ $k =~ ^[0-9]+(-[0-9]+)?/(tcp|udp)$ ]] || { err "格式应为 端口/协议，已忽略：$k"; continue; }
     docker_route_allow "$k"
   done
 }
@@ -1363,8 +1363,7 @@ setup_auto_updates() {
   fi
   ask_hhmm "每天几点安装安全更新（HH:MM）" "$at" || return 1
   at=$REPLY_HHMM
-  echo "  时区示例：America/Los_Angeles、Asia/Shanghai、UTC"
-  read -rp "按哪个时区 [$tz]: " v
+  read -rp "时区（如 Asia/Shanghai）[$tz]: " v
   v=${v:-$tz}
   [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata || return 1
   [[ $v =~ ^[A-Za-z0-9_+/-]+$ && -f /usr/share/zoneinfo/$v ]] || { err "未知时区：$v"; return 1; }
@@ -1441,9 +1440,9 @@ EOF2
   systemctl enable unattended-upgrades apt-daily.timer apt-daily-upgrade.timer &>/dev/null
   systemctl restart apt-daily.timer apt-daily-upgrade.timer &>/dev/null
   systemctl start unattended-upgrades &>/dev/null
-  ok "已开启自动安装安全更新：每天 $at（$tz）（日志：/var/log/unattended-upgrades/）"
-  if [[ -n $rb ]]; then ok "需要重启时：每天 $rb（$tz）自动重启"
-  else info "需要重启时不自动重启，请自行安排（状态页会提示）"; fi
+  ok "已开启自动更新：每天 $at（$tz）"
+  if [[ -n $rb ]]; then ok "需要重启时：$rb 自动重启"
+  else info "不自动重启"; fi
   local next
   next=$(systemctl show apt-daily-upgrade.timer -p NextElapseUSecRealtime --value 2>/dev/null)
   [[ -n $next && $next != n/a ]] && info "下次执行：$next（系统时间）"
@@ -1485,10 +1484,9 @@ EOF2
   else
     cron_set apk-reboot ""
   fi
-  ok "已开启自动更新：每天 $at（$tz）apk upgrade（日志：$AU_LOG）"
-  if [[ -n $rb ]]; then ok "内核更新需要重启时：每天 $rb（$tz）自动重启"
-  else info "需要重启时不自动重启，请自行安排（状态页会提示）"; fi
-  info "Alpine 不会在升级后自动重启服务，sshd / nginx 等更新后建议择机 rc-service <服务> restart"
+  ok "已开启自动更新：每天 $at（$tz）"
+  if [[ -n $rb ]]; then ok "需要重启时：$rb 自动重启"
+  else info "不自动重启"; fi
 }
 
 # ---------- 14. sysctl ----------
@@ -1501,10 +1499,7 @@ sysctl_persist() {
 
 setup_sysctl() {
   title "内核网络参数加固"
-  cat <<'EOF'
-  SYN Cookies、反向路径过滤(宽松模式)、禁止 ICMP 重定向与源路由、忽略广播 ping、
-  记录异常包、限制内核指针/dmesg 访问。不修改 ip_forward，不影响代理 / WireGuard / Docker。
-EOF
+  echo "  防 SYN 洪水、ICMP 重定向等，不影响代理和 Docker"
   confirm "应用？" Y || return
   cat >"$SYSCTL_FILE" <<'__TPL__'
 # 由 v（server-harden） 生成
@@ -1537,7 +1532,7 @@ __TPL__
   local out
   out=$(sysctl -p "$SYSCTL_FILE" 2>&1 >/dev/null)
   if [[ -n $out ]]; then
-    warn "部分参数未生效（OpenVZ/LXC 等容器虚拟化常见，可忽略）："
+    warn "部分参数未生效（容器常见，可忽略）："
     sed 's/^/    /' <<<"$out"
   fi
   sysctl_persist
@@ -2219,7 +2214,7 @@ status() {
     XR_SKIP=$(xr_skip_list)
     echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
     if [[ -r ${TG_XR_LOG:-} ]]; then
-      echo "  访问日志最近 20000 行按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
+      echo "  按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
         awk -F'\t' '{printf "    %-20s %6d %4d %5d %6d %5d  %s\n", $1, $2, $3, $4, $5, $6, $7}'
     fi
@@ -2537,7 +2532,7 @@ EOF
   chat=${chat:-$TG_CHAT}
   [[ $chat =~ ^-?[0-9]+$ || $chat =~ ^@[A-Za-z0-9_]{5,}$ ]] || { err "Chat ID 格式不对"; return 1; }
   TG_TOKEN=$token TG_CHAT=$chat
-  tg_send "✅ $(hostname) 已连接 Telegram 通知" || { err "测试消息发送失败，请检查 token / chat id / 网络"; return 1; }
+  tg_send "✅ $(hostname) 已连接 Telegram 通知" || { err "测试消息发送失败，检查 Token / Chat ID"; return 1; }
   ok "已发送测试消息"
 }
 
@@ -2551,32 +2546,32 @@ notify_ask_alert() {
 EOF
   if ! confirm "开启异常告警？" Y; then TG_ALERT=0; return 0; fi
   TG_ALERT=1
-  read -rp "额外监控的 systemd 服务（空格分隔，- 清空）[${TG_UNITS:-无}]: " v
+  read -rp "额外监控的服务（- 清空）[${TG_UNITS:-无}]: " v
   if [[ $v == - ]]; then TG_UNITS=""
   elif [[ -n $v ]]; then
-    for u in $v; do [[ $u =~ ^[A-Za-z0-9@._-]+$ ]] && units+=("$u") || err "服务名不对，忽略：$u"; done
+    for u in $v; do [[ $u =~ ^[A-Za-z0-9@._-]+$ ]] && units+=("$u") || err "服务名无效，已忽略：$u"; done
     TG_UNITS="${units[*]}"
   fi
-  read -rp "月流量上限 GB（按 1 GB = 10^9 字节，0 = 不监控）[$TG_QUOTA_GB]: " v
+  read -rp "月流量上限 GB（0 不监控）[$TG_QUOTA_GB]: " v
   v=${v:-$TG_QUOTA_GB}
   [[ $v =~ ^[0-9]+$ ]] || { err "请输入整数"; return 1; }
   TG_QUOTA_GB=$v
   ((TG_QUOTA_GB > 0)) || return 0
-  read -rp "每月流量重置日（1-28）[$TG_BILL_DAY]: " v
+  read -rp "每月重置日（1-28）[$TG_BILL_DAY]: " v
   v=${v:-$TG_BILL_DAY}
   [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 28)) || { err "请输入 1-28"; return 1; }
   TG_BILL_DAY=$v
-  echo "  计费方式：1) 入站 + 出站合计  2) 仅出站  3) 入站、出站取较大者（以商家说明为准）"
+  echo "  计费：1) 双向合计  2) 仅出站  3) 取较大者"
   read -rp "计费方式 [$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)]: " v
   case ${v:-$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)} in
     1) TG_QUOTA_MODE=sum ;; 2) TG_QUOTA_MODE=out ;; 3) TG_QUOTA_MODE=max ;; *) err "无效选择"; return 1 ;;
   esac
-  read -rp "校准：商家面板显示的本期已用 GB（可带小数，回车跳过）: " v
+  read -rp "本期已用 GB（看商家面板，回车跳过）: " v
   if [[ -n $v ]]; then
     [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || { err "格式不对，已跳过校准"; return 0; }
     mkdir -p "$NOTIFY_STATE"
     awk -v g="$v" 'BEGIN{printf "%.0f\n", g * 1e9}' >"$NOTIFY_STATE/traffic-calibrate"
-    info "下次检查（5 分钟内）时生效"
+    info "5 分钟内生效"
   fi
 }
 
@@ -2587,7 +2582,7 @@ notify_ask_daily() {
   SSH 失败 / 成功登录、Fail2ban 封禁、待装更新与自动更新记录、是否需要重启、服务状态、证书剩余天数
 EOF
   if ! confirm "开启每日摘要？" "$([[ $TG_DAILY == 1 ]] && echo Y || echo N)"; then TG_DAILY=0; return 0; fi
-  read -rp "每天发送时间（HH:MM，按 $(notify_tz1) 时区）[$TG_DAILY_AT]: " v
+  read -rp "每天发送时间（$(notify_tz1)）[$TG_DAILY_AT]: " v
   v=${v:-$TG_DAILY_AT}
   [[ $v =~ ^[0-9]:[0-5][0-9]$ ]] && v="0$v"
   [[ $v =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err "时间格式不对，如 09:00"; return 1; }
@@ -2605,7 +2600,7 @@ notify_ask_num() {  # 变量名 提示：回车保留当前值
 
 notify_xray_off() {
   TG_XR=0
-  if [[ $TG_XR_LOGSET == 1 ]] && confirm "同时关闭开启监控时打开的 Xray 访问日志（会重启 x-ui）？" Y; then
+  if [[ $TG_XR_LOGSET == 1 ]] && confirm "同时关闭 Xray 访问日志？" Y; then
     xui_access_log_set none && TG_XR_LOGSET=0 && ok "已关闭访问日志"
   fi
   return 0
@@ -2623,13 +2618,13 @@ notify_ask_xray() {
 EOF
   if ! confirm "开启代理用户监控？" Y; then notify_xray_off; return 0; fi
   info "现有用户：$(xui_sql "SELECT email FROM clients ORDER BY id;" | paste -sd' ' | sed 's/^$/无/')"
-  read -rp "另外不监控的用户（空格分隔，- 清空；也可在面板备注写 #self）[${TG_XR_SKIP:-无}]: " v
+  read -rp "不监控的用户（- 清空）[${TG_XR_SKIP:-无}]: " v
   if [[ $v == - ]]; then TG_XR_SKIP=""
   elif [[ -n $v ]]; then
     for u in $v; do [[ $u =~ ^[^[:space:]\'\"]+$ ]] && users+=("$u"); done
     TG_XR_SKIP="${users[*]}"
   fi
-  if ! confirm "使用默认阈值（每 5 分钟：目标 IP ≥$TG_XR_DST 或端口 ≥$TG_XR_PORTS、拦截 ≥$TG_XR_BLOCK 次、来源 IP ≥$TG_XR_SRC、流量 ≥$TG_XR_GB GB）？" Y; then
+  if ! confirm "使用默认告警阈值？" Y; then
     notify_ask_num TG_XR_DST "不同目标 IP 数" || return 1
     notify_ask_num TG_XR_PORTS "不同目标端口数" || return 1
     notify_ask_num TG_XR_BLOCK "撞到拦截规则次数" || return 1
@@ -2639,12 +2634,11 @@ EOF
   cur=$(xui_access_log_get)
   if [[ $cur == /* ]]; then
     TG_XR_LOG=$cur
-    info "使用已开启的访问日志：$cur"
+    info "访问日志：$cur"
   else
-    info "需要开启 Xray 访问日志（$XUI_ACCESS_LOG；3x-ui 每天清空、超过 64 MB 时截断）"
-    confirm "现在开启？会重启 x-ui，现有连接断开几秒" Y || return 1
+    confirm "需要开启 Xray 访问日志（会重启 x-ui），现在开启？" Y || return 1
     xui_access_log_set "$XUI_ACCESS_LOG" ||
-      { err "开启失败：在面板「Xray 设置 → 日志」把访问日志设为 $XUI_ACCESS_LOG 后再来"; return 1; }
+      { err "开启失败，请在面板「Xray 设置 → 日志」手动开启"; return 1; }
     TG_XR_LOG=$XUI_ACCESS_LOG TG_XR_LOGSET=1
     ok "已开启访问日志"
   fi
@@ -2653,14 +2647,13 @@ EOF
 
 notify_show() {
   notify_load
-  if ! notify_enabled; then info "当前状态：未启用"; return; fi
-  info "主机备注：${TG_ALIAS:-$(hostname)}，Chat ID：$TG_CHAT"
-  info "显示时区：$TG_TZ"
-  info "SSH 登录通知：$([[ $TG_LOGIN == 1 ]] && echo "开（常用 IP $([[ $TG_QUIET_KNOWN == 1 ]] && echo 静音推送 || echo 正常推送)）" || echo 关)"
-  info "异常告警：$([[ $TG_ALERT == 1 ]] && echo "开$( ((TG_QUOTA_GB > 0)) && echo "，月流量 ${TG_QUOTA_GB} GB（每月 $TG_BILL_DAY 日重置）")" || echo 关)"
-  info "开机通知：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
-  info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "开（每天 $TG_DAILY_AT $(notify_tz1)）" || echo 关)"
-  xui_installed && info "代理用户监控（3x-ui）：$([[ $TG_XR == 1 ]] && echo "开${TG_XR_SKIP:+，不监控 $TG_XR_SKIP}" || echo 关)"
+  if ! notify_enabled; then info "未启用"; return; fi
+  info "主机：${TG_ALIAS:-$(hostname)}，时区：$TG_TZ"
+  info "SSH 登录：$([[ $TG_LOGIN == 1 ]] && echo 开 || echo 关)"
+  info "异常告警：$([[ $TG_ALERT == 1 ]] && echo "开$( ((TG_QUOTA_GB > 0)) && echo "，月流量 ${TG_QUOTA_GB} GB")" || echo 关)"
+  info "开机：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
+  info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
+  xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
 }
 
 notify_menu() {
@@ -2675,12 +2668,12 @@ notify_menu() {
   if ! notify_enabled; then
     confirm "现在配置 Telegram 通知？" Y || return
     notify_ask_bot || return 1
-    read -rp "主机备注名（推送里显示，如「洛杉矶落地-NTT」）[$(hostname)]: " v
+    read -rp "主机备注名 [$(hostname)]: " v
     TG_ALIAS=${v:-$(hostname)}
     notify_ask_tz || return 1
     TG_LOGIN=1
     notify_ask_alert || return 1
-    confirm "开启开机通知（并报告上次是否正常关机）？" Y && TG_BOOT=1
+    confirm "开启开机通知？" Y && TG_BOOT=1
     notify_ask_daily || return 1
     if xui_installed; then notify_ask_xray || return 1; fi
     notify_save
@@ -2690,17 +2683,17 @@ notify_menu() {
     return
   fi
   echo
-  ui_item 1 "修改 Bot（Token / Chat ID）"
-  ui_item 2 "主机备注名 / 显示时区"
-  ui_item 3 "SSH 登录通知（开关、常用 IP 是否静音）"
-  ui_item 4 "异常告警（服务、磁盘、内存、证书、月流量）"
-  ui_item 5 "开机通知（开关）"
-  ui_item 6 "每日摘要（开关、发送时间）"
+  ui_item 1 "修改 Bot"
+  ui_item 2 "备注名 / 时区"
+  ui_item 3 "SSH 登录通知"
+  ui_item 4 "异常告警"
+  ui_item 5 "开机通知"
+  ui_item 6 "每日摘要"
   ui_item 7 "发送测试消息"
-  ui_item 8 "立即发送一次每日摘要"
-  ui_item 9 "查看监控状态（服务、本期流量）"
-  ui_item 10 "全部停用并删除"
-  ui_item 11 "代理用户滥用监控（3x-ui：扫描、BT / 邮件、共享、流量）"
+  ui_item 8 "立即发送每日摘要"
+  ui_item 9 "监控状态"
+  ui_item 10 "全部停用"
+  ui_item 11 "滥用监控（3x-ui）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
@@ -2712,9 +2705,9 @@ notify_menu() {
     3)
       if confirm "开启 SSH 登录通知？" Y; then
         TG_LOGIN=1
-        if confirm "常用 IP（最近 50 个登录来源）登录时静音推送？新 IP 与密码登录始终响铃" Y; then
+        if confirm "常用 IP 登录时静音？" Y; then
           TG_QUIET_KNOWN=1; else TG_QUIET_KNOWN=0; fi
-        sshd_uses_pam || info "sshd 未用 PAM，登录通知改由 $SSHRC 触发（注意：root 的 ~/.ssh/rc 存在时 sshd 不执行它）"
+        sshd_uses_pam || info "sshd 未用 PAM，改由 $SSHRC 触发"
       else
         TG_LOGIN=0
       fi ;;
@@ -2722,9 +2715,9 @@ notify_menu() {
     5) confirm "开启开机通知？" Y && TG_BOOT=1 || TG_BOOT=0 ;;
     6) notify_ask_daily || return 1 ;;
     7) "$NOTIFY_SCRIPT" test && ok "已发送" || err "发送失败"; return ;;
-    8) "$NOTIFY_SCRIPT" daily && ok "已发送（静音推送，在 Telegram 里查看）" || err "发送失败"; return ;;
+    8) "$NOTIFY_SCRIPT" daily && ok "已发送（静音）" || err "发送失败"; return ;;
     9) "$NOTIFY_SCRIPT" status; return ;;
-    10) confirm "停用全部 Telegram 通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
+    10) confirm "停用全部通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
     11) notify_ask_xray || return 1 ;;
     *) return ;;
   esac
@@ -2872,13 +2865,13 @@ bbr_apply() {
   modprobe tcp_bbr &>/dev/null
   out=$(sysctl -p "$BBR_FILE" 2>&1 >/dev/null)
   if [[ -n $out ]]; then
-    warn "部分参数未生效（OpenVZ/LXC 等容器虚拟化常见）："
+    warn "部分参数未生效（容器常见）："
     sed 's/^/    /' <<<"$out"
   fi
   sysctl_persist
   out=$(bbr_conflicts)
   if [[ -n $out ]]; then
-    warn "以下文件在本方案之后加载，同名参数会在重启后覆盖本方案："
+    warn "以下文件会在重启后覆盖同名参数："
     sed 's/^/    /' <<<"$out"
   fi
   [[ $(cc_now) == bbr ]]
@@ -2886,15 +2879,12 @@ bbr_apply() {
 
 
 bbr_show() {
-  local p avail ver
+  local p
   p=$(bbr_profile)
-  avail=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)
-  ver=$(modinfo tcp_bbr 2>/dev/null | awk '/^version:/ {print $2}')
-  info "内核 $(uname -r)$(bbr_is_xanmod && echo "（XanMod，bbr 即 BBRv3）")，内存 $(mem_mb) MB$([[ -n $ver ]] && echo "，tcp_bbr 版本 $ver")"
-  info "拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
+  info "内核 $(uname -r)$(bbr_is_xanmod && echo "（BBRv3）")，内存 $(mem_mb) MB"
+  info "当前 $(cc_now) + $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
   info "单连接缓冲上限 读 $(($(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) >> 10)) KB / 写 $(($(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) >> 10)) KB"
-  info "初始拥塞窗口：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "内核默认 10")"
-  [[ -n $avail ]] && info "可用算法：$avail"
+  info "初始拥塞窗口：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "默认 10")"
 }
 
 # x86-64 psABI 等级（同 XanMod 的 check_x86-64_psabi.sh）：bbr_psabi [CPU flags]，不支持 x86-64 输出 0
@@ -2926,23 +2916,18 @@ bbr_boot_kernel() { find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/d
 bbr_xanmod_install() {
   local lvl code pkg
   if ((IS_ALPINE)) || ! command -v dpkg >/dev/null; then err "BBRv3 内核只支持 Debian / Ubuntu"; return 1; fi
-  [[ $(uname -m) == x86_64 ]] || { err "XanMod 只提供 x86_64 内核（当前 $(uname -m)）"; return 1; }
-  in_container && { err "容器虚拟化（LXC/OpenVZ）不能更换内核"; return 1; }
+  [[ $(uname -m) == x86_64 ]] || { err "XanMod 只支持 x86_64"; return 1; }
+  in_container && { err "容器不能更换内核"; return 1; }
   lvl=$(bbr_psabi)
   ((lvl >= 1)) || { err "无法识别 CPU 的 x86-64 等级"; return 1; }
   ((lvl > 3)) && lvl=3   # LTS 分支只有 v1-v3
   # shellcheck disable=SC1091
   code=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
   [[ -n $code ]] && curl -fsS --max-time 15 "$XM_REPO/dists/$code/Release" -o /dev/null 2>/dev/null ||
-    { err "XanMod 仓库没有 ${code:-当前系统} 的软件源，或连不上 deb.xanmod.org"; return 1; }
+    { err "XanMod 不支持 ${code:-当前系统}，或连不上仓库"; return 1; }
   pkg=linux-xanmod-lts-x64v$lvl
-  cat <<EOF
-  安装 XanMod LTS 内核（$pkg），自带 BBRv3，装好后需要重启。
-  · BBRv3 丢包超过约 2% 就主动降速：国内三网高峰期等丢包高的跨境线路，实测可能比 BBRv1 慢很多，
-    这类线路建议保持系统内核的 BBRv1；适合丢包低的线路（如 CN2 GIA / CMI / 国际互联）
-  · 当前内核保留在系统里，可在本菜单卸载切回
-  · 云厂商面板「救援模式 / VNC」可用时再操作更稳妥；少数特殊引导的 VPS 可能无法启动新内核
-EOF
+  info "安装 $pkg，需要重启"
+  warn "BBRv3 在丢包高的线路上不如 BBRv1"
   confirm "继续？" N || return 1
   mkdir -p "${XM_KEY%/*}"
   curl -fsSL --max-time 30 https://dl.xanmod.org/gpg.key -o "$XM_KEY.tmp" && grep -q 'BEGIN PGP PUBLIC KEY' "$XM_KEY.tmp" ||
@@ -2956,10 +2941,10 @@ EOF
   fi
   [[ -f $BBR_FILE ]] || bbr_apply basic "$(mem_mb)" >/dev/null
   if [[ $(bbr_boot_kernel) != *xanmod* ]]; then
-    warn "默认启动的仍是 $(bbr_boot_kernel)（版本号更高），需在 GRUB 里手动选择 XanMod 内核"
+    warn "默认仍启动 $(bbr_boot_kernel)，需在 GRUB 里选 XanMod"
   fi
-  ok "已安装 $pkg，重启后拥塞控制 bbr 即为 BBRv3"
-  confirm "现在重启？" Y && { info "正在重启，稍后重新连接..."; sleep 1; reboot; }
+  ok "已安装 $pkg，重启后生效"
+  confirm "现在重启？" Y && { info "正在重启..."; sleep 1; reboot; }
   return 0
 }
 
@@ -2968,18 +2953,18 @@ bbr_xanmod_remove() {
   pkgs=$(bbr_xm_pkgs)
   [[ -n $pkgs ]] || { info "没有安装 XanMod 内核"; rm -f "$XM_LIST" "$XM_KEY"; return 0; }
   [[ -n $(find /boot -maxdepth 1 -name 'vmlinuz-*' ! -name '*xanmod*' 2>/dev/null) ]] ||
-    { err "/boot 里没有其它内核，卸载后将无法启动"; return 1; }
+    { err "没有其它内核，卸载后无法启动"; return 1; }
   info "将卸载：$(echo $pkgs)"
-  confirm "卸载 XanMod 内核并切回系统内核？" N || return 1
+  confirm "卸载 XanMod，切回系统内核？" N || return 1
   # 正在运行的内核默认不让删（debconf 询问），这里明确允许，卸载后立即重启
   echo 'linux-base linux-base/removing-running-kernel boolean false' | debconf-set-selections 2>/dev/null
   # shellcheck disable=SC2086
   DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq $pkgs >/dev/null || { err "卸载失败"; return 1; }
   rm -f "$XM_LIST" "$XM_KEY"
   command -v update-grub >/dev/null && update-grub &>/dev/null
-  ok "已卸载，下次启动内核：$(bbr_boot_kernel)"
+  ok "已卸载，下次启动 $(bbr_boot_kernel)"
   if bbr_is_xanmod; then
-    confirm "当前仍运行 XanMod 内核，现在重启？" Y && { info "正在重启..."; sleep 1; reboot; }
+    confirm "现在重启？" Y && { info "正在重启..."; sleep 1; reboot; }
   fi
   return 0
 }
@@ -3098,18 +3083,18 @@ bbr_auto() {  # bbr_auto v1|v3
   local mem res rtt loss ok bw line before
   if [[ $1 == v3 ]]; then
     if ! bbr_is_xanmod; then
-      if [[ -n $(bbr_xm_pkgs) ]]; then warn "XanMod 内核已安装但还没启用，重启后再选此项"; return 1; fi
-      info "BBRv3 需要先安装 XanMod 内核"
+      if [[ -n $(bbr_xm_pkgs) ]]; then warn "XanMod 已安装，重启后再选"; return 1; fi
+      info "BBRv3 需要先装 XanMod 内核"
       bbr_xanmod_install || return 1
-      info "重启后再次运行 v → 16 → 2 完成自动调优"
+      info "重启后再选 v → 16 → 2"
       return 0
     fi
   elif bbr_is_xanmod; then
-    err "当前运行的是 XanMod 内核（bbr 即 BBRv3）；要用 BBRv1，请先在本菜单卸载 BBRv3 内核"; return 1
+    err "当前是 BBRv3 内核，要用 v1 请先卸载（选 9）"; return 1
   fi
   mem=$(mem_mb)
   before=$(bbr_snapshot)
-  info "测到国内三网的延迟（TcpQuality 节点：${BBR_PROBE_PROV// / / }）..."
+  info "测国内三网延迟..."
   res=$(bbr_probe_targets | bbr_probe_all)
   read -r rtt loss ok <<<"$(bbr_rtt_summary <<<"$res")"
   # 每个运营商取最远的点
@@ -3118,19 +3103,19 @@ bbr_auto() {  # bbr_auto v1|v3
   done
   echo
   if ((ok == 0)); then
-    warn "国内节点都连不上，按 150ms 计算"; rtt=150
+    warn "测不到延迟，按 150ms 算"; rtt=150
   fi
-  ((loss >= 5)) && warn "握手丢包约 ${loss}%，线路丢包明显$([[ $1 == v3 ]] && echo "：BBRv3 遇丢包会主动降速，这类线路实测不如 BBRv1")"
-  info "测本机上传带宽（最多 5 秒）..."
+  ((loss >= 5)) && warn "丢包约 ${loss}%$([[ $1 == v3 ]] && echo "，这类线路 BBRv1 更好")"
+  info "测上传带宽..."
   bw=$(bbr_upload_mbps)
   if [[ -z $bw ]]; then
-    warn "带宽测速失败，按 1000Mbps 计算"; bw=1000
+    warn "测速失败，按 1000Mbps 算"; bw=1000
   fi
   ((bw > 100000)) && bw=100000
-  info "带宽约 ${bw}Mbps，最远延迟 ${rtt}ms → 单连接缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB（上限按内存 ${mem}MB）"
+  info "带宽 ${bw}Mbps，延迟 ${rtt}ms → 缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB"
   bbr_apply auto "$mem" "$bw" "$rtt" || return 1
-  info "握手丢包 ${loss}% → 初始拥塞窗口取 $(bbr_cwnd_pick "$loss")"
-  bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始拥塞窗口没设上，不影响 BBR 方案"
+  info "丢包 ${loss}% → 初始窗口 $(bbr_cwnd_pick "$loss")"
+  bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始窗口没设上，不影响 BBR"
   bbr_diff_show "$before" "$(bbr_snapshot)"
   return 0
 }
@@ -3201,21 +3186,21 @@ bbr_cwnd_set() {  # 窗口
   chmod 755 "$CWND_SCRIPT"
   "$CWND_SCRIPT" "$n" 2>&1 | sed 's/^/    /'
   after=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c .)
-  ((after == before)) || warn "默认路由数量变化（$before → $after），请检查：ip route show default; ip -6 route show default"
+  ((after == before)) || warn "默认路由数量变了（$before → $after），请检查 ip route"
   # 能改的默认路由都要设上（RA / nhid 路由由内核管理，脚本跳过）：一条都没设上就撤销，部分成功时提示
   local total set
   total=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -v '^[[:space:]]' | grep -vcE ' proto ra | nhid ')
   set=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c "initcwnd $n ")
   if ((total == 0)); then
-    err "默认路由都由路由通告（RA）管理，无法设置"; bbr_cwnd_off quiet; return 1
+    err "默认路由由 RA 管理，无法设置"; bbr_cwnd_off quiet; return 1
   fi
   if ((set == 0)); then
-    err "设置失败（容器虚拟化或网络由其它程序管理时常见），已撤销"
+    err "设置失败（容器常见），已撤销"
     bbr_cwnd_off quiet; return 1
   fi
-  ((set < total)) && warn "只有 $set / $total 条默认路由设置成功"
+  ((set < total)) && warn "只设置成功 $set / $total 条路由"
   { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -qE ' proto ra | nhid ' &&
-    info "路由通告（RA）学到的 IPv6 默认路由由内核管理，不设置（只影响 IPv6 出站的新连接）"
+    info "IPv6 路由由 RA 管理，已跳过"
   if has_systemd; then
     tpl_write "$CWND_UNIT_FILE" bbr_cwnd_unit || return 1
     svc_daemon_reload; svc_enable "$CWND_UNIT"
@@ -3228,7 +3213,7 @@ bbr_cwnd_set() {  # 窗口
     chmod 755 "$CWND_LOCALD"
     svc_enable local default
   fi
-  ok "初始拥塞窗口 initcwnd / initrwnd = $n（开机自动设置）"
+  ok "初始窗口已设为 $n"
 }
 
 bbr_cwnd_off() {  # [quiet]
@@ -3237,21 +3222,21 @@ bbr_cwnd_off() {  # [quiet]
     svc_disable_now "$CWND_UNIT"; rm -f "$CWND_UNIT_FILE"; svc_daemon_reload
   fi
   rm -f "$CWND_LOCALD" "$CWND_SCRIPT"
-  [[ ${1:-} == quiet ]] || ok "初始拥塞窗口已恢复内核默认（10）"
+  [[ ${1:-} == quiet ]] || ok "初始窗口已恢复默认（10）"
 }
 
 bbr_cwnd_menu() {
-  title "初始拥塞窗口（initcwnd）"
+  title "初始拥塞窗口"
   cat <<'EOF'
   新连接一开始能连发的包数（内核默认 10 个，约 14KB）。调大后网页、API 这类短连接起步更快；
   对代理的大流量下载影响很小。丢包严重的线路不宜过大。同时设置 initrwnd（初始接收窗口）。
 EOF
-  info "当前：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "内核默认 10")"
+  info "当前：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "默认 10")"
   echo
-  ui_item 1 "16（保守，丢包较多的线路）"
+  ui_item 1 "16（丢包多）"
   ui_item 2 "32（推荐）"
-  ui_item 3 "64（激进，干净的大带宽线路）"
-  ui_item 4 "恢复内核默认（10）"
+  ui_item 3 "64（干净大带宽）"
+  ui_item 4 "恢复默认（10）"
   local c
   ui_prompt c
   case $c in
@@ -3271,20 +3256,20 @@ bbr_menu() {
   title "BBR 拥塞控制"
   bbr_show
   echo
-  ui_item 1 "自动调优 BBR（推荐：测国内三网延迟和本机带宽，约 10 秒）"
-  ui_item 2 "自动调优 BBRv3（需 XanMod 内核；丢包高的线路不如 v1）"
-  ui_item 3 "标准 BBR（只开 fq + bbr）"
-  ui_item 4 "均衡优化（按内存放大缓冲区）"
-  ui_item 5 "跨境高延迟（大窗口，RTT 150ms+ 的落地 / 中转机）"
-  ui_item 6 "低延迟（游戏 / SSH / 网页，压低发送队列）"
-  ui_item 7 "按带宽定制（输入带宽和延迟，按 BDP 算缓冲区）"
-  ui_item 8 "恢复默认（还原修改前的参数）"
+  ui_item 1 "自动调优（推荐）"
+  ui_item 2 "自动调优 BBRv3"
+  ui_item 3 "标准 BBR"
+  ui_item 4 "均衡优化"
+  ui_item 5 "跨境高延迟"
+  ui_item 6 "低延迟"
+  ui_item 7 "按带宽定制"
+  ui_item 8 "恢复默认"
   if [[ -n $(bbr_xm_pkgs) ]]; then
-    ui_item 9 "卸载 BBRv3 内核（删除 XanMod，切回系统内核）"
+    ui_item 9 "卸载 BBRv3 内核"
   else
-    ui_item 9 "安装 BBRv3 内核（XanMod，需重启）"
+    ui_item 9 "安装 BBRv3 内核"
   fi
-  ui_item 10 "初始拥塞窗口（initcwnd，新连接起步更快）"
+  ui_item 10 "初始拥塞窗口"
   local c mem bw rtt
   ui_prompt c
   mem=$(mem_mb)
@@ -3292,11 +3277,11 @@ bbr_menu() {
     [1-7])
       grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || modprobe tcp_bbr &>/dev/null
       if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
-        if in_container; then err "容器虚拟化（LXC/OpenVZ）共用宿主机内核，无法开启 BBR，需要服务商在宿主机开启"
-        else err "内核没有 BBR 模块（需要 4.9+），当前 $(uname -r)"; fi
+        if in_container; then err "容器无法开启 BBR，需服务商在宿主机开"
+        else err "内核不支持 BBR（需 4.9+）"; fi
         return
       fi
-      in_container && warn "容器虚拟化可能无法修改部分参数"
+      in_container && warn "容器可能改不了部分参数"
       ;;&
     1) bbr_auto v1 || return ;;
     2) bbr_auto v3 || return; bbr_is_xanmod || return ;;
@@ -3305,13 +3290,12 @@ bbr_menu() {
     5) bbr_apply longhaul "$mem" ;;
     6) bbr_apply lowlat "$mem" ;;
     7)
-      info "带宽取本机端口和对端的较小值；延迟为客户端到本机的 ping 值（如国内到美西约 150-200ms）"
-      bbr_read_num bw "带宽（Mbps）" 1 100000 || return
-      bbr_read_num rtt "往返延迟（ms）" 1 1000 || return
+            bbr_read_num bw "带宽（Mbps）" 1 100000 || return
+      bbr_read_num rtt "延迟（ms）" 1 1000 || return
       local buf cap
       buf=$(bbr_bdp_buf "$bw" "$rtt" "$mem") cap=$(bbr_buf_cap "$mem" big)
-      info "BDP $((bw * rtt * 125 >> 10)) KB，缓冲区上限取 $((buf >> 20)) MB"
-      ((buf >= cap && bw * rtt * 250 > cap)) && warn "已按内存（${mem} MB）限制在 $((cap >> 20)) MB，单连接跑不满该带宽"
+      info "缓冲区 $((buf >> 20)) MB"
+      ((buf >= cap && bw * rtt * 250 > cap)) && warn "受内存限制只能 $((cap >> 20)) MB，跑不满该带宽"
       bbr_apply custom "$mem" "$bw" "$rtt" ;;
     8)
       bbr_restore_orig
@@ -3328,9 +3312,9 @@ bbr_menu() {
     *) return ;;
   esac
   if [[ $(cc_now) == bbr ]]; then
-    ok "已应用：$(bbr_profile_name "$(bbr_profile)")（写入 $BBR_FILE）"
+    ok "已应用：$(bbr_profile_name "$(bbr_profile)")"
     # 4.13 起 BBR 自带 pacing，不依赖 fq，已存在网卡的队列要等重启才换也没关系；更老的内核才需要提示
-    bbr_kernel_ge 4 13 || info "队列 fq 对已存在的网卡在重启后生效；BBR 在 4.13 以下内核依赖 fq，重启前效果可能打折"
+    bbr_kernel_ge 4 13 || info "旧内核需重启后完全生效"
   else
     err "开启失败，当前为 $(cc_now)"
   fi
@@ -3400,17 +3384,16 @@ v6_enable() {
 ipv6_status() {
   local p4 p6 addrs
   if ! v6_stack; then
-    warn "IPv6 协议栈不存在（内核启动参数 ipv6.disable=1 或内核未编译），sysctl 无法开启"
+    warn "内核没有 IPv6，无法开启"
   elif v6_disabled; then
-    info "IPv6：已禁用（sysctl disable_ipv6）"
+    info "IPv6：已禁用"
   else
     addrs=$(v6_global_addrs)
     [[ -n $addrs ]] && { ok "IPv6：已启用，公网地址："; sed 's/^/      /' <<<"$addrs"; } ||
-      info "IPv6：已启用，但没有公网 IPv6 地址"
+      info "IPv6：已启用，没有公网地址"
   fi
-  if ((IS_ALPINE)); then info "地址优先级：musl 内置规则（不支持 /etc/gai.conf，无法调整）"
-  else gai_v4_first && ok "地址优先级：IPv4 优先（/etc/gai.conf）" || info "地址优先级：系统默认（有 IPv6 时优先 IPv6）"; fi
-  info "实际解析首选：$(gai_first_family)"
+  if ((IS_ALPINE)); then info "优先级：Alpine 不支持调整"
+  else gai_v4_first && ok "优先级：IPv4 优先" || info "优先级：默认（IPv6 优先）"; fi
   if command -v curl >/dev/null; then
     p4=$(net_probe 4); p6=$(v6_stack && ! v6_disabled && net_probe 6)
     printf "    %-12s %s\n" "IPv4 出口" "${p4:-${C_R}不通${C_0}}" "IPv6 出口" "${p6:-${C_Y}不通${C_0}}"
@@ -3421,31 +3404,29 @@ ipv6_menu() {
   title "IPv4 优先 / IPv6 管理"
   ipv6_status
   echo
-  ui_item 1 "开启 IPv4 优先（保留 IPv6，仅调整出站首选）"
+  ui_item 1 "IPv4 优先"
   ui_item 2 "恢复默认优先级"
   ui_item 3 "禁用 IPv6"
   ui_item 4 "启用 IPv6"
   local c cip
   ui_prompt c
   if [[ $c == [12] ]] && ((IS_ALPINE)); then
-    err "Alpine 的 musl libc 不读 /etc/gai.conf，系统级 IPv4 优先无法设置"
-    info "可选：只需要 IPv4 出站时用 3) 禁用 IPv6；或在各程序里单独设置（如 sing-box 的 domain_strategy）"
+    err "Alpine 不支持 IPv4 优先，可选 3 禁用 IPv6"
     return 1
   fi
   case $c in
     1)
       gai_set_v4_first
-      ok "已开启 IPv4 优先，新发起的连接立即生效，实际解析首选：$(gai_first_family)"
-      info "不经 glibc 解析的程序（如 Go 静态编译的 Xray、部分 Node 程序）需在其自身配置里设置" ;;
+      ok "已开启 IPv4 优先" ;;
     2)
       gai_unset_v4_first
-      ok "已恢复默认优先级，实际解析首选：$(gai_first_family)" ;;
+      ok "已恢复默认优先级" ;;
     3)
-      v6_stack || { err "IPv6 协议栈不存在，无需禁用"; return 1; }
+      v6_stack || { err "内核没有 IPv6，无需禁用"; return 1; }
       v6_disabled && [[ -f $IPV6_FILE ]] && { ok "IPv6 已是禁用状态"; return; }
       cip=$(client_ip)
       if [[ $cip == *:* && $cip != ::ffff:* ]]; then
-        err "你当前通过 IPv6 ($cip) 登录，禁用会立即断开且无法再连回，已取消"; return 1
+        err "你正通过 IPv6 登录，禁用会断开，已取消"; return 1
       fi
       cat <<'EOT'
   影响：本机所有网卡的 IPv6 地址立即被移除（lo 的 ::1 保留）；只能通过 IPv6 访问的
@@ -3453,7 +3434,7 @@ ipv6_menu() {
 EOT
       confirm "确认禁用 IPv6？" N || return
       v6_disable
-      v6_disabled && ok "已禁用 IPv6（持久化：$IPV6_FILE）" || err "禁用失败（容器虚拟化可能不允许修改）" ;;
+      v6_disabled && ok "已禁用 IPv6" || err "禁用失败（容器常见）" ;;
     4)
       v6_stack || { err "IPv6 协议栈不存在：需去掉内核启动参数 ipv6.disable=1（$( ((IS_ALPINE)) && echo "/etc/update-extlinux.conf 或 /etc/default/grub" || echo "/etc/default/grub 后 update-grub")）并重启"; return 1; }
       v6_enable
@@ -3467,7 +3448,7 @@ EOT
       if [[ -n $(v6_global_addrs) ]]; then
         ok "已获得公网 IPv6 地址："; v6_global_addrs | sed 's/^/      /'
       else
-        warn "暂未获得公网 IPv6 地址：静态配置的 IPv6 在禁用时已被移除，需重启网络服务或重启服务器才会恢复"
+        warn "还没拿到 IPv6 地址，重启网络或服务器后恢复"
       fi ;;
   esac
 }
@@ -3523,7 +3504,7 @@ et_norm_peer() {
   local p=$1
   [[ $p == *://* ]] || p="tcp://$p"
   [[ $p =~ ^(tcp|udp|ws|wss|wg|quic|faketcp)://[^[:space:]\"\\]+:[0-9]+(/[^[:space:]\"\\]*)?$ ]] ||
-    { err "地址格式不对，忽略：$1"; return 1; }
+    { err "地址无效，已忽略：$1"; return 1; }
   echo "$p"
 }
 
@@ -3630,9 +3611,9 @@ et_fw_open() {
     firewall-cmd -q --permanent --add-port="$p/tcp" --add-port="$p/udp" && firewall-cmd -q --reload &&
       ok "firewalld 已放行 $p/tcp、$p/udp"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
-    warn "检测到自定义 nftables 默认丢弃策略，请自行放行 TCP/UDP $p"
+    warn "nftables 默认拒绝，请自行放行 TCP/UDP $p"
   fi
-  warn "如有云厂商安全组，请放行 TCP + UDP $p"
+  warn "安全组记得放行 TCP + UDP $p"
 }
 
 et_fw_close() {
@@ -3656,7 +3637,7 @@ et_fw_trust() {
     ufw allow in on "$ET_DEV" comment 'EasyTier (server-harden)' >/dev/null && ok "UFW 已信任网卡 $ET_DEV"
   elif firewalld_active; then
     firewall-cmd -q --permanent --zone=trusted --add-interface="$ET_DEV" && firewall-cmd -q --reload &&
-      ok "firewalld 已将 $ET_DEV 加入 trusted 区域"
+      ok "firewalld 已信任网卡 $ET_DEV"
   fi
 }
 
@@ -3712,7 +3693,7 @@ et_install() {
   install -m 755 "$dir/easytier-core" "$ET_CORE.new" && mv -f "$ET_CORE.new" "$ET_CORE"
   install -m 755 "$dir/easytier-cli" "$ET_CLI.new" && mv -f "$ET_CLI.new" "$ET_CLI"
   rm -rf "$tmp"
-  ok "已安装 EasyTier $(et_version)（仅 easytier-core / easytier-cli，无 GUI / Web）"
+  ok "已安装 EasyTier $(et_version)"
 
   if [[ -s $ET_CONF ]]; then
     et_load; et_apply
@@ -3725,18 +3706,14 @@ et_configure() {
   title "EasyTier 配置"
   et_installed || { err "EasyTier 未安装，请先选 1"; return 1; }
   if [[ -f $ET_UNIT_FILE ]] && ! grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
-    err "$ET_UNIT_FILE 不是本脚本创建的，请先移除原有的 EasyTier 服务"; return 1
+    err "已有别的 EasyTier 服务，请先移除"; return 1
   fi
   et_load
   local old_port="" v p peers=() proxy=()
   [[ -s $ET_CONF ]] && old_port=$ET_PORT
-  cat <<'EOF'
-  角色：
-    1) 组网节点：分配虚拟 IP，与同网络节点互通，可把本机所在内网共享出去
-    2) 纯中继：不建虚拟网卡，只为同网络节点转发流量 / 协助打洞
-  始终开启 private_mode：网络名和密钥都相同的节点才能连接或借用本机中继。
-  以下各项回车保留 [] 中的当前值。
-EOF
+  ui_item 1 "组网节点（有虚拟 IP）"
+  ui_item 2 "纯中继（只转发）"
+  echo "  回车保留 [] 里的值"
   read -rp "角色 [$([[ $ET_ROLE == relay ]] && echo 2 || echo 1)]: " v
   case ${v:-$([[ $ET_ROLE == relay ]] && echo 2 || echo 1)} in
     1) ET_ROLE=node ;; 2) ET_ROLE=relay ;; *) err "无效选择"; return 1 ;;
@@ -3745,24 +3722,24 @@ EOF
   [[ -n $ET_NAME ]] || ET_NAME="net-$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 8)"
   read -rp "网络名（所有节点相同）[$ET_NAME]: " v
   ET_NAME=${v:-$ET_NAME}
-  [[ $ET_NAME =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { err "网络名只能用字母数字 . _ -，最长 64"; return 1; }
+  [[ $ET_NAME =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { err "网络名只能用字母数字 . _ -"; return 1; }
 
   [[ -n $ET_SECRET ]] || ET_SECRET=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)
-  read -rp "网络密钥（所有节点相同，首个节点可直接回车用随机值）[$ET_SECRET]: " v
+  read -rp "网络密钥（所有节点相同）[$ET_SECRET]: " v
   ET_SECRET=${v:-$ET_SECRET}
   [[ $ET_SECRET =~ ^[[:graph:]]{8,128}$ && $ET_SECRET != *[\"\'\\]* ]] ||
-    { err "密钥需 8-128 位可见字符，不含引号和反斜杠"; return 1; }
+    { err "密钥需 8-128 位，不含引号和反斜杠"; return 1; }
 
   if [[ $ET_ROLE == node ]]; then
-    [[ -c /dev/net/tun ]] || warn "没有 /dev/net/tun（容器虚拟化需在面板开启 TUN），组网节点可能无法启动"
-    read -rp "本机虚拟 IPv4（如 10.126.126.1/24，dhcp=自动分配）[$ET_IP]: " v
+    [[ -c /dev/net/tun ]] || warn "没有 TUN 设备，需在商家面板开启"
+    read -rp "虚拟 IP（如 10.126.126.1/24，或 dhcp）[$ET_IP]: " v
     v=${v:-$ET_IP}
     [[ $v == dhcp || $v == */* ]] || v="$v/24"
-    [[ $v == dhcp ]] || valid_cidr4 "$v" || { err "IP 格式不对"; return 1; }
+    [[ $v == dhcp ]] || valid_cidr4 "$v" || { err "IP 无效"; return 1; }
     ET_IP=$v
   fi
 
-  read -rp "监听端口（TCP + UDP）[$ET_PORT]: " v
+  read -rp "监听端口 [$ET_PORT]: " v
   v=${v:-$ET_PORT}
   [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
   if [[ $v != "$old_port" ]] && [[ -n $(ss -Htuln "sport = :$v" 2>/dev/null) ]]; then
@@ -3770,9 +3747,7 @@ EOF
   fi
   ET_PORT=$v
 
-  echo "对等节点：本机启动后主动连接的其它节点，如 tcp://1.2.3.4:11010（省略协议默认 tcp）"
-  echo "         网络里的第一个节点留空即可，其它节点填它的地址"
-  read -rp "对等节点，空格分隔（- 清空）[${ET_PEERS:-无}]: " v
+  read -rp "对等节点（如 tcp://1.2.3.4:11010，第一个节点留空，- 清空）[${ET_PEERS:-无}]: " v
   if [[ $v == - ]]; then ET_PEERS=""
   elif [[ -n $v ]]; then
     for p in $v; do p=$(et_norm_peer "$p") && peers+=("$p"); done
@@ -3780,10 +3755,10 @@ EOF
   fi
 
   if [[ $ET_ROLE == node ]]; then
-    read -rp "共享本机所在内网（子网代理，如 192.168.1.0/24，空格分隔，- 清空）[${ET_PROXY:-无}]: " v
+    read -rp "共享本机内网（如 192.168.1.0/24，- 清空）[${ET_PROXY:-无}]: " v
     if [[ $v == - ]]; then ET_PROXY=""
     elif [[ -n $v ]]; then
-      for p in $v; do valid_cidr4 "$p" && proxy+=("$p") || err "网段格式不对，忽略：$p"; done
+      for p in $v; do valid_cidr4 "$p" && proxy+=("$p") || err "网段无效，已忽略：$p"; done
       ET_PROXY="${proxy[*]}"
     fi
   fi
@@ -3792,7 +3767,7 @@ EOF
   info "角色 $([[ $ET_ROLE == relay ]] && echo 纯中继 || echo 组网节点)，网络 $ET_NAME，端口 $ET_PORT"
   [[ $ET_ROLE == node ]] && info "虚拟 IP $ET_IP，子网代理 ${ET_PROXY:-无}"
   info "对等节点 ${ET_PEERS:-无}"
-  confirm "应用？" Y || return
+  confirm "开始配置？" Y || return
 
   et_save
   et_apply || return 1
@@ -3802,7 +3777,7 @@ EOF
   fi
   if [[ $ET_ROLE == relay ]]; then
     et_fw_untrust
-  elif ! et_fw_trusted && confirm "信任虚拟网卡 $ET_DEV（同网络节点可访问本机所有端口）？" Y; then
+  elif ! et_fw_trusted && confirm "信任虚拟网卡 $ET_DEV（组网节点可访问本机全部端口）？" Y; then
     et_fw_trust
   fi
   et_join_info
@@ -3820,7 +3795,7 @@ et_peers() {
   else
     info "当前没有对等节点"
   fi
-  read -rp "输入地址添加（空格分隔），或输入编号删除（回车返回）: " v
+  read -rp "输入地址添加，或编号删除（回车返回）: " v
   [[ -n $v ]] || return
   if [[ $v =~ ^[0-9]+$ ]]; then
     ((v >= 1 && v <= ${#peers[@]})) || { err "编号无效"; return 1; }
@@ -3856,7 +3831,7 @@ et_join_info() {
   [[ -n $ip4 ]] && echo "  地址：  tcp://$ip4:$ET_PORT   udp://$ip4:$ET_PORT"
   [[ -n ${ip6:-} ]] && echo "          tcp://[$ip6]:$ET_PORT"
   [[ $ip4 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]] &&
-    warn "出口地址是内网地址（NAT 机器），请换成公网 IP 和映射后的端口"
+    warn "NAT 机：请换成公网 IP 和映射端口"
   cat <<EOF
   其它服务器：运行本脚本 → EasyTier → 配置，填同样的网络名和密钥，对等节点填上面的地址
   其它设备（命令行）：
@@ -3868,7 +3843,7 @@ EOF
 et_uninstall() {
   title "卸载 EasyTier"
   et_installed || [[ -f $ET_UNIT_FILE ]] || { info "未安装"; return 0; }
-  confirm "停止服务并删除 EasyTier 程序、配置与防火墙规则？" N || return
+  confirm "删除 EasyTier 及其配置、防火墙规则？" N || return
   et_load
   if [[ -f $ET_UNIT_FILE ]] && grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
     svc_disable_now "$ET_UNIT"
@@ -3882,24 +3857,24 @@ et_uninstall() {
 }
 
 easytier_menu() {
-  title "EasyTier 私有组网 / 中继"
+  title "EasyTier 组网"
   et_load
   if et_installed; then
     info "版本 $(et_version)，服务$(et_active && echo 运行中 || echo 未运行)"
     if [[ -s $ET_CONF ]]; then
-      info "网络 $ET_NAME，$([[ $ET_ROLE == relay ]] && echo 纯中继 || echo "组网节点 $ET_IP")，监听 TCP/UDP $ET_PORT，对等节点 $(wc -w <<<"$ET_PEERS") 个"
+      info "网络 $ET_NAME，$([[ $ET_ROLE == relay ]] && echo 纯中继 || echo "$ET_IP")，端口 $ET_PORT，对等节点 $(wc -w <<<"$ET_PEERS") 个"
     fi
   else
     info "未安装"
   fi
   echo
-  ui_item 1 "安装 / 升级到最新版"
-  ui_item 2 "配置（角色、网络名、密钥、虚拟 IP、端口、对等节点）"
-  ui_item 3 "添加 / 删除对等节点"
-  ui_item 4 "查看节点与路由"
-  ui_item 5 "显示接入信息（给其它节点用）"
-  ui_item 6 "重启服务"
-  ui_item 7 "最近日志"
+  ui_item 1 "安装 / 升级"
+  ui_item 2 "配置"
+  ui_item 3 "对等节点"
+  ui_item 4 "节点与路由"
+  ui_item 5 "接入信息"
+  ui_item 6 "重启"
+  ui_item 7 "日志"
   ui_item 8 "卸载"
   local c
   ui_prompt c
@@ -4011,13 +3986,13 @@ valid_domain() { [[ $1 =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za
 xui_check_dns() {
   local addrs mine a
   addrs=$(resolve_addrs "$1")
-  [[ -n $addrs ]] || { err "$1 没有解析记录，请先添加 A / AAAA 记录指向本机"; return 1; }
+  [[ -n $addrs ]] || { err "$1 没有解析记录，请先指向本机"; return 1; }
   mine=$(ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')
   for a in $addrs; do grep -qxF "$a" <<<"$mine" && return 0; done
   mine=$(net_probe 4; net_probe 6)
-  for a in $addrs; do grep -qxiF "$a" <<<"$mine" && { ok "$1 解析到本机公网 IP $a"; return 0; }; done
-  warn "$1 解析到 $(paste -sd' ' <<<"$addrs")，与本机网卡和公网出口 IP${mine:+（$(paste -sd' ' <<<"$mine")）}都对不上"
-  warn "若开了 Cloudflare 代理（橙色云朵）必须关掉，Reality 和证书签发都需要直连；端口转发的 NAT 机器可继续"
+  for a in $addrs; do grep -qxiF "$a" <<<"$mine" && { ok "$1 已解析到本机"; return 0; }; done
+  warn "$1 解析到 $(paste -sd' ' <<<"$addrs")，不是本机"
+  warn "Cloudflare 小黄云要关掉；NAT 机可忽略"
   confirm "继续？" N
 }
 
@@ -4148,7 +4123,7 @@ $list</ul>" "$name" >"$tmp/index.html"
   rm -rf "$dir"
   mkdir -p "${dir%/*}"
   mv "$tmp" "$dir"
-  ok "已生成伪装站「$name」：$dir（可整个换成自己的静态站）"
+  ok "已生成伪装站「$name」：$dir"
 }
 
 # ---- nginx ----
@@ -4270,14 +4245,14 @@ xui_certbot_renew_cron() {
 }
 
 xui_issue_cert() {
-  [[ -s $(xui_cert)/fullchain.pem ]] && { xui_certbot_renew_cron; ok "已有 $XUI_DOMAIN 的证书，certbot 会自动续期"; return 0; }
-  info "用 certbot 申请 $XUI_DOMAIN 的证书（HTTP-01，需公网 80 端口可达）..."
+  [[ -s $(xui_cert)/fullchain.pem ]] && { xui_certbot_renew_cron; ok "已有 $XUI_DOMAIN 证书，会自动续期"; return 0; }
+  info "申请 $XUI_DOMAIN 证书（需 80 端口可达）..."
   # Let's Encrypt 已停发到期提醒邮件，不注册邮箱；续期由 certbot.timer（Alpine 为 cron）完成，续期后 reload nginx
   certbot certonly --webroot -w "$XUI_ACME" -d "$XUI_DOMAIN" --cert-name "$XUI_DOMAIN" \
     --non-interactive --agree-tos --register-unsafely-without-email \
     --deploy-hook "$(has_systemd && echo "systemctl reload nginx" || echo "rc-service nginx reload")" 2>&1 | sed 's/^/    /'
   [[ -s $(xui_cert)/fullchain.pem ]] ||
-    { err "证书申请失败：检查域名解析、云厂商安全组是否放行 80，以及上面的 certbot 输出"; return 1; }
+    { err "证书申请失败：检查域名解析和 80 端口"; return 1; }
   xui_certbot_renew_cron
   ok "证书已签发"
 }
@@ -4318,7 +4293,7 @@ xui_install_bin() {
   chmod +x "$tmp/x-ui/x-ui" "$tmp/x-ui/bin/"xray-* 2>/dev/null
   # Alpine：二进制若动态链接 glibc，装 gcompat 兼容层再试
   if ! "$tmp/x-ui/x-ui" -v &>/dev/null && ((IS_ALPINE)); then
-    info "x-ui 无法直接在 musl 上运行，安装 gcompat 兼容层后重试"
+    info "安装 gcompat 后重试（musl 兼容）"
     pkg_install gcompat
   fi
   if ! "$tmp/x-ui/x-ui" -v &>/dev/null; then
@@ -4332,7 +4307,7 @@ xui_install_bin() {
   if ! mv "$tmp/x-ui" "$XUI_DIR"; then
     rm -rf "$XUI_DIR" "$tmp"
     [[ -d $XUI_DIR.old ]] && mv "$XUI_DIR.old" "$XUI_DIR" && svc_start "$XUI_UNIT"
-    err "安装失败（磁盘空间不足？），已恢复原版本"; return 1
+    err "安装失败，已恢复原版本"; return 1
   fi
   rm -rf "$tmp" "$XUI_DIR.old"
   if ((IS_ALPINE)); then
@@ -4416,8 +4391,7 @@ xui_apply_settings() {
     done
     mig=1
     fw_allow_port "$XUI_SUB_PUB" 3x-ui-sub
-    info "订阅改走单独的端口 $XUI_SUB_PUB（不经过 443）；如有云厂商安全组请放行 TCP $XUI_SUB_PUB"
-    info "Reality Target 仍指向本机时，旧的 443 订阅地址也继续可用"
+    info "订阅改走端口 $XUI_SUB_PUB，安全组记得放行"
   fi
   if ((mig)); then
     xui_save
@@ -4506,7 +4480,7 @@ xui_rules_apply() {
   local new tpl cfg out
   [[ $1 == on ]] && new=$(xui_block_rules) || new='[]'
   tpl=$(xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';")
-  [[ -n $tpl ]] || { err "库里没有 Xray 模板：先在面板「Xray 配置」里保存一次"; return 1; }
+  [[ -n $tpl ]] || { err "没有 Xray 模板，先在面板「Xray 配置」保存一次"; return 1; }
   tpl=$(jq -c --argjson new "$new" "$XUI_RULES_JQ" <<<"$tpl") || { err "处理 Xray 模板失败"; return 1; }
   if [[ -s $XUI_DIR/bin/config.json ]]; then
     cfg=$(mktemp --suffix=.json)   # xray 按扩展名判断配置格式
@@ -4644,8 +4618,8 @@ EOF
 xui_rules_status() {
   local n f
   n=$(xui_rules_count)
-  info "拦截规则：$( ((n > 0)) && echo "已加 $n 条（与面板里已有的相同规则不重复）" || echo 未开启)"
-  info "规则库自动更新：$([[ -x $XUI_GEO_UPDATER ]] && echo "开（每周，北京时间凌晨 $XUI_GEO_AT 前后）" || echo 关)$(
+  info "拦截规则：$( ((n > 0)) && echo "$n 条" || echo 未开启)"
+  info "规则库自动更新：$([[ -x $XUI_GEO_UPDATER ]] && echo "每周" || echo 关)$(
     [[ -f $XUI_GEO_STAMP ]] && echo "，上次 $(date -r "$XUI_GEO_STAMP" '+%F %H:%M')")"
   for f in geoip geosite geoip_IR geosite_IR; do
     [[ -f $XUI_DIR/bin/$f.dat ]] && echo "    $f.dat  $(date -r "$XUI_DIR/bin/$f.dat" +%F)  $(du -h "$XUI_DIR/bin/$f.dat" | cut -f1)"
@@ -4656,14 +4630,14 @@ xui_rules_status() {
 xui_rules_enable() {
   pkg_install curl jq sqlite3 || return 1
   xui_geo_timer on || return 1
-  info "先更新一次规则库（约 50 MB，有变化会重启 x-ui）…"
+  info "更新规则库（约 50 MB）…"
   "$XUI_GEO_UPDATER" --force | sed 's/^/    /'
   xui_rules_apply on || return 1
   ok "已开启：拦截规则 $(xui_rules_count) 条，规则库每周自动更新"
 }
 
 xui_rules_menu() {
-  title "拦截规则与规则库自动更新"
+  title "拦截规则"
   cat <<'EOF'
   对所有用户拦截：内网地址、BT、邮件端口（25 / 465 / 587）、恶意软件 / 钓鱼 / 挖矿的域名与 IP，
   后两项列表来自 chocolate4u/Iran-v2ray-rules（3x-ui 自带的 _IR 规则库）。规则库（含 Loyalsoldier 的
@@ -4673,7 +4647,7 @@ EOF
   echo
   ui_item 1 "开启 / 重新应用"
   ui_item 2 "立即更新规则库"
-  ui_item 3 "关闭（删除本脚本加的规则，停止自动更新）"
+  ui_item 3 "关闭"
   local c
   ui_prompt c
   case $c in
@@ -4682,7 +4656,7 @@ EOF
       [[ -x $XUI_GEO_UPDATER ]] || { err "未开启自动更新，请先选 1"; return 1; }
       "$XUI_GEO_UPDATER" --force ;;
     3)
-      confirm "删除本脚本加的拦截规则并停止自动更新（会重启 x-ui）？" N || return
+      confirm "删除拦截规则并停止自动更新？" N || return
       xui_rules_apply off && xui_geo_timer off && ok "已关闭" ;;
   esac
 }
@@ -4738,16 +4712,16 @@ xui_sync_inbound() {
       AND (json_extract(stream_settings, '\$.realitySettings.target') != '$t'
         OR json_extract(stream_settings, '\$.realitySettings.serverNames') != json_array('$XUI_DOMAIN'));
     SELECT changes();")
-  ((${n:-0} > 0)) && warn "已把 443 入站的 Reality Target / SNI 改为 $t / $XUI_DOMAIN，客户端需重新$( ((XUI_SITE)) && echo 拉取订阅 || echo 导入分享链接)"
+  ((${n:-0} > 0)) && warn "443 入站目标已改为 $XUI_DOMAIN，客户端需重新$( ((XUI_SITE)) && echo 更新订阅 || echo 导入链接)"
   return 0
 }
 
 xui_provision() {
   if [[ -n $(xui_inbound_443) ]]; then
-    info "面板里已有 443 入站，跳过自动创建（节点名、流量请在面板里改）"
+    info "已有 443 入站，跳过创建"
     return 0
   fi
-  info "创建 VLESS + Reality 入站与客户端 ..."
+  info "创建 VLESS-Reality 入站 ..."
   xui_token_get || return 1
   local resp keys priv pub sid1 sid2 sid3 uuid subid total body
   resp=$(xui_api GET /server/getNewX25519Cert)
@@ -4793,7 +4767,7 @@ xui_provision() {
     return 1
   fi
   sleep 2
-  ok "已创建入站「$XUI_REMARK」（443，Reality → $(xui_target)）与客户端 $XUI_CLIENT"
+  ok "已创建入站「$XUI_REMARK」和客户端 $XUI_CLIENT"
 }
 
 # 打印所有客户端的订阅地址（订阅 ID 取自 clients 表）
@@ -4801,13 +4775,13 @@ xui_sub_links() {
   local rows email sid
   rows=$(xui_sql "SELECT email, sub_id FROM clients WHERE sub_id != '' ORDER BY id;")
   if [[ -z $rows ]]; then
-    echo "  （面板里还没有带订阅 ID 的客户端）"
+    echo "  （还没有客户端）"
     return 0
   fi
   while IFS=$'\t' read -r email sid; do
     echo "  $email"
-    echo "    通用（Clash / Mihomo 自动识别）：$(xui_sub_base)$XUI_SUB_PATH$sid"
-    [[ -n $XUI_CLASH_PATH ]] && echo "    Clash / Mihomo 专用：          $(xui_sub_base)$XUI_CLASH_PATH$sid"
+    echo "    通用：  $(xui_sub_base)$XUI_SUB_PATH$sid"
+    [[ -n $XUI_CLASH_PATH ]] && echo "    Clash： $(xui_sub_base)$XUI_CLASH_PATH$sid"
   done <<<"$rows"
 }
 
@@ -4823,7 +4797,7 @@ xui_share_links() {
     WHERE i.port=443 AND i.protocol='vless' AND json_valid(i.settings) AND json_valid(i.stream_settings)
       AND json_extract(i.stream_settings, '\$.security')='reality' ORDER BY i.id, c.key;")
   if [[ -z $rows ]]; then
-    echo "  （443 上没有 VLESS + Reality 入站或客户端）"
+    echo "  （443 上没有 VLESS-Reality 入站）"
     return 0
   fi
   jq -r --arg h "$h" '
@@ -4833,7 +4807,7 @@ xui_share_links() {
     + "&pbk=" + (.r.settings.publicKey // "") + "&sid=" + (.r.shortIds[0] // "")
     + "&spx=" + ((.r.settings.spiderX // "/") | @uri) + "&type=tcp#" + ((.remark + "-" + .email) | @uri)' <<<"$rows"
   [[ $ip =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] &&
-    warn "地址是内网地址：链接里请换成公网 IP / 映射后的端口"
+    warn "内网地址：链接里换成公网 IP 和映射端口"
   return 0
 }
 
@@ -4848,24 +4822,15 @@ xui_traffic_desc() {
 xui_deploy() {
   title "部署 3x-ui"
   has_init || { err "需要 systemd 或 OpenRC"; return 1; }
-  xui_ours || { err "$XUI_UNIT_FILE 不是本脚本创建的，请先卸载原有的 3x-ui"; return 1; }
+  xui_ours || { err "已有别的 3x-ui，请先卸载"; return 1; }
   if [[ -f /etc/nginx/sites-enabled/default && ! -L /etc/nginx/sites-enabled/default ]]; then
-    warn "/etc/nginx/sites-enabled/default 是手工文件，若它占用 80 default_server，nginx 校验会失败"
+    warn "sites-enabled/default 若占用 80 default_server，nginx 会报错"
   fi
   xui_load
   local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE old_pub=$XUI_SUB_PUB v
   [[ -s $XUI_CONF ]] && { first=0; XUI_OLD_TARGET=$(xui_target); }
-  cat <<'EOF'
-  443 留给 Xray（自动建 VLESS + Reality 入站与客户端）
-  面板只听 127.0.0.1，经 SSH 隧道访问
-    1) 带伪装站：需要自己的域名（已解析到本机）
-       nginx 作 Reality 回落，提供伪装站与订阅
-       订阅走单独的公网端口，不经过 443（改 Target / 加入站不影响订阅）
-       certbot 申请证书（需公网 80 端口）
-    2) 不要伪装站：只填 Reality 目标域名（借用别人的网站）
-       不装 nginx / certbot、不开 80
-       没有订阅，部署完给 vless:// 分享链接
-EOF
+  ui_item 1 "带伪装站（需自己的域名，有订阅）"
+  ui_item 2 "不要伪装站（借用别人的网站，只给链接）"
   local cur_mode=2
   ((XUI_SITE)) && cur_mode=1
   read -rp "选择 [$cur_mode]: " v
@@ -4879,7 +4844,7 @@ EOF
   [[ $first == 0 && $old_site != "$XUI_SITE" ]] && def_domain=""
 
   if ((XUI_SITE)); then
-    read -rp "伪装站域名（需已解析到本机，如 www.example.com）[${def_domain:-无}]: " v
+    read -rp "伪装站域名 [${def_domain:-无}]: " v
     v=${v:-$def_domain}
     v=${v,,}
     valid_domain "$v" || { err "域名格式不对"; return 1; }
@@ -4890,9 +4855,9 @@ EOF
   fi
 
   if ((XUI_SITE)); then
-  read -rp "nginx 本机 TLS 端口（Reality 的 Target 填 127.0.0.1:此端口）[$XUI_TLS_PORT]: " v
+  read -rp "nginx 本地端口 [$XUI_TLS_PORT]: " v
   v=${v:-$XUI_TLS_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，且不能是 443）"; return 1; }
+  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，不能是 443）"; return 1; }
   if [[ $v != "$XUI_TLS_PORT" || $first == 1 ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
      ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
     err "端口 $v 已被占用"; return 1
@@ -4913,10 +4878,10 @@ EOF
   [[ -n $XUI_CLASH_PATH && $XUI_CLASH_PATH != "$XUI_SUB_PATH" ]] || XUI_CLASH_PATH="/$(rand_str 24 'A-Za-z0-9')/"
   if ((XUI_SITE)); then
     [[ -n $XUI_SUB_PUB ]] || XUI_SUB_PUB=$(rand_free_port)
-    read -rp "订阅端口（公网，nginx TLS，不走 443）[$XUI_SUB_PUB]: " v
+    read -rp "订阅端口 [$XUI_SUB_PUB]: " v
     v=${v:-$XUI_SUB_PUB}
     [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT && v != XUI_PANEL_PORT)) ||
-      { err "端口无效（1024-65535，且不能与 443 / nginx 本机端口 / 面板端口相同）"; return 1; }
+      { err "端口无效或与其它端口重复"; return 1; }
     if [[ $v != "$old_pub" ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
        ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
       err "端口 $v 已被占用"; return 1
@@ -4928,20 +4893,19 @@ EOF
   local has_inbound=""
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
   if [[ -n $has_inbound ]]; then
-    info "面板里已有 443 入站，节点与客户端保持不变（域名 / TLS 端口有变化时自动同步）"
+    info "已有 443 入站，保持不变"
   else
     echo
-    echo "  节点信息（自动创建 VLESS + Reality 入站和一个客户端）"
     [[ -n $XUI_REMARK ]] || XUI_REMARK=$(hostname -s 2>/dev/null)
-    read -rp "节点名称（订阅里显示为「节点名称|🫠剩余流量」）[${XUI_REMARK:-node}]: " v
+    read -rp "节点名称 [${XUI_REMARK:-node}]: " v
     v=${v:-${XUI_REMARK:-node}}
-    [[ $v != *[\|\"\\]* && ${#v} -le 40 ]] || { err "节点名称不能含 | \" \\，且不超过 40 个字符"; return 1; }
+    [[ $v != *[\|\"\\]* && ${#v} -le 40 ]] || { err "节点名称不能含 | \" \\，最多 40 字"; return 1; }
     XUI_REMARK=$v
-    read -rp "客户端名称（面板里的 email，字母数字 . _ - @）[${XUI_CLIENT:-user1}]: " v
+    read -rp "客户端名称 [${XUI_CLIENT:-user1}]: " v
     v=${v:-${XUI_CLIENT:-user1}}
-    [[ $v =~ ^[A-Za-z0-9._@-]{1,32}$ ]] || { err "客户端名称不合法"; return 1; }
+    [[ $v =~ ^[A-Za-z0-9._@-]{1,32}$ ]] || { err "客户端名称只能用字母数字 . _ - @"; return 1; }
     XUI_CLIENT=$v
-    read -rp "流量上限 GB（0 = 不限）[$XUI_TRAFFIC_GB]: " v
+    read -rp "流量上限 GB（0 不限）[$XUI_TRAFFIC_GB]: " v
     v=${v:-$XUI_TRAFFIC_GB}
     [[ $v =~ ^[0-9]{1,6}$ ]] || { err "请输入整数 GB"; return 1; }
     XUI_TRAFFIC_GB=$((10#$v))
@@ -4952,7 +4916,7 @@ EOF
           . "$NOTIFY_CONF" 2>/dev/null; echo "${TG_BILL_DAY:-1}")
       fi
       ((XUI_RESET_DAY > 0)) || XUI_RESET_DAY=1
-      read -rp "每月流量重置日（1-28，0 = 不自动重置）[$XUI_RESET_DAY]: " v
+      read -rp "每月重置日（0 不重置）[$XUI_RESET_DAY]: " v
       v=${v:-$XUI_RESET_DAY}
       [[ $v =~ ^[0-9]{1,2}$ ]] && ((10#$v <= 28)) || { err "重置日应为 0-28"; return 1; }
       XUI_RESET_DAY=$((10#$v))
@@ -4963,10 +4927,9 @@ EOF
 
   echo
   if ((XUI_SITE)); then
-    info "伪装站域名 $XUI_DOMAIN，nginx 127.0.0.1:$XUI_TLS_PORT，面板 127.0.0.1:$XUI_PANEL_PORT"
-    info "订阅地址前缀 $(xui_sub_base)$XUI_SUB_PATH（端口 $XUI_SUB_PUB，不经过 443）"
+    info "域名 $XUI_DOMAIN，订阅端口 $XUI_SUB_PUB，面板端口 $XUI_PANEL_PORT"
   else
-    info "Reality 目标 $XUI_DOMAIN:443（不要伪装站），面板 127.0.0.1:$XUI_PANEL_PORT"
+    info "Reality 目标 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
   fi
   [[ -z $has_inbound ]] && info "节点「$XUI_REMARK」，客户端 $XUI_CLIENT，流量 $(xui_traffic_desc)"
   confirm "开始部署？" Y || return
@@ -4977,9 +4940,9 @@ EOF
     fw_allow_port 443 Xray
     fw_allow_port "$XUI_SUB_PUB" 3x-ui-sub
     [[ -n $old_pub && $old_pub != "$XUI_SUB_PUB" ]] && fw_remove_port "$old_pub"
-    warn "如有云厂商安全组，请放行 TCP 80、443、$XUI_SUB_PUB"
+    warn "安全组记得放行 TCP 80、443、$XUI_SUB_PUB"
 
-    if [[ ! -d $(xui_site) ]] || confirm "$(xui_site) 已存在，重新生成伪装站（覆盖）？" N; then
+    if [[ ! -d $(xui_site) ]] || confirm "伪装站已存在，重新生成？" N; then
       xui_gen_site "$(xui_site)"
     fi
     xui_save
@@ -4988,11 +4951,11 @@ EOF
     xui_nginx_apply || return 1      # 有证书后加上本机 TLS 站点
     ok "nginx 已就绪"
     [[ -n $old_domain && $old_domain != "$XUI_DOMAIN" && $old_site == 1 ]] &&
-      info "旧域名 $old_domain 的证书与站点目录未删除，不需要可执行：certbot delete --cert-name $old_domain"
+      info "旧域名证书未删，可执行：certbot delete --cert-name $old_domain"
   else
     pkg_install sqlite3 curl jq tar openssl ca-certificates || return 1
     fw_allow_port 443 Xray
-    warn "如有云厂商安全组，请放行 TCP 443"
+    warn "安全组记得放行 TCP 443"
     xui_save
     if [[ -n $old_pub ]]; then
       fw_remove_port "$old_pub"
@@ -5002,8 +4965,7 @@ EOF
     if [[ $first == 0 && $old_site == 1 && -f $XUI_NGINX ]]; then
       rm -f "$XUI_NGINX"
       svc_active nginx && svc_reload nginx
-      info "已删除本脚本的 nginx 配置；nginx、旧域名 $old_domain 的证书与站点目录保留，80 端口放行未撤销"
-      info "不需要可执行：certbot delete --cert-name $old_domain，并删掉 /var/www/$old_domain"
+      info "已删除 nginx 站点配置；旧证书和 /var/www/$old_domain 保留"
     fi
   fi
 
@@ -5014,10 +4976,10 @@ EOF
   if ((fresh)); then
     xui_reset_login
   else
-    info "沿用已有面板数据库与登录账号（忘记密码可在菜单中重置）"
+    info "沿用原面板账号（忘记密码选 4 重置）"
   fi
   xui_provision || return 1
-  confirm "加拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿）并每周自动更新规则库？" Y && xui_rules_enable
+  confirm "开启拦截规则（BT / 邮件 / 恶意网站）？" Y && xui_rules_enable
   xui_info
 }
 
@@ -5026,13 +4988,12 @@ xui_ask_target() {
   local v d=$1
   ld_sni_banned "$d" && d=$LD_SNI_DEFAULT
   command -v curl &>/dev/null || pkg_install curl || return 1
-  echo "  Reality 目标网站：需支持 TLS1.3 + H2；最好选本机附近、不走 Cloudflare 等 CDN 的网站（如当地大学官网）"
   while :; do
-    read -rp "Reality 目标域名 [$d]: " v || return 1
+    read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
     v=${v:-$d}
     v=${v,,}
-    valid_domain "$v" || { err "域名格式不对：$v"; continue; }
-    ld_sni_banned "$v" && { err "不允许使用微软系域名（$v）：用的人太多，特征明显"; continue; }
+    valid_domain "$v" || { err "域名无效：$v"; continue; }
+    ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
     if ld_sni_check "$v"; then
       confirm "使用 $v？" Y && break
       continue
@@ -5050,35 +5011,26 @@ xui_info() {
   ip4=$(local_ip4)
   title "访问方式"
   cat <<EOF
-  面板（只听 127.0.0.1:$XUI_PANEL_PORT，不对公网开放）：
-    在本地电脑执行（保持窗口不关）：
-      ssh -N -L $XUI_PANEL_PORT:127.0.0.1:$XUI_PANEL_PORT -p ${ssh_port:-22} root@${ip4:-<服务器IP>}
-    然后浏览器打开 http://127.0.0.1:$XUI_PANEL_PORT/
-    本地端口被占用时把第一个 $XUI_PANEL_PORT 换成别的端口，浏览器地址同步改
+  面板：本地电脑执行下面命令，再打开 http://127.0.0.1:$XUI_PANEL_PORT/
+    ssh -N -L $XUI_PANEL_PORT:127.0.0.1:$XUI_PANEL_PORT -p ${ssh_port:-22} root@${ip4:-<服务器IP>}
 
 EOF
   if ((XUI_SITE)); then
     cat <<EOF
-  伪装站：$(xui_sub_base)/   站点目录 $(xui_site)
-
-  节点：VLESS + Reality，端口 443，Target $(xui_target)，SNI $XUI_DOMAIN
-    订阅节点名模板 $XUI_REMARK_TPL，流量 $(xui_traffic_desc)
-    Clash / Mihomo 订阅已开启，通用链接会按 User-Agent 自动返回 Clash YAML
-    之后在面板里加的客户端，订阅链接同样使用 $(xui_sub_base)$XUI_SUB_PATH<订阅 ID>
-    订阅走端口 ${XUI_SUB_PUB:-443}，不经过 443 入站：在面板里改 443 入站的 Target / SNI、另加入站都不影响订阅
+  伪装站：$(xui_sub_base)/
+  节点：VLESS-Reality 443，流量 $(xui_traffic_desc)
 EOF
-    title "订阅链接（导入客户端即可使用）"
+    title "订阅链接"
     xui_sub_links
   else
     cat <<EOF
-  节点：VLESS + Reality，端口 443，Target / SNI $XUI_DOMAIN（不要伪装站，无订阅），流量 $(xui_traffic_desc)
-    之后在面板里加的客户端，回到这里（菜单 2）即可看到它的链接
+  节点：VLESS-Reality 443，目标 $XUI_DOMAIN，流量 $(xui_traffic_desc)
 EOF
-    title "分享链接（导入客户端即可使用）"
+    title "分享链接"
     xui_share_links
   fi
   [[ $ip4 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]] &&
-    warn "出口地址是内网地址（NAT 机器），ssh 命令里请换成公网 IP 和映射后的 SSH 端口"
+    warn "NAT 机：ssh 命令里换成公网 IP 和映射端口"
   return 0
 }
 
@@ -5104,59 +5056,59 @@ xui_status() {
 xui_uninstall() {
   title "卸载 3x-ui"
   xui_installed || [[ -f $XUI_NGINX ]] || { info "未部署"; return 0; }
-  xui_ours || { err "$XUI_UNIT_FILE 不是本脚本创建的，未处理"; return 1; }
-  confirm "停止并删除 3x-ui 程序与本脚本的 nginx 配置（如有）？" N || return
+  xui_ours || { err "这个 3x-ui 不是本脚本装的，未处理"; return 1; }
+  confirm "删除 3x-ui？" N || return
   xui_load
   svc_disable_now "$XUI_UNIT"
   xui_geo_timer off
   rm -f "$XUI_UNIT_FILE"
   svc_daemon_reload
   rm -rf "$XUI_DIR"
-  if [[ -f $XUI_DB ]] && confirm "同时删除面板数据库 /etc/x-ui（入站、客户端全部丢失）？" N; then
+  if [[ -f $XUI_DB ]] && confirm "同时删除面板数据库（入站、客户端全部丢失）？" N; then
     rm -rf /etc/x-ui /var/log/x-ui
   fi
   if [[ -f $XUI_NGINX ]]; then
     rm -f "$XUI_NGINX"
     svc_active nginx && svc_reload nginx
   fi
-  if ((XUI_SITE)) && [[ -n $XUI_DOMAIN ]] && confirm "删除证书与伪装站目录 $(xui_site)？" N; then
+  if ((XUI_SITE)) && [[ -n $XUI_DOMAIN ]] && confirm "删除证书和伪装站？" N; then
     certbot delete --non-interactive --cert-name "$XUI_DOMAIN" &>/dev/null
     rm -rf "$(xui_site)"
     ((IS_ALPINE)) && [[ -z $(ls /etc/letsencrypt/live 2>/dev/null | grep -v README) ]] && cron_set certbot-renew ""
   fi
   if ((XUI_SITE)); then
-    confirm "从防火墙删除 80、443${XUI_SUB_PUB:+、$XUI_SUB_PUB} 端口放行？" N &&
+    confirm "关闭防火墙的 80、443${XUI_SUB_PUB:+、$XUI_SUB_PUB} 端口？" N &&
       { fw_remove_port 80; fw_remove_port 443; [[ -n $XUI_SUB_PUB ]] && fw_remove_port "$XUI_SUB_PUB"; }
   else
-    confirm "从防火墙删除 443 端口放行？" N && fw_remove_port 443
+    confirm "关闭防火墙的 443 端口？" N && fw_remove_port 443
   fi
   rm -f "$XUI_CONF"
-  ok "已卸载（nginx / certbot 软件包保留）"
+  ok "已卸载"
 }
 
 xui_menu() {
-  title "3x-ui（Reality，可选 Nginx 伪装站 + 订阅）"
+  title "3x-ui"
   xui_load
   if xui_installed; then
     info "3x-ui $(xui_version)，服务$(xui_active && echo 运行中 || echo 未运行)$( ((XUI_SITE)) && echo "；nginx $(svc_state nginx)")"
     if [[ -n $XUI_DOMAIN ]] && ((XUI_SITE)); then
-      info "伪装站域名 $XUI_DOMAIN，面板 127.0.0.1:$XUI_PANEL_PORT"
+      info "伪装站 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
     elif [[ -n $XUI_DOMAIN ]]; then
-      info "Reality 目标 $XUI_DOMAIN（不要伪装站），面板 127.0.0.1:$XUI_PANEL_PORT"
+      info "Reality 目标 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
     fi
   else
     info "未部署"
   fi
   echo
-  ui_item 1 "部署 / 重新部署（可带伪装站，也可只填 Reality 目标域名）"
-  ui_item 2 "显示访问方式（ssh -L 命令、订阅 / 分享链接）"
-  ui_item 3 "升级 3x-ui 到最新版"
-  ui_item 4 "重置面板用户名密码（同时关闭两步验证）"
-  ui_item 5 "重新生成伪装站（仅带伪装站模式）"
+  ui_item 1 "部署 / 重新部署"
+  ui_item 2 "访问方式与链接"
+  ui_item 3 "升级 3x-ui"
+  ui_item 4 "重置面板密码"
+  ui_item 5 "重新生成伪装站"
   ui_item 6 "状态与日志"
   ui_item 7 "卸载"
-  ui_item 8 "代理用户滥用监控（Telegram 告警）"
-  ui_item 9 "拦截规则与规则库自动更新（恶意 / 钓鱼 / 挖矿 / BT / 邮件）"
+  ui_item 8 "滥用监控（Telegram）"
+  ui_item 9 "拦截规则"
   local c
   ui_prompt c
   case $c in
@@ -5166,7 +5118,7 @@ xui_menu() {
     4) xui_ready && xui_reset_login ;;
     5)
       xui_ready || return 1
-      ((XUI_SITE)) || { err "当前是不要伪装站模式，没有伪装站"; return 1; }
+      ((XUI_SITE)) || { err "当前没有伪装站"; return 1; }
       xui_gen_site "$(xui_site)" ;;
     6) xui_status ;;
     7) xui_uninstall ;;
@@ -5324,7 +5276,7 @@ ld_install_bin() {
   # 安装包约 32M、二进制约 90M：临时目录放 /var/tmp（小内存机器的 /tmp 可能在内存里），只解出 sing-box
   tmp=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d)
   if (($(df -Pm "$tmp" | awk 'NR==2{print $4}') < 160)); then
-    err "临时目录所在分区剩余空间不足 160M"; rm -rf "$tmp"; return 1
+    err "磁盘剩余空间不足 160M"; rm -rf "$tmp"; return 1
   fi
   info "下载 sing-box $tag ..."
   if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/pkg" "$url"; then
@@ -5336,7 +5288,7 @@ ld_install_bin() {
     fi
     ok "SHA256 校验通过"
   else
-    warn "GitHub 未提供该文件的校验值（较早的版本常见）"
+    warn "GitHub 没有提供校验值（旧版本常见）"
     confirm "仍然安装？" N || { rm -rf "$tmp"; return 1; }
   fi
   new=$tmp/sing-box
@@ -5347,7 +5299,7 @@ ld_install_bin() {
 
   # 已有配置时先用新二进制校验，不兼容就不替换
   if [[ -s $LD_JSON ]] && ! ld_test "$new" "$LD_JSON"; then
-    err "sing-box $tag 无法加载当前配置（版本过旧或配置格式已变），未替换，仍为 ${cur:-旧版}"
+    err "sing-box $tag 不兼容当前配置，未替换"
     rm -rf "$tmp"; return 1
   fi
   # 同一分区内 mv 是原子替换，不多占一份空间；替换运行中的二进制也不会 Text file busy
@@ -5459,10 +5411,8 @@ ld_memlimit() {
 ld_gogc() { (($(mem_mb) <= 512)) && echo 50; }
 ld_loglevel() { if (($(mem_mb) <= 256)); then echo fatal; else echo warn; fi; }
 ld_tune_desc() {
-  local lim gc
-  lim=$(ld_memlimit) gc=$(ld_gogc)
-  [[ -n $lim ]] || return 0
-  echo "内存 $(mem_mb)M：Go 堆上限 $lim${gc:+，GOGC=$gc}，日志 $(ld_loglevel)"
+  [[ -n $(ld_memlimit) ]] || return 0
+  echo "内存 $(mem_mb)M，已按小内存调优"
 }
 ld_udp_buf() {
   rm -f "$LD_SYSCTL_OLD"
@@ -5506,12 +5456,12 @@ ld_hop_off() {
 ld_valid_hop() {
   local a=${1%%-*} b=${1#*-} busy
   [[ $1 =~ ^[0-9]+-[0-9]+$ ]] && ((a >= 1024 && b <= 65535 && a < b)) ||
-    { err "范围格式：起始-结束，如 20000-30000（1024 以上）"; return 1; }
+    { err "范围格式如 20000-30000（≥1024）"; return 1; }
   busy=$(ss -Hlnu 2>/dev/null | awk '{n = split($4, x, ":"); print x[n]}' | sort -un |
     awk -v a="$a" -v b="$b" -v h="$LD_HY_PORT" -v own="$LD_OLD_PORTS" \
       '$1 >= a && $1 <= b && $1 != h && index(own, " udp:" $1 " ") == 0' | paste -sd' ')
   ((LD_SS && LD_PORT >= a && LD_PORT <= b)) && busy+=" $LD_PORT(SS)"
-  [[ -z ${busy// /} ]] || { err "范围内有其它 UDP 服务在用：$busy"; return 1; }
+  [[ -z ${busy// /} ]] || { err "范围内端口被占用：$busy"; return 1; }
 }
 
 tpl_landing_service() {
@@ -5693,14 +5643,14 @@ ld_fw_all() {
 ld_ensure_ntp() {
   [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] && { ok "系统时间已同步"; return 0; }
   if in_container; then
-    warn "容器虚拟化无法自行校时，请确认宿主机时间准确（SS-2022 要求误差 30 秒内）"; return 0
+    warn "容器内无法校时，SS-2022 要求时间误差 30 秒内"; return 0
   fi
   if ((IS_ALPINE)); then
     pidof chronyd ntpd &>/dev/null && { ok "NTP 时间同步服务运行中"; return 0; }
     pkg_install chrony || return 1
     svc_enable chronyd
     svc_start chronyd
-    ok "已开启 chrony 时间同步（SS-2022 要求两端时间误差在 30 秒内）"
+    ok "已开启 chrony 时间同步"
     return 0
   fi
   if ! systemctl is-active --quiet chrony 2>/dev/null; then
@@ -5714,7 +5664,7 @@ ld_ensure_ntp() {
 ld_ask_port() {
   local def=$3 v
   [[ -n $4 && $4 != "$3" ]] && def="$3:$4"
-  read -rp "$1 端口（NAT 映射填 内网端口:公网端口，相同只写一个）[$def]: " v
+  read -rp "$1 端口（NAT 写 内网:公网）[$def]: " v
   v=${v:-$def}
   P_IN=${v%%:*} P_PUB=${v#*:}
   ld_valid_port "$P_IN" && ld_valid_port "$P_PUB" || { err "端口无效：$v"; return 1; }
@@ -5728,7 +5678,7 @@ ld_port_conflict() {
   local d
   d=$(ld_ports_list | tr ' ' '\n' | grep . | sort | uniq -d)
   # SS 自己的 tcp/udp 同端口是正常的，上面已各计一次；只有真重复才会出现
-  [[ -n $d ]] && { err "端口冲突：$(echo $d)（同为 TCP 或同为 UDP 的入站不能共用端口）"; return 0; }
+  [[ -n $d ]] && { err "端口冲突：$(echo $d)"; return 0; }
   return 1
 }
 
@@ -5765,13 +5715,13 @@ ld_sni_check() {
   ld_curl_h2 && h2=1
   r=$(ld_sni_probe "$1" "$h2") || { warn "$1 连不上或不支持 TLS1.3"; return 1; }
   if ((h2)) && [[ ${r%% *} != 2 ]]; then warn "$1 不支持 HTTP/2（协商到 HTTP/${r%% *}）"; return 1; fi
-  ld_sni_cf "$1" && { warn "$1 走 Cloudflare CDN，不适合作 Reality 目标"; return 1; }
-  ok "$1 支持 TLS1.3$( ((h2)) && echo " + H2")，本机连接耗时 ${r#* }ms"
+  ld_sni_cf "$1" && { warn "$1 走 Cloudflare，不适合做 Reality 目标"; return 1; }
+  ok "$1 可用，延迟 ${r#* }ms"
 }
 ld_sni_suggest() {
   local h2=0 d r
   ld_curl_h2 && h2=1
-  info "常用目标网站实测（耗时越低越好）："
+  info "备选网站延迟："
   for d in "${LD_SNI_CANDS[@]}"; do
     if r=$(ld_sni_probe "$d" "$h2") && { ((!h2)) || [[ ${r%% *} == 2 ]]; }; then
       echo "    $d  ${r#* }ms"
@@ -5783,13 +5733,12 @@ ld_sni_suggest() {
 # Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
 ld_ask_reality() {
   local v d=${LD_VL_SNI:-$LD_SNI_DEFAULT}
-  ld_sni_banned "$d" && { warn "当前目标 $d 是微软系域名，已不允许使用，请换一个"; d=$LD_SNI_DEFAULT; }
-  echo "Reality 目标网站：需支持 TLS1.3 + H2；最好选本机附近、不走 Cloudflare 等 CDN 的网站（如当地大学官网）"
+  ld_sni_banned "$d" && { warn "$d 是微软系域名，已禁用"; d=$LD_SNI_DEFAULT; }
   while :; do
-    read -rp "Reality 目标网站 [$d]: " v || return 1
+    read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
     v=${v:-$d}
     valid_domain "$v" || { err "域名格式不对：$v"; continue; }
-    ld_sni_banned "$v" && { err "不允许使用微软系域名（$v）：用的人太多，特征明显"; continue; }
+    ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
     if ld_sni_check "$v"; then
       confirm "使用 $v？" Y && break
       continue
@@ -5804,7 +5753,7 @@ ld_ask_reality() {
 
 # ld_deploy [keep_up]：keep_up 时沿用调用方刚设好的上游（本机作中转），否则沿用已保存的
 ld_deploy() {
-  title "部署 / 重新配置（落地 / 直连 / 中转节点）"
+  title "部署 / 重新配置"
   local -A keep=()
   local k
   if [[ ${1:-} == keep_up ]]; then
@@ -5812,8 +5761,8 @@ ld_deploy() {
   fi
   has_init || { err "需要 systemd 或 OpenRC"; return 1; }
   if nn_detected && ! [[ -s $LD_CONF ]]; then
-    warn "检测到旧 nat-node.sh 的节点（端口可能冲突）"
-    confirm "直接迁移它（密钥不变）而不是新建？" Y && { ld_import_natnode; return; }
+    warn "发现旧版 nat-node.sh 节点"
+    confirm "迁移它（密钥不变）？" Y && { ld_import_natnode; return; }
   fi
   if [[ -f $LD_UNIT_FILE ]] && ! grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
     err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
@@ -5823,18 +5772,16 @@ ld_deploy() {
   local old_conf v p sel allow=()
   old_conf=$(cat "$LD_CONF" 2>/dev/null)
   LD_OLD_PORTS=" $(ld_ports_list)"
-  cat <<'EOF'
-  一个 sing-box 进程，入站可任选：
-    1) SS-2022（TCP + UDP）：落地出口给中转机 3x-ui 出站连接（可只放行中转机 IP），或不限来源直连
-    2) VLESS-Reality（TCP） 3) AnyTLS（TCP，自签证书或 Reality） 4) Hysteria2（UDP，可开端口跳跃）：客户端直连
-  NAT 机请先在商家面板确认端口转发（内网端口 → 公网端口）；Hysteria2 走 UDP，可与 VLESS 共用端口号。
-  以下各项回车保留 [] 中的当前值。
-EOF
-  ld_upstream && info "本机作中转：客户端入站的流量经 SS-2022 转给上游 $LD_UP_ADDR:$LD_UP_PORT（一般只开 2 / 4）"
+  ui_item 1 "SS-2022（给中转机，或直连）"
+  ui_item 2 "VLESS-Reality"
+  ui_item 3 "AnyTLS"
+  ui_item 4 "Hysteria2"
+  ld_upstream && info "本机作中转，上游 $LD_UP_ADDR:$LD_UP_PORT"
+  echo "  回车保留 [] 里的值"
   sel="" p=1
   ld_upstream && p=2
   ((LD_SS)) && sel+=1; ((LD_VL)) && sel+=2; ((LD_AT)) && sel+=3; ((LD_HY)) && sel+=4
-  read -rp "启用哪些（可多选，如 24）[${sel:-$p}]: " v
+  read -rp "启用（可多选，如 24）[${sel:-$p}]: " v
   v=${v:-${sel:-$p}}
   [[ $v =~ ^[1-4]+$ ]] || { err "只能填 1-4 的组合"; return 1; }
   LD_SS=0 LD_VL=0 LD_AT=0 LD_HY=0
@@ -5847,34 +5794,31 @@ EOF
 
   if ((LD_SS)); then
     echo; info "SS-2022（$LD_METHOD）"
-    ld_ask_port "SS-2022（TCP + UDP）" tcp "${LD_PORT:-$(rand_free_port)}" "$LD_SS_PUB" || return 1
+    ld_ask_port "SS" tcp "${LD_PORT:-$(rand_free_port)}" "$LD_SS_PUB" || return 1
     ld_port_busy udp "$P_IN" && { err "udp 端口 $P_IN 已被占用"; return 1; }
     LD_PORT=$P_IN LD_SS_PUB=$P_PUB
-    echo "中转机 IP：本机防火墙只对这些来源放行该端口（安全组之外再加一层，可写网段）"
-    echo "         不限来源时 SS 也可给客户端直连（会输出 ss:// 链接）"
-    read -rp "中转机 IP，空格分隔（- 清空=不限来源）[${LD_ALLOW:-不限}]: " v
+    read -rp "只放行中转机 IP（空格分隔，- 不限）[${LD_ALLOW:-不限}]: " v
     if [[ $v == - ]]; then LD_ALLOW=""
     elif [[ -n $v ]]; then
-      for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 格式不对，忽略：$p"; done
+      for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 无效，已忽略：$p"; done
       LD_ALLOW="${allow[*]}"
     fi
     [[ -n $LD_KEY ]] || LD_KEY=$(ld_gen_key)
   fi
   if ((LD_VL)); then
     echo; info "VLESS-Reality"
-    ld_ask_port "VLESS（TCP）" tcp "${LD_VL_PORT:-$(rand_free_port)}" "$LD_VL_PUB" || return 1
+    ld_ask_port "VLESS" tcp "${LD_VL_PORT:-$(rand_free_port)}" "$LD_VL_PUB" || return 1
     LD_VL_PORT=$P_IN LD_VL_PUB=$P_PUB
     [[ -n $LD_VL_UUID ]] || LD_VL_UUID=$("$LD_BIN" generate uuid)
   fi
   if ((LD_AT)); then
     echo; info "AnyTLS"
-    ld_ask_port "AnyTLS（TCP）" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
+    ld_ask_port "AnyTLS" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
     LD_AT_PORT=$P_IN LD_AT_PUB=$P_PUB
     echo
-    ui_item 1 "自签证书：通用，mihomo / Clash 也能用，客户端需跳过验证或固定指纹"
-    ui_item 2 "Reality：免证书、无需跳过验证，但 mihomo / Clash 不支持，只能用 sing-box 核心的客户端"
-    echo "     （SFA / SFI / NekoBox / v2rayN 选 sing-box 核心），与 VLESS 共用 Reality 目标网站与密钥"
-    read -rp "AnyTLS 用哪种 [$((LD_AT_REALITY + 1))]: " v
+    ui_item 1 "自签证书（Clash 可用）"
+    ui_item 2 "Reality（仅 sing-box 内核客户端）"
+    read -rp "AnyTLS 加密 [$((LD_AT_REALITY + 1))]: " v
     case ${v:-$((LD_AT_REALITY + 1))} in
       1) LD_AT_REALITY=0 ;;
       2) LD_AT_REALITY=1 ;;
@@ -5888,13 +5832,11 @@ EOF
   fi
   if ((LD_HY)); then
     echo; info "Hysteria2"
-    ld_ask_port "Hysteria2（UDP）" udp "${LD_HY_PORT:-${LD_VL_PORT:-${LD_AT_PORT:-$(rand_free_port)}}}" \
+    ld_ask_port "Hy2（UDP）" udp "${LD_HY_PORT:-${LD_VL_PORT:-${LD_AT_PORT:-$(rand_free_port)}}}" \
       "${LD_HY_PUB:-${LD_VL_PUB:-$LD_AT_PUB}}" || return 1
     LD_HY_PORT=$P_IN LD_HY_PUB=$P_PUB
     [[ -n $LD_HY_PASS ]] || LD_HY_PASS=$(ld_rand 16)
-    echo "端口跳跃：客户端在一段 UDP 端口间轮换（每 30 秒），躲开运营商对单个 UDP 端口的限速 / 阻断"
-    echo "         本机用 nftables 把这段端口转到 Hy2 端口；NAT 机需商家把同一段公网端口也映射过来"
-    read -rp "跳跃端口范围（如 20000-30000，- 关闭）[${LD_HY_HOP:-不开}]: " v
+    read -rp "端口跳跃范围（如 20000-30000，- 关闭）[${LD_HY_HOP:-不开}]: " v
     if [[ $v == - ]]; then LD_HY_HOP=""
     elif [[ -n $v ]]; then LD_HY_HOP=$v
     fi
@@ -5904,18 +5846,18 @@ EOF
     ld_valid_hop "$LD_HY_HOP" || return 1
     pkg_install nftables || return 1
     ld_hop_rules | nft -c -f - &>/dev/null ||
-      { err "nftables 无法加载规则（容器虚拟化常见，没有权限），不能开端口跳跃"; return 1; }
+      { err "nftables 无权限（容器常见），不能开端口跳跃"; return 1; }
     [[ -n $LD_HY_PUB && $LD_HY_PUB != "$LD_HY_PORT" ]] &&
-      warn "Hy2 用了 NAT 端口映射：跳跃范围 $LD_HY_HOP 需商家原样映射（公网与内网同号），否则只有主端口能用"
+      warn "NAT 机：$LD_HY_HOP 需商家同号映射，否则只有主端口可用"
   fi
 
   # 节点地址：直连客户端和中转机（SS 出站 / ss:// 链接）都用它，NAT 机常要换成商家给的域名
   if ((LD_SS)) || ld_direct; then
     echo
     [[ -n $LD_ADDR ]] || { info "探测公网地址 ..."; LD_ADDR=$(net_probe 4); LD_ADDR=${LD_ADDR:-$(local_ip4)}; }
-    read -rp "节点地址（客户端 / 中转机连接用：公网 IP，NAT 机可填商家给的域名）[$LD_ADDR]: " v
+    read -rp "节点地址（IP 或域名）[$LD_ADDR]: " v
     v=${v:-$LD_ADDR}
-    valid_ip "$v" || valid_domain "$v" || { err "地址格式不对：$v"; return 1; }
+    valid_ip "$v" || valid_domain "$v" || { err "地址无效：$v"; return 1; }
     LD_ADDR=${v%/*}
   fi
   if ((LD_SS)) || ld_direct; then
@@ -5928,9 +5870,9 @@ EOF
   local v6def=n
   [[ $LD_V6 == 1 ]] && v6def=y
   if [[ -z $(ip -4 route show default 2>/dev/null) ]] && ! ld_warp; then
-    v6def=y; warn "本机没有 IPv4 出口：出站必须允许 IPv6（或开启 WARP），否则节点不通"
+    v6def=y; warn "本机没有 IPv4 出口，需允许 IPv6 或开 WARP"
   fi
-  read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$v6def]: " v
+  read -rp "出站允许 IPv6？[$v6def]: " v
   case ${v:-$v6def} in
     [Yy]*) LD_V6=1 ;; *) LD_V6=0 ;;
   esac
@@ -5938,11 +5880,12 @@ EOF
   echo
   info "入站：$(ld_summary)"
   ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
-  ld_upstream && info "出站经上游落地机 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）"
-  ld_warp && info "出站经 Cloudflare WARP（菜单 11 管理）"
-  { ((LD_SS)) || ld_direct; } && info "节点地址 $LD_ADDR"
-  info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
-  confirm "应用？" Y || return
+  ld_upstream && info "出站：上游 $LD_UP_ADDR:$LD_UP_PORT"
+  ld_warp && info "出站：WARP"
+  { ((LD_SS)) || ld_direct; } && info "地址：$LD_ADDR"
+  info "出站：$([[ $LD_V6 == 1 ]] && echo "IPv4 + IPv6" || echo "仅 IPv4")"
+  [[ -n $(ld_memlimit) ]] && info "$(ld_tune_desc)"
+  confirm "开始部署？" Y || return
 
   ld_save
   if ! ld_apply; then
@@ -5959,19 +5902,17 @@ EOF
   # 先删旧配置的防火墙规则，再按新配置放行
   [[ -n $old_conf ]] && ( ld_load <(printf '%s\n' "$old_conf"); ld_fw_all delete )
   if ld_fw_all allow; then
-    ok "本机防火墙已放行：$(ld_ports_list)"
+    ok "防火墙已放行：$(ld_ports_list)"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
-    warn "检测到自定义 nftables 默认丢弃策略，请自行放行：$(ld_ports_list)"
+    warn "nftables 默认拒绝，请自行放行：$(ld_ports_list)"
   elif ((LD_SS)) && [[ -n $LD_ALLOW ]]; then
-    warn "未启用 UFW / firewalld，SS-2022 的来源限制只能依靠云厂商安全组"
+    warn "没有 UFW / firewalld，来源限制只能靠安全组"
   fi
-  ((LD_SS)) && warn "云厂商安全组需放行 TCP + UDP $LD_PORT$([[ -n $LD_ALLOW ]] && echo "（只对中转机 IP）")"
-  ld_direct && warn "NAT 机需在商家面板把公网端口转发到上面的内网端口；普通 VPS 在安全组放行：$(ld_ports_list)"
-  ld_hop_on && warn "端口跳跃：云厂商安全组还需放行 UDP $LD_HY_HOP（本机防火墙不用，转发后按 Hy2 端口放行）"
+  warn "安全组 / NAT 转发记得放行：$(ld_ports_list)$(ld_hop_on && echo " udp:$LD_HY_HOP")"
   ((LD_SS)) && ld_ensure_ntp
   ld_show_info
   if v6_stack && ! v6_disabled && ! ld_direct; then
-    info "本机 IPv6 仍开启，纯落地机可在菜单 17 禁用"
+    info "可在菜单 17 关闭 IPv6"
   fi
   [[ $(cc_now) == bbr ]] || info "建议在菜单 16 开启 BBR"
 }
@@ -5984,9 +5925,9 @@ ld_show_info() {
 }
 
 ld_relay_info() {
-  title "中转机（3x-ui：Xray 设置 → 出站 → 添加出站 → 链接导入）"
+  title "中转机（3x-ui 出站 → 链接导入）"
   ld_ss_link
-  [[ -n $LD_ALLOW ]] && echo "本机 SS 只放行 $LD_ALLOW，中转机 IP 不在其中时到菜单 1 里加上"
+  [[ -n $LD_ALLOW ]] && echo "SS 只放行 $LD_ALLOW，中转机 IP 变了到菜单 1 改"
   return 0
 }
 
@@ -6014,9 +5955,9 @@ ld_client_info() {
   ((LD_HY)) && links+=("hysteria2://$LD_HY_PASS@$h:${LD_HY_PUB:-$LD_HY_PORT}/?sni=$LD_CN&alpn=h3&insecure=1&pinSHA256=$fp${LD_HY_HOP:+&mport=$LD_HY_HOP}#$(ld_urlenc "$LD_NAME-hy2")")
   ld_ss_client && links+=("$(ld_ss_link)")
   {
-    title "客户端节点链接（v2rayN / NekoBox / Shadowrocket / Karing 等可直接导入）"
+    title "客户端链接"
     printf '%s\n\n' "${links[@]}"
-    title "mihomo / Clash Meta（proxies 段）"
+    title "mihomo / Clash"
     ((LD_VL)) && cat <<EOF
   - name: $LD_NAME-vless
     type: vless
@@ -6044,7 +5985,7 @@ EOF
     skip-cert-verify: true
     fingerprint: $fp
 EOF
-    ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持，未列出（用上面的分享链接）"
+    ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持"
     ((LD_HY)) && cat <<EOF
   - name: $LD_NAME-hy2
     type: hysteria2
@@ -6067,19 +6008,19 @@ EOF
     password: "$LD_KEY"
     udp: true
 EOF
-    title "订阅（base64：存成文件放到任意静态地址，即可当订阅链接导入 v2rayN / Shadowrocket 等）"
+    title "订阅（base64）"
     printf '%s\n' "${links[@]}" | base64 -w0
     echo; echo
-    [[ -n $fp ]] && echo "自签证书 SHA256：$fp（客户端支持固定证书时填上，比单纯跳过验证安全）"
+    [[ -n $fp ]] && echo "证书指纹 SHA256：$fp"
   } | (umask 077; tee "$LD_LINKS")
-  echo "以上内容已保存到 $LD_LINKS"
+  echo "已保存到 $LD_LINKS"
   ld_qr "${links[@]}"
 }
 
 # 终端二维码（手机扫码导入）：只在交互终端、装了 qrencode 时问
 ld_qr() {
   [[ -t 0 && -t 1 ]] && command -v qrencode >/dev/null && (($#)) || return 0
-  confirm "显示二维码（手机扫码导入）？" N || return 0
+  confirm "显示二维码？" N || return 0
   local l
   for l; do
     echo; info "$(ld_urldec "${l##*#}")"
@@ -6119,14 +6060,14 @@ ld_parse_ss() {
 
 # 本机作中转：客户端 → 本机（VLESS-Reality / Hy2 等）→ SS-2022 → 上游落地机
 ld_relay_setup() {
-  title "本机作中转（上游落地机）"
+  title "本机作中转"
   local link=${1:-} c
   ld_load
   if ld_upstream && [[ -z $link ]]; then
-    info "当前上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
+    info "当前上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
     echo
     ui_item 1 "更换上游"
-    ui_item 2 "取消中转（恢复本机直连出站）"
+    ui_item 2 "取消中转"
     ui_prompt c
     case $c in
       1) ;;
@@ -6135,19 +6076,16 @@ ld_relay_setup() {
     esac
   fi
   if [[ -z $link ]]; then
-    cat <<'EOF'
-  客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
-  在落地机上运行 v nat --info，复制「中转机」下面的 ss:// 链接（落地机需先开 SS-2022）。
-EOF
-    read -rp "粘贴上游落地机的 ss:// 链接: " link || return 1
+    echo "  在落地机上运行 v nat --info，复制「中转机」下的 ss:// 链接"
+    read -rp "粘贴 ss:// 链接: " link || return 1
   fi
-  ld_parse_ss "$link" || { err "链接无法识别（要 ss://...@地址:端口 格式，不支持插件）"; return 1; }
-  info "上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
-  [[ $LD_UP_METHOD == 2022-* ]] || warn "上游不是 SS-2022 加密（$LD_UP_METHOD），能用但不推荐"
+  ld_parse_ss "$link" || { err "链接无法识别（需 ss://…@地址:端口，不支持插件）"; return 1; }
+  info "上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
+  [[ $LD_UP_METHOD == 2022-* ]] || warn "上游不是 SS-2022（$LD_UP_METHOD），不推荐"
   if timeout 5 bash -c ">/dev/tcp/$LD_UP_ADDR/$LD_UP_PORT" 2>/dev/null; then
-    ok "上游 TCP 端口可达"
+    ok "上游可连通"
   else
-    warn "连不上上游 TCP $LD_UP_PORT：落地机若限制了 SS 来源，需在落地机 v nat → 1 里加入本机 IP（$(net_probe 4)）"
+    warn "连不上上游；落地机若限制了来源，需加入本机 IP $(net_probe 4)"
     confirm "仍然继续？" N || return 1
   fi
   ld_deploy keep_up
@@ -6155,10 +6093,10 @@ EOF
 
 ld_relay_off() {
   ld_ready || return 1
-  confirm "取消中转，客户端流量改从本机直接出去？" Y || return 0
+  confirm "取消中转，改回本机直连？" Y || return 0
   LD_UP_ADDR="" LD_UP_PORT="" LD_UP_METHOD="" LD_UP_KEY="" LD_UP_NAME=""
   ld_save
-  ld_apply && ok "已恢复本机直连出站"
+  ld_apply && ok "已改回本机直连"
 }
 
 # ---- WARP 出站：sing-box 自带 WireGuard 端点连 Cloudflare WARP，节点流量从 WARP 出去 ----
@@ -6208,7 +6146,7 @@ ld_warp_register() {
     r=$(ld_warp_api POST /reg "$body" 2>"$errf") && jq -e '.config.peers[0]' <<<"$r" &>/dev/null && break
     r=""
     ((i < 8)) || break
-    warn "注册未成功（$(ld_warp_why "$errf")），15 秒后重试（$i/7）..."
+    warn "注册失败（$(ld_warp_why "$errf")），15 秒后重试 $i/7"
     sleep 15
   done
   if [[ -z $r ]]; then
@@ -6264,27 +6202,27 @@ ld_warp_json() {
 ld_warp_test() {
   local out
   if out=$(ld_sb_probe "$(ld_warp_json)" endpoint) && grep -qx 'warp=on' <<<"$out"; then
-    ok "WARP 出口正常：$(awk -F= '$1=="loc"{l=$2} $1=="colo"{c=$2} END{print "地区 " l "，Cloudflare 节点 " c}' <<<"$out")"
+    ok "WARP 正常：$(awk -F= '$1=="loc"{l=$2} $1=="colo"{c=$2} END{print l "，节点 " c}' <<<"$out")"
   else
-    err "经 WARP 访问失败（UDP $LD_WARP_PORT 可能被云厂商或运营商拦截，可在本菜单重新注册再试）"
+    err "WARP 不通（UDP $LD_WARP_PORT 可能被拦截），可重新注册再试"
     return 1
   fi
 }
 
 ld_warp_menu() {
-  title "WARP 出站（Cloudflare WARP 作节点出口）"
+  title "WARP 出站"
   ld_ready || return 1
   if ld_upstream; then
-    warn "本机作中转时出口是上游落地机，WARP 不生效；先在 4) 取消中转"
+    warn "中转模式下 WARP 不生效，先在 4 取消中转"
     return 0
   fi
   local c
   if ((LD_WARP)); then
-    info "WARP 出站已开启：节点流量从 Cloudflare WARP 出去"
+    info "WARP 已开启"
     echo
     ui_item 1 "检测出口"
-    ui_item 2 "重新注册（换 WARP 账号与出口 IP）"
-    ui_item 3 "关闭（恢复本机直连出站，保留账号）"
+    ui_item 2 "重新注册（换出口 IP）"
+    ui_item 3 "关闭（保留账号）"
     ui_prompt c
     case $c in
       1) ld_warp_test ;;
@@ -6301,7 +6239,7 @@ EOF
   confirm "开启 WARP 出站？" Y || return 0
   if [[ -z $LD_WARP_PRIV ]]; then ld_warp_register || return 1; fi
   # 先单独测通再切换，测不通不动正在运行的节点
-  ld_warp_test || { ld_save; warn "未开启 WARP 出站（账号已保存，可稍后重试）"; return 1; }
+  ld_warp_test || { ld_save; warn "未开启（账号已保存，可稍后重试）"; return 1; }
   LD_WARP=1
   ld_save
   ld_apply || { LD_WARP=0; ld_save; ld_apply; return 1; }
@@ -6359,12 +6297,12 @@ ld_route_parse() {
   R_MATCH="" R_NAME="" R_EXIT=""
   read -ra toks <<<"$1"
   for tok in "${toks[@]}"; do
-    [[ $tok == *:* ]] || { err "无法识别：$tok（格式 类型:值，如 geosite:netflix）"; return 1; }
+    [[ $tok == *:* ]] || { err "无法识别：$tok（格式 类型:值）"; return 1; }
     key=${tok%%:*} key=${key,,}
     case $key in
       name) R_NAME=$(tr -d "'\"\\\\" <<<"${tok#*:}"); continue ;;
       exit) R_EXIT=${tok#*:} R_EXIT=${R_EXIT,,}
-            [[ $R_EXIT =~ ^(direct|warp|block)$ ]] || { err "exit 只能是 direct / warp / block（节点链接在运行时粘贴）"; return 1; }
+            [[ $R_EXIT =~ ^(direct|warp|block)$ ]] || { err "exit 只能是 direct / warp / block"; return 1; }
             continue ;;
       domain|full) k=domain re='^[A-Za-z0-9.-]+$' ;;
       suffix|domain_suffix|domain-suffix) k=domain_suffix re='^\.?[A-Za-z0-9.-]+$' ;;
@@ -6373,13 +6311,13 @@ ld_route_parse() {
       geoip) k=geoip re='^[a-z]{2}$' ;;
       template|tpl) k=template re='^[a-z0-9-]+$' ;;
       ip|cidr|ip_cidr|ip-cidr) k=ip_cidr re='^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$' ;;
-      *) err "未知类型：$key（可用 domain / suffix / keyword / geosite / geoip / ip / template）"; return 1 ;;
+      *) err "未知类型：$key"; return 1 ;;
     esac
     IFS=, read -ra vs <<<"${tok#*:}"
     for v in "${vs[@]}"; do
       [[ -n $v ]] || continue
       [[ $k == geosite || $k == geoip || $k == template ]] && v=${v,,}
-      [[ $v =~ $re ]] || { err "$key 的值格式不对：$v"; return 1; }
+      [[ $v =~ $re ]] || { err "$key 的值无效：$v"; return 1; }
       m[$k]+="$v"$'\n'
     done
   done
@@ -6525,7 +6463,7 @@ ld_rules_fetch() {
   mkdir -p "$LD_RULES"
   tmp=$(mktemp) || return 1
   if ! curl -fsSL --retry 2 --max-time 60 -o "$tmp" "$url" || ! [[ -s $tmp ]]; then
-    rm -f "$tmp"; err "下载 $1:$2 失败（名称不存在，或网络不通）"; return 1
+    rm -f "$tmp"; err "下载 $1:$2 失败"; return 1
   fi
   if [[ $1 == template ]]; then
     # 每行一个域名后缀 → sing-box source 规则集；格式不对的行跳过
@@ -6587,8 +6525,8 @@ ld_route_json() {
 ld_route_list() {
   local n
   n=$(ld_routes | jq length)
-  if ((n == 0)); then info "还没有分流规则：全部流量走默认出站"; return; fi
-  info "分流规则（域名规则优先于 IP 规则，同类按顺序；没命中的走默认出站；规则集每天 $LD_RULES_AT（$LD_RULES_TZ）自动更新）："
+  if ((n == 0)); then info "还没有分流规则"; return; fi
+  info "分流规则（规则集每天 $LD_RULES_AT 自动更新）："
   ld_routes | jq -c '.[]' | {
     local i=0 g
     while IFS= read -r g; do
@@ -6711,11 +6649,7 @@ ld_route_add() {
   n=$(ld_routes | jq length)
   info "规则：$(ld_route_desc "$R_MATCH")"
   if [[ -z $R_EXIT ]]; then
-    cat <<'EOF'
-  出口：粘贴节点链接（ss:// vless:// trojan:// hysteria2:// anytls:// socks5:// http://），
-        或输入 direct（本机直连）/ warp（Cloudflare WARP）/ block（拦截）
-EOF
-    read -rp "出口: " R_EXIT || return 1
+    read -rp "出口（节点链接，或 direct / warp / block）: " R_EXIT || return 1
     R_EXIT=${R_EXIT//[[:space:]]/}
   fi
   case ${R_EXIT,,} in
@@ -6726,10 +6660,10 @@ EOF
       ld_warp_test || { confirm "WARP 不通，仍然保存？" N || return 1; } ;;
     *)
       ex=$(ld_parse_exit "$R_EXIT") ||
-        { err "出口链接无法识别（支持 ss / socks5 / http(s) / vless / trojan / hysteria2 / anytls，VLESS 与 Trojan 只支持 TCP）"; return 1; }
+        { err "出口链接无法识别（支持 ss / socks5 / http / vless / trojan / hy2 / anytls）"; return 1; }
       info "测试出口 $(ld_exit_desc "$ex") ..."
       if out=$(ld_sb_probe "$(jq '. + {tag: "probe"}' <<<"$ex")" outbound); then
-        ok "出口可用：IP $(awk -F= '$1=="ip"{print $2}' <<<"$out")，地区 $(awk -F= '$1=="loc"{print $2}' <<<"$out")"
+        ok "出口可用：$(awk -F= '$1=="ip"{print $2}' <<<"$out")（$(awk -F= '$1=="loc"{print $2}' <<<"$out")）"
       else
         warn "经该出口访问失败"
         confirm "仍然保存？" N || return 1
@@ -6742,35 +6676,35 @@ EOF
 }
 
 ld_route_menu() {
-  title "分流规则（按域名 / geosite / IP 把部分流量分到其它出口）"
+  title "分流规则"
   ld_ready || return 1
   ld_route_list
   echo
-  echo "  规则命令可在 $LD_ROUTE_WEB 勾选生成，在本机运行即可添加"
+  echo "  可在 $LD_ROUTE_WEB 勾选生成命令"
   echo
-  ui_item 1 "添加规则组（手动输入规则）"
-  ui_item 2 "删除规则组"
-  ui_item 3 "更新规则集（geosite / geoip / 站点模板）"
-  ui_item 4 "清空全部分流规则"
+  ui_item 1 "添加规则"
+  ui_item 2 "删除规则"
+  ui_item 3 "更新规则集"
+  ui_item 4 "清空规则"
   local c v n
   ui_prompt c
   case $c in
-    1) echo "  格式：类型:值1,值2 …，空格分隔；类型 domain / suffix / keyword / geosite / geoip / ip / template，可加 name:组名"
-       read -rp "规则（如 geosite:netflix,disney suffix:example.com）: " v || return 1
+    1) echo "  类型：domain suffix keyword geosite geoip ip template，可加 name:组名"
+       read -rp "规则（如 geosite:netflix suffix:example.com）: " v || return 1
        ld_route_add "$v" ;;
     2) n=$(ld_routes | jq length)
        ((n > 0)) || return 0
        read -rp "删除第几组 [1-$n]: " v || return 1
        [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= n)) || { err "序号不对"; return 1; }
        ld_routes_commit "$(ld_routes | jq --argjson i "$((v - 1))" 'del(.[$i])')" && ok "已删除" ;;
-    3) ld_rules_sync force && ld_apply && ok "规则集与模板已更新" ;;
-    4) confirm "清空全部分流规则？" N || return 0
-       ld_routes_commit '[]' && ok "已清空，全部流量走默认出站" ;;
+    3) ld_rules_sync force && ld_apply && ok "规则集已更新" ;;
+    4) confirm "清空全部规则？" N || return 0
+       ld_routes_commit '[]' && ok "已清空" ;;
   esac
 }
 ld_rotate_key() {
   ld_ready || return 1
-  warn "将重新生成已启用入站的全部密钥（SS 密钥、UUID、Reality 密钥、密码、自签证书），旧链接 / 中转机出站立即失效"
+  warn "将重新生成全部密钥，旧链接和中转机出站会立即失效"
   confirm "继续？" N || return
   local old_conf
   old_conf=$(cat "$LD_CONF")
@@ -6784,7 +6718,7 @@ ld_rotate_key() {
   if ! ld_apply; then
     (umask 077; printf '%s\n' "$old_conf" >"$LD_CONF")
     ld_load; ld_apply &>/dev/null
-    err "应用失败，已恢复原密钥（自签证书已重新生成）"; return 1
+    err "应用失败，已恢复原密钥"; return 1
   fi
   ld_show_info
 }
@@ -6798,7 +6732,7 @@ ld_status() {
   ld_load
   if ! { ld_installed && [[ -s $LD_CONF ]] && ld_any; }; then
     echo "   ${C_D}●${C_0} 未部署"
-    nn_detected && warn "检测到旧 nat-node.sh 的节点，可选 10 迁移（密钥与证书不变，客户端无需改动）"
+    nn_detected && warn "发现旧版 nat-node.sh 节点，选 10 迁移"
     return 1
   fi
   local pid rss="" out=() lbl="入站" n
@@ -6833,9 +6767,9 @@ ld_status() {
 }
 
 ld_uninstall() {
-  title "卸载落地机 / 直连节点"
+  title "卸载节点"
   ld_installed || [[ -f $LD_UNIT_FILE || -e $LD_LEGACY_XRAY ]] || { info "未安装"; return 0; }
-  confirm "停止服务并删除 sing-box 程序、配置、证书与防火墙规则？" N || return
+  confirm "删除 sing-box 及其配置、证书、防火墙规则？" N || return
   ld_load
   ld_warp_unregister
   printf '[]\n' >"$LD_ROUTES" 2>/dev/null && ld_rules_timer
@@ -6863,7 +6797,7 @@ ld_import_natnode() {
   title "从 nat-node.sh 迁移"
   nn_detected || { info "没有检测到 nat-node.sh 的部署"; return 0; }
   if ld_installed && [[ -s $LD_CONF ]] && ld_load && ld_any; then
-    err "本机已部署落地机 / 直连节点，为避免覆盖，请先卸载其中一个"; return 1
+    err "本机已部署节点，请先卸载其中一个"; return 1
   fi
   local conv
   # 在子 shell 里读旧配置（POSIX sh 语法），转成本菜单的变量；SS 方法两边相同
@@ -6881,7 +6815,7 @@ ld_import_natnode() {
   eval "$conv"
   ld_any || { err "旧配置里没有启用任何协议"; return 1; }
   info "旧节点：$(ld_summary)"
-  info "迁移后密钥、端口、证书不变（出站仍允许 IPv6，与旧版一致），客户端无需改动"
+  info "密钥、端口、证书不变，客户端无需改动"
   confirm "停止 nat-node 并迁移？" Y || return 0
   ld_installed || ld_install_bin || return 1
   mkdir -p "$LD_DIR" && chmod 700 "$LD_DIR"
@@ -6918,13 +6852,13 @@ landing_menu() {
     if ld_status; then
       echo
       ui_group 节点
-      ui_item 1 "修改配置（协议、端口、端口跳跃、IPv6）"
-      ui_item 2 "链接与订阅（二维码、mihomo 配置）"
-      ui_item 3 "更换密钥（旧链接立即失效）"
+      ui_item 1 "修改配置"
+      ui_item 2 "链接与订阅"
+      ui_item 3 "更换密钥（旧链接失效）"
       ui_group 出口
-      if ld_upstream; then ui_item 4 "中转（更换 / 取消上游）"; else ui_item 4 "本机作中转（粘贴落地机 ss:// 链接）"; fi
-      if ld_warp; then ui_item 11 "WARP 出站（已开启）"; else ui_item 11 "WARP 出站（本机 IP 被风控时用）"; fi
-      ui_item 12 "分流规则（部分网站走其它出口）"
+      if ld_upstream; then ui_item 4 "中转（更换 / 取消上游）"; else ui_item 4 "本机作中转"; fi
+      if ld_warp; then ui_item 11 "WARP 出站（已开启）"; else ui_item 11 "WARP 出站"; fi
+      ui_item 12 "分流规则"
       ui_group 维护
       ui_item 5 "升级 sing-box"
       ui_item 6 "指定版本 / 回退"
@@ -6934,9 +6868,9 @@ landing_menu() {
       nn_detected && ui_item 10 "从 nat-node.sh 迁移"
     else
       echo
-      ui_item 1 "部署节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）"
-      ui_item 4 "本机作中转（粘贴落地机 ss:// 链接）"
-      nn_detected && ui_item 10 "从 nat-node.sh 迁移（密钥不变，客户端无需改）"
+      ui_item 1 "部署节点"
+      ui_item 4 "本机作中转"
+      nn_detected && ui_item 10 "从 nat-node.sh 迁移"
       { ld_installed || [[ -f $LD_UNIT_FILE ]]; } && ui_item 9 "卸载残留"
     fi
     ui_prompt c "选择（回车${back}）" || return 0
@@ -6976,9 +6910,9 @@ security_status() {
   local others=""
   for g in sudo wheel; do
     sudoers=$(getent group "$g" | cut -d: -f4 | tr ',' '\n' | grep -vx root | paste -sd, -)
-    [[ -n $sudoers ]] && { warn "  $g 组成员：$sudoers（本机仅用 root，确认是否预期）"; others=1; }
+    [[ -n $sudoers ]] && { warn "  $g 组有成员：$sudoers"; others=1; }
   done
-  [[ -n $others ]] || ok "  sudo / wheel 组无 root 以外的成员"
+  [[ -n $others ]] || ok "  sudo 组无其他成员"
   uid0=$(awk -F: '$3==0 && $1!="root"{print $1}' /etc/passwd | paste -sd' ')
   empty=$(awk -F: '$2==""{print $1}' /etc/shadow | paste -sd' ')
   [[ -n $uid0 ]] && warn "  除 root 外的 UID 0 账户：$uid0" || ok "  无其它 UID 0 账户"
@@ -6995,36 +6929,34 @@ security_status() {
   elif firewalld_active; then ok "  firewalld 已启用"
   else warn "  未检测到 UFW / firewalld"; fi
   if auto_updates_on; then
-    local uu_at; uu_at=$(uu_current_at)
-    local uu_rb; uu_rb=$(uu_reboot_at)
-    ok "  自动$( ((IS_ALPINE)) && echo 更新 || echo 安全更新)已开启（$([[ -n $uu_at ]] && echo "每天 $uu_at" || echo "apt 默认时间")，$([[ -n $uu_rb ]] && echo "需要时 $uu_rb 自动重启" || echo "不自动重启")）"
-  else warn "  自动安全更新未开启"; fi
+    ok "  自动更新已开启"
+  else warn "  自动更新未开启"; fi
   [[ -f $SYSCTL_FILE ]] && ok "  sysctl 加固已应用" || warn "  sysctl 未加固"
   if command -v docker >/dev/null; then
-    docker_ufw_enabled && ok "  Docker 端口已受 UFW 管控" || warn "  Docker 发布的端口绕过 UFW（对公网全开）"
+    docker_ufw_enabled && ok "  Docker 端口已受 UFW 管控" || warn "  Docker 端口绕过了 UFW"
   fi
   if notify_enabled; then
     notify_load
-    ok "  Telegram 通知已启用（登录 $([[ $TG_LOGIN == 1 ]] && echo 开 || echo 关)，告警 $([[ $TG_ALERT == 1 ]] && echo 开 || echo 关)，开机 $([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)，每日摘要 $([[ $TG_DAILY == 1 ]] && echo 开 || echo 关)）"
+    ok "  Telegram 通知已启用"
   else info "  Telegram 通知未启用"; fi
   [[ -f /var/run/reboot-required ]] && warn "  有更新需要重启生效"
-  info "  拥塞控制：$(cc_now)$([[ -n $(bbr_profile) ]] && echo "（$(bbr_profile_name "$(bbr_profile)")）")，内核 $(uname -r)"
+  info "  拥塞控制：$(cc_now)$([[ -n $(bbr_profile) ]] && echo "（$(bbr_profile_name "$(bbr_profile)")）")"
   local sw_mb
   sw_mb=$(awk '/^SwapTotal:/ {print int($2 / 1024)}' /proc/meminfo)
-  if ((sw_mb > 0)); then info "  Swap ${sw_mb} MB（内存 $(mem_mb) MB，swappiness $(sysctl -n vm.swappiness 2>/dev/null)）"
-  else warn "  未配置 Swap（内存 $(mem_mb) MB，菜单 27 可自动设置）"; fi
+  if ((sw_mb > 0)); then info "  Swap ${sw_mb} MB"
+  else warn "  没有 Swap（菜单 27）"; fi
   if ! v6_stack || v6_disabled; then info "  IPv6 已禁用"
-  else info "  IPv6 已启用，$(gai_v4_first && echo "IPv4 优先" || echo "默认优先级")"; fi
+  else info "  IPv6 已启用"; fi
   if ((IS_ALPINE)) && grep -q '# server-harden:' "$CRONTAB" 2>/dev/null && ! pidof crond &>/dev/null; then
-    warn "  crond 未运行，Telegram 告警 / 每日摘要 / 自动更新不会执行（rc-service crond start）"
+    warn "  crond 未运行，定时任务不会执行"
   fi
   if et_installed; then
     et_load
-    et_active && ok "  EasyTier 运行中（网络 $ET_NAME，private_mode）" || warn "  EasyTier 已安装但未运行"
+    et_active && ok "  EasyTier 运行中" || warn "  EasyTier 已安装但未运行"
   fi
   if ld_installed; then
     ld_load
-    ld_active && ok "  落地机 / 直连节点 sing-box 运行中（$(ld_summary)）" || warn "  落地机 / 直连节点已安装但未运行"
+    ld_active && ok "  sing-box 节点运行中" || warn "  sing-box 节点未运行"
   fi
 
   if ssh_log_ok; then
@@ -7036,7 +6968,7 @@ security_status() {
       awk '{for(i=1;i<=NF;i++){if($i=="Accepted")m=$(i+1); if($i=="for")u=$(i+1); if($i=="from")ip=$(i+1)}
             printf "    %s  %-10s %-10s %s\n", substr($1,1,19), u, m, ip}'
   else
-    info "  没有 journald / syslog，无法统计 SSH 登录（Alpine：rc-update add syslog boot && rc-service syslog start）"
+    info "  没有系统日志，无法统计 SSH 登录"
   fi
   echo "${C_W}监听端口${C_0}"
   ss -Htulnp 2>/dev/null | awk '{split($5,a,":"); printf "    %-4s %-28s %s\n", $1, $5, $7}' | sort -u
@@ -7045,17 +6977,13 @@ security_status() {
 # ---------- 22. 一键加固 ----------
 wizard() {
   title "一键加固向导"
-  cat <<'EOF'
-  步骤：添加公钥 → 改 SSH 端口 → 关闭密码登录 → SSH 加固 → (登录确认)
-        → Fail2ban → UFW → 自动更新 → sysctl → Swap → 日志上限 → 修改 root 密码 → 登录通知
-  每一步都可跳过；SSH 相关修改合并为一次重启 + 一次登录确认。
-EOF
+  echo "  公钥 → SSH → Fail2ban → UFW → 自动更新 → 内核参数 → Swap → 日志 → 密码 → 通知，每步可跳过"
   confirm "开始？" Y || return
 
   if (($(key_count) == 0)); then
     warn "root 还没有公钥"
     add_pubkeys
-  elif confirm "root 已有 $(key_count) 个公钥，是否再添加？" N; then
+  elif confirm "已有 $(key_count) 个公钥，再添加？" N; then
     add_pubkeys
   fi
   local have_key=0
@@ -7070,11 +6998,11 @@ EOF
       while port_used_by_other "$new"; do new=$(shuf -i 20000-60999 -n1); done
     fi
     if ! [[ $new =~ ^[0-9]+$ ]] || ((new < 1 || new > 65535)) || port_used_by_other "$new"; then
-      err "端口无效或被占用，跳过改端口"; new=""
+      err "端口无效或被占用，跳过"; new=""
     fi
   fi
   if ((have_key)); then
-    confirm "关闭密码登录（仅允许密钥）？" Y && do_pwd=1
+    confirm "关闭密码登录？" Y && do_pwd=1
   else
     warn "没有公钥，跳过关闭密码登录"
   fi
@@ -7084,12 +7012,12 @@ EOF
     txn_begin
     if [[ -n $new ]]; then
       comment_foreign_ports; set_opt Port "$new"; fw_allow_port "$new"
-      warn "如有云厂商安全组，请现在放行 TCP $new"
+      warn "安全组记得放行 TCP $new"
     fi
     ((do_pwd)) && stage_disable_password
     ((do_hard)) && stage_ssh_hardening
     if ! txn_apply 1; then
-      err "SSH 修改未保留，向导终止（其余步骤未执行）"; return 1
+      err "SSH 修改未保留，向导终止"; return 1
     fi
     [[ -n $new ]] && f2b_sync_port
   fi
@@ -7098,19 +7026,19 @@ EOF
   confirm "配置 UFW 防火墙？" Y && setup_ufw
   if [[ -n $new ]] && ufw_active; then
     for p in $cur; do
-      [[ $p != "$new" ]] && confirm "从 UFW 删除旧 SSH 端口 $p？" Y && fw_remove_port "$p"
+      [[ $p != "$new" ]] && confirm "关闭旧端口 $p？" Y && fw_remove_port "$p"
     done
   fi
   confirm "开启自动安全更新？" Y && setup_auto_updates
-  confirm "内核网络参数加固？" Y && setup_sysctl
+  confirm "加固内核参数？" Y && setup_sysctl
   if ! in_container && ! swapon --show --noheadings 2>/dev/null | grep . >/dev/null; then
-    confirm "没有 Swap，按内存与硬盘自动创建？" Y && swap_auto
+    confirm "创建 Swap？" Y && swap_auto
   fi
   if jd_available && [[ ! -s $JD_DROPIN ]]; then
-    confirm "按硬盘大小限制系统日志（journald）占用，约 $(jd_recommend_mb) MB？" Y && jd_auto
+    confirm "限制日志大小为 $(jd_recommend_mb) MB？" Y && jd_auto
   fi
   confirm "修改 root 密码？" Y && change_root_password
-  confirm "配置 Telegram 通知（SSH 登录 / 异常告警 / 开机 / 每日摘要）？" N && notify_menu
+  confirm "配置 Telegram 通知？" N && notify_menu
   security_status
 }
 
@@ -7156,7 +7084,7 @@ ri_preflight() {
   avail=$(df -BM --output=avail /boot | tail -n1 | tr -dc 0-9)
   ((avail >= 200)) || ri_die "/boot 剩余 ${avail}M，至少需要 200M 存放安装器"
   mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-  ((mem >= 768)) || warn "内存 ${mem}M，安装器可能进入低内存模式；低于 512M 可能失败"
+  ((mem >= 768)) || warn "内存 ${mem}M 偏小，低于 512M 可能失败"
 
   local need=() p
   command -v curl >/dev/null || need+=(curl)
@@ -7235,7 +7163,7 @@ ri_collect() {
     "SSH 端口" "$CUR_PORT"
   local others
   others=$(lsblk -dnpo NAME,TYPE | awk -v d="$DISK" '$2=="disk" && $1!=d && $1!~/zram/{print $1}' | paste -sd' ')
-  [[ -n $others ]] && warn "还有其它磁盘：$others（不会被动它们，只重装 $DISK）"
+  [[ -n $others ]] && warn "还有其它磁盘：$others（不会动）"
 
   title "新系统配置"
   ri_ask HOST "主机名" "$(hostname -s)"
@@ -7243,18 +7171,18 @@ ri_collect() {
 
   local def=1
   ((DYN4)) || def=2
-  echo "  网络：1) DHCP   2) 静态（沿用当前 $ADDR4 / $GW4）"
+  echo "  网络：1) DHCP  2) 静态（$ADDR4）"
   ri_ask NET_MODE "选择" "$def"
   if [[ $NET_MODE == 2 ]]; then
     NET_MODE=static
     ri_gw_in_subnet "$ADDR4" "$GW4" ||
-      warn "网关 $GW4 不在 $ADDR4 子网内（点对点 /32 配置），安装器静态配置可能失败；商家支持 DHCP 的话建议选 1"
+      warn "网关不在子网内，静态配置可能失败，建议选 1"
     ri_ask DNS "DNS（空格分隔）" "1.1.1.1 8.8.8.8"
   else
     NET_MODE=dhcp
   fi
 
-  echo "  root 密码：1) 随机生成 20 位（默认）  2) 手动输入"
+  echo "  root 密码：1) 随机  2) 手动"
   local c p2
   ri_ask c "选择" 1
   if [[ $c == 2 ]]; then
@@ -7305,15 +7233,15 @@ ri_collect() {
 
   title "确认"
   printf "    %-14s %s\n" "安装" "Debian 13 ($RI_SUITE) $ARCH，最小系统 + SSH" \
-    "清空磁盘" "${C_R}$DISK${C_0}（整盘重新分区：EFI(如需) + / + swap）" \
+    "清空磁盘" "${C_R}$DISK${C_0}" \
     "主机名" "$HOST" \
     "网络" "$([[ $NET_MODE == static ]] && echo "静态 $ADDR4 网关 $GW4 DNS $DNS" || echo DHCP)${ADDR6:+；IPv6 $ADDR6}" \
     "SSH" "端口 $SSH_PORT，公钥 $nkeys 个，密码登录 $PW_AUTH" \
     "时区 / 镜像" "$TZ_NEW / $MIRROR" \
     "BBR" "$( ((BBR)) && echo 开启 || echo 不变)"
   echo
-  echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先存入密码管理器（VNC 救援也用它）"
-  [[ $SSH_PORT != "$CUR_PORT" ]] && warn "SSH 端口变化：请先在云厂商安全组放行 TCP $SSH_PORT"
+  echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先保存好"
+  [[ $SSH_PORT != "$CUR_PORT" ]] && warn "SSH 端口变了，安全组记得放行 TCP $SSH_PORT"
   echo
   local yes
   read -rp "确认清空 $DISK 并重装，请输入大写 YES: " yes
@@ -7525,7 +7453,7 @@ EOF
   grep -F -- "--id $RI_ENTRY" /boot/grub/grub.cfg >/dev/null || { rm -f "$RI_GRUB"; update-grub &>/dev/null; ri_die "GRUB 启动项未生成"; }
   grub-reboot "$RI_ENTRY" || ri_die "grub-reboot 失败"
   grub-editenv list 2>/dev/null | grep "next_entry=$RI_ENTRY" >/dev/null || ri_die "设置下次启动项失败"
-  ok "已添加 GRUB 启动项，仅下一次启动进入安装器"
+  ok "已设置下次启动进入安装器"
 }
 
 ri_cancel() {
@@ -7535,7 +7463,7 @@ ri_cancel() {
   rm -rf "$RI_WORK"
   grub-editenv - unset next_entry 2>/dev/null
   update-grub &>/dev/null
-  ok "已撤销重装准备，下次启动仍是当前系统"
+  ok "已撤销重装"
 }
 
 reinstall_debian13() (
@@ -7582,7 +7510,7 @@ ensure_sb() {
   ld_installed || return 0
   [[ -x $SB_SHORTCUT ]] && sb_ours && [[ $(<"$SB_SHORTCUT") == "$(sb_script)" ]] && return 0
   if [[ -e $SB_SHORTCUT ]] && ! sb_ours; then
-    [[ ${1:-} == quiet ]] || warn "$SB_SHORTCUT 已被其它程序占用，未安装快捷命令 sb（可用 v nat）"
+    [[ ${1:-} == quiet ]] || warn "sb 已被占用，改用 v nat"
     return 0
   fi
   local fresh=1
@@ -7590,7 +7518,7 @@ ensure_sb() {
   if ! (umask 022; sb_script >"$SB_SHORTCUT") || ! chmod 755 "$SB_SHORTCUT"; then
     warn "安装快捷命令 sb 失败"; return 0
   fi
-  ((fresh)) && ok "已安装快捷命令：以后在终端输入 ${C_W}sb${C_0} 直达节点管理（sb --info 打印节点链接）"
+  ((fresh)) && ok "已安装快捷命令 ${C_W}sb${C_0}（节点管理）"
   return 0
 }
 sb_remove() { sb_ours && rm -f "$SB_SHORTCUT"; return 0; }
@@ -7601,7 +7529,7 @@ ensure_shortcut() {
   ensure_sb quiet
   launcher_ok && return 0
   if [[ -e $SHORTCUT ]] && ! launcher_ours; then
-    warn "$SHORTCUT 已被其它程序占用，未安装快捷命令"; return 1
+    warn "v 已被其它程序占用"; return 1
   fi
   command -v curl >/dev/null || pkg_install curl || return 1
   local tmp fresh=1
@@ -7612,22 +7540,22 @@ ensure_shortcut() {
     # 改名前的缓存：新缓存还没有时改名接上（保证升级后断网仍能用），否则直接删
     if [[ -s $SCRIPT_CACHE ]]; then rm -f "$SCRIPT_CACHE_OLD"; else mv -f "$SCRIPT_CACHE_OLD" "$SCRIPT_CACHE" 2>/dev/null; fi
   else
-    rm -f "$tmp"; warn "快捷命令下载失败（$LAUNCHER_URL），下次进入菜单再试"; return 1
+    rm -f "$tmp"; warn "快捷命令下载失败，下次再试"; return 1
   fi
-  ((fresh)) && ok "已安装快捷命令：以后在终端输入 ${C_W}v${C_0} 即可打开菜单（自动使用最新版；v nat 直达落地机 / 直连节点）"
+  ((fresh)) && ok "已安装快捷命令 ${C_W}v${C_0}"
   return 0
 }
 
 shortcut_menu() {
   title "快捷命令 v"
   if [[ -x $SHORTCUT ]] && launcher_ours; then
-    ok "已安装：$SHORTCUT（$LAUNCHER_URL）"
-    sb_ours && ok "已安装：$SB_SHORTCUT（直达节点管理）"
+    ok "已安装：$SHORTCUT"
+    sb_ours && ok "已安装：$SB_SHORTCUT"
     confirm "移除快捷命令？" N || return
     sb_remove
     rm -f "$SHORTCUT" "$SCRIPT_CACHE" "$SCRIPT_CACHE_OLD" "$STATE_DIR/nat-node.sh"
     touch "$SHORTCUT_DISABLED"
-    ok "已移除（之后不会再自动安装，可在此菜单重新安装）"
+    ok "已移除"
   else
     rm -f "$SHORTCUT_DISABLED"
     ensure_shortcut
@@ -7673,14 +7601,14 @@ swap_disk_cap_mb() {
 swap_show() {
   local mem foreign ours
   mem=$(mem_mb) foreign=$(swap_foreign_mb) ours=$(swap_ours_mb)
-  info "内存 ${mem} MB，根分区可用 $(df -Pm / | awk 'NR == 2 {print $4}') MB，swappiness $(sysctl -n vm.swappiness 2>/dev/null)"
+  info "内存 ${mem} MB，磁盘可用 $(df -Pm / | awk 'NR == 2 {print $4}') MB"
   if swapon --show --noheadings 2>/dev/null | grep . >/dev/null; then
     swapon --show=NAME,TYPE,SIZE,USED 2>/dev/null | sed 's/^/    /'
   else
     info "当前没有 swap"
   fi
-  ((ours > 0)) && info "其中 $SWAP_FILE（${ours} MB）由本脚本管理"
-  ((foreign > 0)) && info "非本脚本的 swap 共 ${foreign} MB，不会改动"
+  ((ours > 0)) && info "本脚本的 swap：${ours} MB"
+  ((foreign > 0)) && info "其它 swap：${foreign} MB（不动）"
   return 0
 }
 
@@ -7691,10 +7619,10 @@ swap_remove_ours() {
     used=$(swapon --show=NAME,USED --bytes --noheadings | awk -v f="$SWAP_FILE" '$1 == f {print int($2 / 1048576)}')
     avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
     if ((used + 256 > avail)); then
-      err "swap 已用 ${used} MB，可用内存只有 ${avail} MB，现在关闭会触发 OOM，请先释放内存"
+      err "内存不够放回 swap 里的 ${used} MB，现在关闭会 OOM"
       return 1
     fi
-    info "关闭 $SWAP_FILE（已用 ${used} MB，回写内存中）..."
+    info "关闭 swap..."
     swapoff "$SWAP_FILE" || { err "swapoff 失败"; return 1; }
   fi
   rm -f "$SWAP_FILE"
@@ -7706,15 +7634,15 @@ swap_create() {  # MB
   swap_remove_ours || return 1
   fs=$(stat -f -c %T / 2>/dev/null)
   case $fs in
-    zfs|tmpfs|overlay*|nfs*) err "根分区文件系统是 $fs，不支持 swap 文件"; return 1 ;;
+    zfs|tmpfs|overlay*|nfs*) err "$fs 不支持 swap 文件"; return 1 ;;
   esac
-  info "创建 ${mb} MB 的 $SWAP_FILE（$fs）..."
+  info "创建 ${mb} MB swap..."
   : >"$SWAP_FILE" && chmod 600 "$SWAP_FILE"
   # btrfs 上的 swap 文件必须关闭写时复制，且要在写入数据前设置
   [[ $fs == btrfs ]] && chattr +C "$SWAP_FILE" 2>/dev/null
   if ! fallocate -l "${mb}M" "$SWAP_FILE" 2>/dev/null; then
     dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$mb" status=none ||
-      { err "写入 swap 文件失败（硬盘空间不足？）"; rm -f "$SWAP_FILE"; return 1; }
+      { err "写入 swap 失败"; rm -f "$SWAP_FILE"; return 1; }
   fi
   if ! mkswap "$SWAP_FILE" >/dev/null || ! swapon "$SWAP_FILE" 2>/dev/null; then
     # 部分文件系统不接受 fallocate 预分配的空洞，退回 dd 再试一次
@@ -7722,13 +7650,13 @@ swap_create() {  # MB
     [[ $fs == btrfs ]] && chattr +C "$SWAP_FILE" 2>/dev/null
     if ! dd if=/dev/zero of="$SWAP_FILE" bs=1M count="$mb" status=none || ! mkswap "$SWAP_FILE" >/dev/null ||
        ! swapon "$SWAP_FILE"; then
-      err "启用 swap 失败（容器虚拟化或文件系统不支持）"; swapoff "$SWAP_FILE" 2>/dev/null; rm -f "$SWAP_FILE"; return 1
+      err "启用 swap 失败（容器常见）"; swapoff "$SWAP_FILE" 2>/dev/null; rm -f "$SWAP_FILE"; return 1
     fi
   fi
   echo "$SWAP_FILE none swap sw 0 0  # server-harden" >>/etc/fstab
   # Alpine：fstab 里的 swap 由 OpenRC 的 swap 服务在开机时挂载
   ((IS_ALPINE)) && rc-service --exists swap 2>/dev/null && ! svc_enabled swap && svc_enable swap boot
-  ok "已启用 ${mb} MB swap，开机自动挂载"
+  ok "已启用 ${mb} MB swap"
 }
 
 # 小内存机器更依赖 swap 兜底，但仍尽量让进程留在内存里
@@ -7746,16 +7674,16 @@ swap_auto() {
   cap=$(swap_disk_cap_mb)
   mb=$((want - foreign))
   if ((mb <= 0)); then
-    ok "已有 ${foreign} MB 非本脚本的 swap，达到推荐的 ${want} MB，无需再建"
+    ok "已有 ${foreign} MB swap，够用了"
     return 0
   fi
   if ((mb > cap)); then
-    warn "推荐 ${mb} MB，但硬盘只允许 ${cap} MB（可用空间的 25%，且留 2G 给系统）"
+    warn "磁盘空间有限，最多 ${cap} MB"
     mb=$cap
   fi
   mb=$((mb / 128 * 128))
-  ((mb >= 256)) || { err "硬盘空间不足，至少要能放下 256 MB 的 swap"; return 1; }
-  info "内存 ${mem} MB → 推荐 swap 总量 ${want} MB$( ((foreign > 0)) && echo "（已有 ${foreign} MB）")，本次创建 ${mb} MB"
+  ((mb >= 256)) || { err "磁盘空间不足 256 MB"; return 1; }
+  info "将创建 ${mb} MB swap"
   [[ $(swap_ours_mb) == "$mb" ]] && swapon --show=NAME --noheadings 2>/dev/null | grep -qxF "$SWAP_FILE" &&
     { ok "$SWAP_FILE 已是 ${mb} MB，无需调整"; swap_set_swappiness "$( ((mem < 2048)) && echo 20 || echo 10)"; return 0; }
   confirm "继续？" Y || return 0
@@ -7766,10 +7694,10 @@ swap_auto() {
 swap_custom() {
   local v cap
   cap=$(swap_disk_cap_mb)
-  read -rp "swap 文件大小 MB（硬盘建议上限 ${cap}）: " v
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 128)) || { err "请输入不小于 128 的整数"; return 1; }
+  read -rp "大小 MB（建议 ≤${cap}）: " v
+  [[ $v =~ ^[0-9]+$ ]] && ((v >= 128)) || { err "至少 128"; return 1; }
   local avail=$(( $(df -Pm / | awk 'NR == 2 {print $4}') + $(swap_ours_mb) ))
-  ((v + 1024 <= avail)) || { err "根分区可用 ${avail} MB，放不下 ${v} MB 并留 1G 余量"; return 1; }
+  ((v + 1024 <= avail)) || { err "磁盘空间不够"; return 1; }
   ((v > cap)) && { warn "超过建议上限 ${cap} MB"; confirm "仍然创建？" N || return 0; }
   swap_create "$v" || return 1
   swap_set_swappiness "$( (($(mem_mb) < 2048)) && echo 20 || echo 10)"
@@ -7782,9 +7710,9 @@ swap_menu() {
   fi
   swap_show
   echo
-  ui_item 1 "自动设置（按内存与硬盘空间计算大小）"
+  ui_item 1 "自动设置"
   ui_item 2 "自定义大小"
-  ui_item 3 "删除本脚本创建的 swap 文件"
+  ui_item 3 "删除 swap"
   local c
   ui_prompt c
   case $c in
@@ -7792,7 +7720,7 @@ swap_menu() {
     2) swap_custom ;;
     3)
       if ! swap_ours && [[ ! -f $SWAP_SYSCTL ]]; then info "没有本脚本创建的 swap"; return 0; fi
-      confirm "关闭并删除 $SWAP_FILE？" N || return 0
+      confirm "删除 swap？" N || return 0
       swap_remove_ours && rm -f "$SWAP_SYSCTL" && sysctl -qw vm.swappiness=60 vm.vfs_cache_pressure=100 &>/dev/null &&
         ok "已删除，swappiness 恢复为 60" ;;
   esac
@@ -7821,11 +7749,11 @@ jd_current() { sed -n 's/^SystemMaxUse=//p' "$JD_DROPIN" 2>/dev/null; }
 jd_usage() { journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[BKMGT]' | tail -1; }
 
 jd_show() {
-  info "日志分区 $(df -Ph "$(jd_dir)" | awk 'NR == 2 {print $2}')，journald 当前占用 $(jd_usage)"
+  info "日志占用 $(jd_usage)"
   if [[ -s $JD_DROPIN ]]; then
-    info "上限：$(jd_current)（$JD_DROPIN）"
+    info "上限：$(jd_current)"
   else
-    info "上限：系统默认（分区的 10%，最多 4G）"
+    info "上限：系统默认"
   fi
 }
 
@@ -7847,16 +7775,16 @@ CONF
 jd_auto() { jd_available || return 0; jd_apply "$(jd_recommend_mb)"; }
 
 jd_menu() {
-  title "日志大小上限（journald）"
+  title "日志大小上限"
   if ! jd_available; then
-    info "本机没有 systemd-journald（Alpine 等），无需设置"
+    info "本机没有 journald，无需设置"
     return 0
   fi
   jd_show
   local rec c v
   rec=$(jd_recommend_mb)
   echo
-  ui_item 1 "按硬盘自动设置（推荐 ${rec} MB）"
+  ui_item 1 "自动（${rec} MB）"
   ui_item 2 "自定义上限"
   ui_item 3 "恢复系统默认"
   ui_prompt c
@@ -7902,23 +7830,23 @@ menu_items() {
 @网络
 16||bbr_menu|BBR 拥塞控制|
 17|--ipv6|ipv6_menu|IPv4 / IPv6 管理|IPv4 优先 / IPv6 管理
-18|--easytier|easytier_menu|EasyTier 组网|EasyTier 私有组网 / 中继管理
-19|--xui|xui_menu|3x-ui|3x-ui（Reality，可选 Nginx 伪装站 + 订阅）
+18|--easytier|easytier_menu|EasyTier 组网|EasyTier 组网
+19|--xui|xui_menu|3x-ui|3x-ui 面板
 20||landing_menu|落地 / 直连 / 中转节点|
-|--landing|cli_landing||落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2），同 v nat
-|--landing-info|cli_landing_info||打印节点链接 / 中转机配置，同 v nat --info
-|--relay|cli_relay||本机作中转：粘贴上游落地机 ss:// 链接，部署 sing-box 中转
-|--route|cli_route||分流：v --route '规则'（在 sh.vauntlek.cc/route 生成），不带规则打开分流管理
+|--landing|cli_landing||节点管理，同 v nat
+|--landing-info|cli_landing_info||打印节点链接，同 v nat --info
+|--relay|cli_relay||本机作中转
+|--route|cli_route||分流规则：v --route '规则'
 @其它
 21|--status|security_status|安全状态检查|仅输出安全状态
 22||wizard|一键加固向导|
 23|--rollback|rollback_menu|回滚 SSH 配置|
 @系统
 24|--reinstall|reinstall_debian13|重装 Debian 13$( ((IS_ALPINE)) && echo "（不可用）")|重装为 Debian 13（清空系统盘）
-25|--reinstall-cancel|ri_cancel|撤销重装|撤销已准备的重装
+25|--reinstall-cancel|ri_cancel|撤销重装|
 26||shortcut_menu|快捷命令 v|
-27|--swap|swap_menu|Swap 虚拟内存|Swap 虚拟内存（按内存与硬盘自动定大小）
-28|--journald|jd_menu|日志大小上限|journald 日志占用上限（按硬盘大小自动设定）
+27|--swap|swap_menu|Swap 虚拟内存|
+28|--journald|jd_menu|日志大小上限|
 EOF
 }
 
@@ -8064,7 +7992,7 @@ menu_header() {
   local a b
   menu_status a b
   if [[ -n $b ]]; then echo " $a"; echo " $b"; else echo " $a"; fi
-  [[ -e $RI_GRUB ]] && echo " ${C_R}已准备重装：下次重启将清空系统盘（菜单 25 撤销）${C_0}"
+  [[ -e $RI_GRUB ]] && echo " ${C_R}下次重启将重装系统（菜单 25 撤销）${C_0}"
   return 0
 }
 

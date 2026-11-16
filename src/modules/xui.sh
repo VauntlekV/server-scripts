@@ -94,13 +94,13 @@ valid_domain() { [[ $1 =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za
 xui_check_dns() {
   local addrs mine a
   addrs=$(resolve_addrs "$1")
-  [[ -n $addrs ]] || { err "$1 没有解析记录，请先添加 A / AAAA 记录指向本机"; return 1; }
+  [[ -n $addrs ]] || { err "$1 没有解析记录，请先指向本机"; return 1; }
   mine=$(ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')
   for a in $addrs; do grep -qxF "$a" <<<"$mine" && return 0; done
   mine=$(net_probe 4; net_probe 6)
-  for a in $addrs; do grep -qxiF "$a" <<<"$mine" && { ok "$1 解析到本机公网 IP $a"; return 0; }; done
-  warn "$1 解析到 $(paste -sd' ' <<<"$addrs")，与本机网卡和公网出口 IP${mine:+（$(paste -sd' ' <<<"$mine")）}都对不上"
-  warn "若开了 Cloudflare 代理（橙色云朵）必须关掉，Reality 和证书签发都需要直连；端口转发的 NAT 机器可继续"
+  for a in $addrs; do grep -qxiF "$a" <<<"$mine" && { ok "$1 已解析到本机"; return 0; }; done
+  warn "$1 解析到 $(paste -sd' ' <<<"$addrs")，不是本机"
+  warn "Cloudflare 小黄云要关掉；NAT 机可忽略"
   confirm "继续？" N
 }
 
@@ -231,7 +231,7 @@ $list</ul>" "$name" >"$tmp/index.html"
   rm -rf "$dir"
   mkdir -p "${dir%/*}"
   mv "$tmp" "$dir"
-  ok "已生成伪装站「$name」：$dir（可整个换成自己的静态站）"
+  ok "已生成伪装站「$name」：$dir"
 }
 
 # ---- nginx ----
@@ -353,14 +353,14 @@ xui_certbot_renew_cron() {
 }
 
 xui_issue_cert() {
-  [[ -s $(xui_cert)/fullchain.pem ]] && { xui_certbot_renew_cron; ok "已有 $XUI_DOMAIN 的证书，certbot 会自动续期"; return 0; }
-  info "用 certbot 申请 $XUI_DOMAIN 的证书（HTTP-01，需公网 80 端口可达）..."
+  [[ -s $(xui_cert)/fullchain.pem ]] && { xui_certbot_renew_cron; ok "已有 $XUI_DOMAIN 证书，会自动续期"; return 0; }
+  info "申请 $XUI_DOMAIN 证书（需 80 端口可达）..."
   # Let's Encrypt 已停发到期提醒邮件，不注册邮箱；续期由 certbot.timer（Alpine 为 cron）完成，续期后 reload nginx
   certbot certonly --webroot -w "$XUI_ACME" -d "$XUI_DOMAIN" --cert-name "$XUI_DOMAIN" \
     --non-interactive --agree-tos --register-unsafely-without-email \
     --deploy-hook "$(has_systemd && echo "systemctl reload nginx" || echo "rc-service nginx reload")" 2>&1 | sed 's/^/    /'
   [[ -s $(xui_cert)/fullchain.pem ]] ||
-    { err "证书申请失败：检查域名解析、云厂商安全组是否放行 80，以及上面的 certbot 输出"; return 1; }
+    { err "证书申请失败：检查域名解析和 80 端口"; return 1; }
   xui_certbot_renew_cron
   ok "证书已签发"
 }
@@ -401,7 +401,7 @@ xui_install_bin() {
   chmod +x "$tmp/x-ui/x-ui" "$tmp/x-ui/bin/"xray-* 2>/dev/null
   # Alpine：二进制若动态链接 glibc，装 gcompat 兼容层再试
   if ! "$tmp/x-ui/x-ui" -v &>/dev/null && ((IS_ALPINE)); then
-    info "x-ui 无法直接在 musl 上运行，安装 gcompat 兼容层后重试"
+    info "安装 gcompat 后重试（musl 兼容）"
     pkg_install gcompat
   fi
   if ! "$tmp/x-ui/x-ui" -v &>/dev/null; then
@@ -415,7 +415,7 @@ xui_install_bin() {
   if ! mv "$tmp/x-ui" "$XUI_DIR"; then
     rm -rf "$XUI_DIR" "$tmp"
     [[ -d $XUI_DIR.old ]] && mv "$XUI_DIR.old" "$XUI_DIR" && svc_start "$XUI_UNIT"
-    err "安装失败（磁盘空间不足？），已恢复原版本"; return 1
+    err "安装失败，已恢复原版本"; return 1
   fi
   rm -rf "$tmp" "$XUI_DIR.old"
   if ((IS_ALPINE)); then
@@ -476,8 +476,7 @@ xui_apply_settings() {
     done
     mig=1
     fw_allow_port "$XUI_SUB_PUB" 3x-ui-sub
-    info "订阅改走单独的端口 $XUI_SUB_PUB（不经过 443）；如有云厂商安全组请放行 TCP $XUI_SUB_PUB"
-    info "Reality Target 仍指向本机时，旧的 443 订阅地址也继续可用"
+    info "订阅改走端口 $XUI_SUB_PUB，安全组记得放行"
   fi
   if ((mig)); then
     xui_save
@@ -566,7 +565,7 @@ xui_rules_apply() {
   local new tpl cfg out
   [[ $1 == on ]] && new=$(xui_block_rules) || new='[]'
   tpl=$(xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';")
-  [[ -n $tpl ]] || { err "库里没有 Xray 模板：先在面板「Xray 配置」里保存一次"; return 1; }
+  [[ -n $tpl ]] || { err "没有 Xray 模板，先在面板「Xray 配置」保存一次"; return 1; }
   tpl=$(jq -c --argjson new "$new" "$XUI_RULES_JQ" <<<"$tpl") || { err "处理 Xray 模板失败"; return 1; }
   if [[ -s $XUI_DIR/bin/config.json ]]; then
     cfg=$(mktemp --suffix=.json)   # xray 按扩展名判断配置格式
@@ -640,8 +639,8 @@ EOF
 xui_rules_status() {
   local n f
   n=$(xui_rules_count)
-  info "拦截规则：$( ((n > 0)) && echo "已加 $n 条（与面板里已有的相同规则不重复）" || echo 未开启)"
-  info "规则库自动更新：$([[ -x $XUI_GEO_UPDATER ]] && echo "开（每周，北京时间凌晨 $XUI_GEO_AT 前后）" || echo 关)$(
+  info "拦截规则：$( ((n > 0)) && echo "$n 条" || echo 未开启)"
+  info "规则库自动更新：$([[ -x $XUI_GEO_UPDATER ]] && echo "每周" || echo 关)$(
     [[ -f $XUI_GEO_STAMP ]] && echo "，上次 $(date -r "$XUI_GEO_STAMP" '+%F %H:%M')")"
   for f in geoip geosite geoip_IR geosite_IR; do
     [[ -f $XUI_DIR/bin/$f.dat ]] && echo "    $f.dat  $(date -r "$XUI_DIR/bin/$f.dat" +%F)  $(du -h "$XUI_DIR/bin/$f.dat" | cut -f1)"
@@ -652,14 +651,14 @@ xui_rules_status() {
 xui_rules_enable() {
   pkg_install curl jq sqlite3 || return 1
   xui_geo_timer on || return 1
-  info "先更新一次规则库（约 50 MB，有变化会重启 x-ui）…"
+  info "更新规则库（约 50 MB）…"
   "$XUI_GEO_UPDATER" --force | sed 's/^/    /'
   xui_rules_apply on || return 1
   ok "已开启：拦截规则 $(xui_rules_count) 条，规则库每周自动更新"
 }
 
 xui_rules_menu() {
-  title "拦截规则与规则库自动更新"
+  title "拦截规则"
   cat <<'EOF'
   对所有用户拦截：内网地址、BT、邮件端口（25 / 465 / 587）、恶意软件 / 钓鱼 / 挖矿的域名与 IP，
   后两项列表来自 chocolate4u/Iran-v2ray-rules（3x-ui 自带的 _IR 规则库）。规则库（含 Loyalsoldier 的
@@ -669,7 +668,7 @@ EOF
   echo
   ui_item 1 "开启 / 重新应用"
   ui_item 2 "立即更新规则库"
-  ui_item 3 "关闭（删除本脚本加的规则，停止自动更新）"
+  ui_item 3 "关闭"
   local c
   ui_prompt c
   case $c in
@@ -678,7 +677,7 @@ EOF
       [[ -x $XUI_GEO_UPDATER ]] || { err "未开启自动更新，请先选 1"; return 1; }
       "$XUI_GEO_UPDATER" --force ;;
     3)
-      confirm "删除本脚本加的拦截规则并停止自动更新（会重启 x-ui）？" N || return
+      confirm "删除拦截规则并停止自动更新？" N || return
       xui_rules_apply off && xui_geo_timer off && ok "已关闭" ;;
   esac
 }
@@ -734,16 +733,16 @@ xui_sync_inbound() {
       AND (json_extract(stream_settings, '\$.realitySettings.target') != '$t'
         OR json_extract(stream_settings, '\$.realitySettings.serverNames') != json_array('$XUI_DOMAIN'));
     SELECT changes();")
-  ((${n:-0} > 0)) && warn "已把 443 入站的 Reality Target / SNI 改为 $t / $XUI_DOMAIN，客户端需重新$( ((XUI_SITE)) && echo 拉取订阅 || echo 导入分享链接)"
+  ((${n:-0} > 0)) && warn "443 入站目标已改为 $XUI_DOMAIN，客户端需重新$( ((XUI_SITE)) && echo 更新订阅 || echo 导入链接)"
   return 0
 }
 
 xui_provision() {
   if [[ -n $(xui_inbound_443) ]]; then
-    info "面板里已有 443 入站，跳过自动创建（节点名、流量请在面板里改）"
+    info "已有 443 入站，跳过创建"
     return 0
   fi
-  info "创建 VLESS + Reality 入站与客户端 ..."
+  info "创建 VLESS-Reality 入站 ..."
   xui_token_get || return 1
   local resp keys priv pub sid1 sid2 sid3 uuid subid total body
   resp=$(xui_api GET /server/getNewX25519Cert)
@@ -789,7 +788,7 @@ xui_provision() {
     return 1
   fi
   sleep 2
-  ok "已创建入站「$XUI_REMARK」（443，Reality → $(xui_target)）与客户端 $XUI_CLIENT"
+  ok "已创建入站「$XUI_REMARK」和客户端 $XUI_CLIENT"
 }
 
 # 打印所有客户端的订阅地址（订阅 ID 取自 clients 表）
@@ -797,13 +796,13 @@ xui_sub_links() {
   local rows email sid
   rows=$(xui_sql "SELECT email, sub_id FROM clients WHERE sub_id != '' ORDER BY id;")
   if [[ -z $rows ]]; then
-    echo "  （面板里还没有带订阅 ID 的客户端）"
+    echo "  （还没有客户端）"
     return 0
   fi
   while IFS=$'\t' read -r email sid; do
     echo "  $email"
-    echo "    通用（Clash / Mihomo 自动识别）：$(xui_sub_base)$XUI_SUB_PATH$sid"
-    [[ -n $XUI_CLASH_PATH ]] && echo "    Clash / Mihomo 专用：          $(xui_sub_base)$XUI_CLASH_PATH$sid"
+    echo "    通用：  $(xui_sub_base)$XUI_SUB_PATH$sid"
+    [[ -n $XUI_CLASH_PATH ]] && echo "    Clash： $(xui_sub_base)$XUI_CLASH_PATH$sid"
   done <<<"$rows"
 }
 
@@ -819,7 +818,7 @@ xui_share_links() {
     WHERE i.port=443 AND i.protocol='vless' AND json_valid(i.settings) AND json_valid(i.stream_settings)
       AND json_extract(i.stream_settings, '\$.security')='reality' ORDER BY i.id, c.key;")
   if [[ -z $rows ]]; then
-    echo "  （443 上没有 VLESS + Reality 入站或客户端）"
+    echo "  （443 上没有 VLESS-Reality 入站）"
     return 0
   fi
   jq -r --arg h "$h" '
@@ -829,7 +828,7 @@ xui_share_links() {
     + "&pbk=" + (.r.settings.publicKey // "") + "&sid=" + (.r.shortIds[0] // "")
     + "&spx=" + ((.r.settings.spiderX // "/") | @uri) + "&type=tcp#" + ((.remark + "-" + .email) | @uri)' <<<"$rows"
   [[ $ip =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] &&
-    warn "地址是内网地址：链接里请换成公网 IP / 映射后的端口"
+    warn "内网地址：链接里换成公网 IP 和映射端口"
   return 0
 }
 
@@ -844,24 +843,15 @@ xui_traffic_desc() {
 xui_deploy() {
   title "部署 3x-ui"
   has_init || { err "需要 systemd 或 OpenRC"; return 1; }
-  xui_ours || { err "$XUI_UNIT_FILE 不是本脚本创建的，请先卸载原有的 3x-ui"; return 1; }
+  xui_ours || { err "已有别的 3x-ui，请先卸载"; return 1; }
   if [[ -f /etc/nginx/sites-enabled/default && ! -L /etc/nginx/sites-enabled/default ]]; then
-    warn "/etc/nginx/sites-enabled/default 是手工文件，若它占用 80 default_server，nginx 校验会失败"
+    warn "sites-enabled/default 若占用 80 default_server，nginx 会报错"
   fi
   xui_load
   local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE old_pub=$XUI_SUB_PUB v
   [[ -s $XUI_CONF ]] && { first=0; XUI_OLD_TARGET=$(xui_target); }
-  cat <<'EOF'
-  443 留给 Xray（自动建 VLESS + Reality 入站与客户端）
-  面板只听 127.0.0.1，经 SSH 隧道访问
-    1) 带伪装站：需要自己的域名（已解析到本机）
-       nginx 作 Reality 回落，提供伪装站与订阅
-       订阅走单独的公网端口，不经过 443（改 Target / 加入站不影响订阅）
-       certbot 申请证书（需公网 80 端口）
-    2) 不要伪装站：只填 Reality 目标域名（借用别人的网站）
-       不装 nginx / certbot、不开 80
-       没有订阅，部署完给 vless:// 分享链接
-EOF
+  ui_item 1 "带伪装站（需自己的域名，有订阅）"
+  ui_item 2 "不要伪装站（借用别人的网站，只给链接）"
   local cur_mode=2
   ((XUI_SITE)) && cur_mode=1
   read -rp "选择 [$cur_mode]: " v
@@ -875,7 +865,7 @@ EOF
   [[ $first == 0 && $old_site != "$XUI_SITE" ]] && def_domain=""
 
   if ((XUI_SITE)); then
-    read -rp "伪装站域名（需已解析到本机，如 www.example.com）[${def_domain:-无}]: " v
+    read -rp "伪装站域名 [${def_domain:-无}]: " v
     v=${v:-$def_domain}
     v=${v,,}
     valid_domain "$v" || { err "域名格式不对"; return 1; }
@@ -886,9 +876,9 @@ EOF
   fi
 
   if ((XUI_SITE)); then
-  read -rp "nginx 本机 TLS 端口（Reality 的 Target 填 127.0.0.1:此端口）[$XUI_TLS_PORT]: " v
+  read -rp "nginx 本地端口 [$XUI_TLS_PORT]: " v
   v=${v:-$XUI_TLS_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，且不能是 443）"; return 1; }
+  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，不能是 443）"; return 1; }
   if [[ $v != "$XUI_TLS_PORT" || $first == 1 ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
      ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
     err "端口 $v 已被占用"; return 1
@@ -909,10 +899,10 @@ EOF
   [[ -n $XUI_CLASH_PATH && $XUI_CLASH_PATH != "$XUI_SUB_PATH" ]] || XUI_CLASH_PATH="/$(rand_str 24 'A-Za-z0-9')/"
   if ((XUI_SITE)); then
     [[ -n $XUI_SUB_PUB ]] || XUI_SUB_PUB=$(rand_free_port)
-    read -rp "订阅端口（公网，nginx TLS，不走 443）[$XUI_SUB_PUB]: " v
+    read -rp "订阅端口 [$XUI_SUB_PUB]: " v
     v=${v:-$XUI_SUB_PUB}
     [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT && v != XUI_PANEL_PORT)) ||
-      { err "端口无效（1024-65535，且不能与 443 / nginx 本机端口 / 面板端口相同）"; return 1; }
+      { err "端口无效或与其它端口重复"; return 1; }
     if [[ $v != "$old_pub" ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
        ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
       err "端口 $v 已被占用"; return 1
@@ -924,20 +914,19 @@ EOF
   local has_inbound=""
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
   if [[ -n $has_inbound ]]; then
-    info "面板里已有 443 入站，节点与客户端保持不变（域名 / TLS 端口有变化时自动同步）"
+    info "已有 443 入站，保持不变"
   else
     echo
-    echo "  节点信息（自动创建 VLESS + Reality 入站和一个客户端）"
     [[ -n $XUI_REMARK ]] || XUI_REMARK=$(hostname -s 2>/dev/null)
-    read -rp "节点名称（订阅里显示为「节点名称|🫠剩余流量」）[${XUI_REMARK:-node}]: " v
+    read -rp "节点名称 [${XUI_REMARK:-node}]: " v
     v=${v:-${XUI_REMARK:-node}}
-    [[ $v != *[\|\"\\]* && ${#v} -le 40 ]] || { err "节点名称不能含 | \" \\，且不超过 40 个字符"; return 1; }
+    [[ $v != *[\|\"\\]* && ${#v} -le 40 ]] || { err "节点名称不能含 | \" \\，最多 40 字"; return 1; }
     XUI_REMARK=$v
-    read -rp "客户端名称（面板里的 email，字母数字 . _ - @）[${XUI_CLIENT:-user1}]: " v
+    read -rp "客户端名称 [${XUI_CLIENT:-user1}]: " v
     v=${v:-${XUI_CLIENT:-user1}}
-    [[ $v =~ ^[A-Za-z0-9._@-]{1,32}$ ]] || { err "客户端名称不合法"; return 1; }
+    [[ $v =~ ^[A-Za-z0-9._@-]{1,32}$ ]] || { err "客户端名称只能用字母数字 . _ - @"; return 1; }
     XUI_CLIENT=$v
-    read -rp "流量上限 GB（0 = 不限）[$XUI_TRAFFIC_GB]: " v
+    read -rp "流量上限 GB（0 不限）[$XUI_TRAFFIC_GB]: " v
     v=${v:-$XUI_TRAFFIC_GB}
     [[ $v =~ ^[0-9]{1,6}$ ]] || { err "请输入整数 GB"; return 1; }
     XUI_TRAFFIC_GB=$((10#$v))
@@ -948,7 +937,7 @@ EOF
           . "$NOTIFY_CONF" 2>/dev/null; echo "${TG_BILL_DAY:-1}")
       fi
       ((XUI_RESET_DAY > 0)) || XUI_RESET_DAY=1
-      read -rp "每月流量重置日（1-28，0 = 不自动重置）[$XUI_RESET_DAY]: " v
+      read -rp "每月重置日（0 不重置）[$XUI_RESET_DAY]: " v
       v=${v:-$XUI_RESET_DAY}
       [[ $v =~ ^[0-9]{1,2}$ ]] && ((10#$v <= 28)) || { err "重置日应为 0-28"; return 1; }
       XUI_RESET_DAY=$((10#$v))
@@ -959,10 +948,9 @@ EOF
 
   echo
   if ((XUI_SITE)); then
-    info "伪装站域名 $XUI_DOMAIN，nginx 127.0.0.1:$XUI_TLS_PORT，面板 127.0.0.1:$XUI_PANEL_PORT"
-    info "订阅地址前缀 $(xui_sub_base)$XUI_SUB_PATH（端口 $XUI_SUB_PUB，不经过 443）"
+    info "域名 $XUI_DOMAIN，订阅端口 $XUI_SUB_PUB，面板端口 $XUI_PANEL_PORT"
   else
-    info "Reality 目标 $XUI_DOMAIN:443（不要伪装站），面板 127.0.0.1:$XUI_PANEL_PORT"
+    info "Reality 目标 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
   fi
   [[ -z $has_inbound ]] && info "节点「$XUI_REMARK」，客户端 $XUI_CLIENT，流量 $(xui_traffic_desc)"
   confirm "开始部署？" Y || return
@@ -973,9 +961,9 @@ EOF
     fw_allow_port 443 Xray
     fw_allow_port "$XUI_SUB_PUB" 3x-ui-sub
     [[ -n $old_pub && $old_pub != "$XUI_SUB_PUB" ]] && fw_remove_port "$old_pub"
-    warn "如有云厂商安全组，请放行 TCP 80、443、$XUI_SUB_PUB"
+    warn "安全组记得放行 TCP 80、443、$XUI_SUB_PUB"
 
-    if [[ ! -d $(xui_site) ]] || confirm "$(xui_site) 已存在，重新生成伪装站（覆盖）？" N; then
+    if [[ ! -d $(xui_site) ]] || confirm "伪装站已存在，重新生成？" N; then
       xui_gen_site "$(xui_site)"
     fi
     xui_save
@@ -984,11 +972,11 @@ EOF
     xui_nginx_apply || return 1      # 有证书后加上本机 TLS 站点
     ok "nginx 已就绪"
     [[ -n $old_domain && $old_domain != "$XUI_DOMAIN" && $old_site == 1 ]] &&
-      info "旧域名 $old_domain 的证书与站点目录未删除，不需要可执行：certbot delete --cert-name $old_domain"
+      info "旧域名证书未删，可执行：certbot delete --cert-name $old_domain"
   else
     pkg_install sqlite3 curl jq tar openssl ca-certificates || return 1
     fw_allow_port 443 Xray
-    warn "如有云厂商安全组，请放行 TCP 443"
+    warn "安全组记得放行 TCP 443"
     xui_save
     if [[ -n $old_pub ]]; then
       fw_remove_port "$old_pub"
@@ -998,8 +986,7 @@ EOF
     if [[ $first == 0 && $old_site == 1 && -f $XUI_NGINX ]]; then
       rm -f "$XUI_NGINX"
       svc_active nginx && svc_reload nginx
-      info "已删除本脚本的 nginx 配置；nginx、旧域名 $old_domain 的证书与站点目录保留，80 端口放行未撤销"
-      info "不需要可执行：certbot delete --cert-name $old_domain，并删掉 /var/www/$old_domain"
+      info "已删除 nginx 站点配置；旧证书和 /var/www/$old_domain 保留"
     fi
   fi
 
@@ -1010,10 +997,10 @@ EOF
   if ((fresh)); then
     xui_reset_login
   else
-    info "沿用已有面板数据库与登录账号（忘记密码可在菜单中重置）"
+    info "沿用原面板账号（忘记密码选 4 重置）"
   fi
   xui_provision || return 1
-  confirm "加拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿）并每周自动更新规则库？" Y && xui_rules_enable
+  confirm "开启拦截规则（BT / 邮件 / 恶意网站）？" Y && xui_rules_enable
   xui_info
 }
 
@@ -1022,13 +1009,12 @@ xui_ask_target() {
   local v d=$1
   ld_sni_banned "$d" && d=$LD_SNI_DEFAULT
   command -v curl &>/dev/null || pkg_install curl || return 1
-  echo "  Reality 目标网站：需支持 TLS1.3 + H2；最好选本机附近、不走 Cloudflare 等 CDN 的网站（如当地大学官网）"
   while :; do
-    read -rp "Reality 目标域名 [$d]: " v || return 1
+    read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
     v=${v:-$d}
     v=${v,,}
-    valid_domain "$v" || { err "域名格式不对：$v"; continue; }
-    ld_sni_banned "$v" && { err "不允许使用微软系域名（$v）：用的人太多，特征明显"; continue; }
+    valid_domain "$v" || { err "域名无效：$v"; continue; }
+    ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
     if ld_sni_check "$v"; then
       confirm "使用 $v？" Y && break
       continue
@@ -1046,35 +1032,26 @@ xui_info() {
   ip4=$(local_ip4)
   title "访问方式"
   cat <<EOF
-  面板（只听 127.0.0.1:$XUI_PANEL_PORT，不对公网开放）：
-    在本地电脑执行（保持窗口不关）：
-      ssh -N -L $XUI_PANEL_PORT:127.0.0.1:$XUI_PANEL_PORT -p ${ssh_port:-22} root@${ip4:-<服务器IP>}
-    然后浏览器打开 http://127.0.0.1:$XUI_PANEL_PORT/
-    本地端口被占用时把第一个 $XUI_PANEL_PORT 换成别的端口，浏览器地址同步改
+  面板：本地电脑执行下面命令，再打开 http://127.0.0.1:$XUI_PANEL_PORT/
+    ssh -N -L $XUI_PANEL_PORT:127.0.0.1:$XUI_PANEL_PORT -p ${ssh_port:-22} root@${ip4:-<服务器IP>}
 
 EOF
   if ((XUI_SITE)); then
     cat <<EOF
-  伪装站：$(xui_sub_base)/   站点目录 $(xui_site)
-
-  节点：VLESS + Reality，端口 443，Target $(xui_target)，SNI $XUI_DOMAIN
-    订阅节点名模板 $XUI_REMARK_TPL，流量 $(xui_traffic_desc)
-    Clash / Mihomo 订阅已开启，通用链接会按 User-Agent 自动返回 Clash YAML
-    之后在面板里加的客户端，订阅链接同样使用 $(xui_sub_base)$XUI_SUB_PATH<订阅 ID>
-    订阅走端口 ${XUI_SUB_PUB:-443}，不经过 443 入站：在面板里改 443 入站的 Target / SNI、另加入站都不影响订阅
+  伪装站：$(xui_sub_base)/
+  节点：VLESS-Reality 443，流量 $(xui_traffic_desc)
 EOF
-    title "订阅链接（导入客户端即可使用）"
+    title "订阅链接"
     xui_sub_links
   else
     cat <<EOF
-  节点：VLESS + Reality，端口 443，Target / SNI $XUI_DOMAIN（不要伪装站，无订阅），流量 $(xui_traffic_desc)
-    之后在面板里加的客户端，回到这里（菜单 2）即可看到它的链接
+  节点：VLESS-Reality 443，目标 $XUI_DOMAIN，流量 $(xui_traffic_desc)
 EOF
-    title "分享链接（导入客户端即可使用）"
+    title "分享链接"
     xui_share_links
   fi
   [[ $ip4 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]] &&
-    warn "出口地址是内网地址（NAT 机器），ssh 命令里请换成公网 IP 和映射后的 SSH 端口"
+    warn "NAT 机：ssh 命令里换成公网 IP 和映射端口"
   return 0
 }
 
@@ -1100,59 +1077,59 @@ xui_status() {
 xui_uninstall() {
   title "卸载 3x-ui"
   xui_installed || [[ -f $XUI_NGINX ]] || { info "未部署"; return 0; }
-  xui_ours || { err "$XUI_UNIT_FILE 不是本脚本创建的，未处理"; return 1; }
-  confirm "停止并删除 3x-ui 程序与本脚本的 nginx 配置（如有）？" N || return
+  xui_ours || { err "这个 3x-ui 不是本脚本装的，未处理"; return 1; }
+  confirm "删除 3x-ui？" N || return
   xui_load
   svc_disable_now "$XUI_UNIT"
   xui_geo_timer off
   rm -f "$XUI_UNIT_FILE"
   svc_daemon_reload
   rm -rf "$XUI_DIR"
-  if [[ -f $XUI_DB ]] && confirm "同时删除面板数据库 /etc/x-ui（入站、客户端全部丢失）？" N; then
+  if [[ -f $XUI_DB ]] && confirm "同时删除面板数据库（入站、客户端全部丢失）？" N; then
     rm -rf /etc/x-ui /var/log/x-ui
   fi
   if [[ -f $XUI_NGINX ]]; then
     rm -f "$XUI_NGINX"
     svc_active nginx && svc_reload nginx
   fi
-  if ((XUI_SITE)) && [[ -n $XUI_DOMAIN ]] && confirm "删除证书与伪装站目录 $(xui_site)？" N; then
+  if ((XUI_SITE)) && [[ -n $XUI_DOMAIN ]] && confirm "删除证书和伪装站？" N; then
     certbot delete --non-interactive --cert-name "$XUI_DOMAIN" &>/dev/null
     rm -rf "$(xui_site)"
     ((IS_ALPINE)) && [[ -z $(ls /etc/letsencrypt/live 2>/dev/null | grep -v README) ]] && cron_set certbot-renew ""
   fi
   if ((XUI_SITE)); then
-    confirm "从防火墙删除 80、443${XUI_SUB_PUB:+、$XUI_SUB_PUB} 端口放行？" N &&
+    confirm "关闭防火墙的 80、443${XUI_SUB_PUB:+、$XUI_SUB_PUB} 端口？" N &&
       { fw_remove_port 80; fw_remove_port 443; [[ -n $XUI_SUB_PUB ]] && fw_remove_port "$XUI_SUB_PUB"; }
   else
-    confirm "从防火墙删除 443 端口放行？" N && fw_remove_port 443
+    confirm "关闭防火墙的 443 端口？" N && fw_remove_port 443
   fi
   rm -f "$XUI_CONF"
-  ok "已卸载（nginx / certbot 软件包保留）"
+  ok "已卸载"
 }
 
 xui_menu() {
-  title "3x-ui（Reality，可选 Nginx 伪装站 + 订阅）"
+  title "3x-ui"
   xui_load
   if xui_installed; then
     info "3x-ui $(xui_version)，服务$(xui_active && echo 运行中 || echo 未运行)$( ((XUI_SITE)) && echo "；nginx $(svc_state nginx)")"
     if [[ -n $XUI_DOMAIN ]] && ((XUI_SITE)); then
-      info "伪装站域名 $XUI_DOMAIN，面板 127.0.0.1:$XUI_PANEL_PORT"
+      info "伪装站 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
     elif [[ -n $XUI_DOMAIN ]]; then
-      info "Reality 目标 $XUI_DOMAIN（不要伪装站），面板 127.0.0.1:$XUI_PANEL_PORT"
+      info "Reality 目标 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
     fi
   else
     info "未部署"
   fi
   echo
-  ui_item 1 "部署 / 重新部署（可带伪装站，也可只填 Reality 目标域名）"
-  ui_item 2 "显示访问方式（ssh -L 命令、订阅 / 分享链接）"
-  ui_item 3 "升级 3x-ui 到最新版"
-  ui_item 4 "重置面板用户名密码（同时关闭两步验证）"
-  ui_item 5 "重新生成伪装站（仅带伪装站模式）"
+  ui_item 1 "部署 / 重新部署"
+  ui_item 2 "访问方式与链接"
+  ui_item 3 "升级 3x-ui"
+  ui_item 4 "重置面板密码"
+  ui_item 5 "重新生成伪装站"
   ui_item 6 "状态与日志"
   ui_item 7 "卸载"
-  ui_item 8 "代理用户滥用监控（Telegram 告警）"
-  ui_item 9 "拦截规则与规则库自动更新（恶意 / 钓鱼 / 挖矿 / BT / 邮件）"
+  ui_item 8 "滥用监控（Telegram）"
+  ui_item 9 "拦截规则"
   local c
   ui_prompt c
   case $c in
@@ -1162,7 +1139,7 @@ xui_menu() {
     4) xui_ready && xui_reset_login ;;
     5)
       xui_ready || return 1
-      ((XUI_SITE)) || { err "当前是不要伪装站模式，没有伪装站"; return 1; }
+      ((XUI_SITE)) || { err "当前没有伪装站"; return 1; }
       xui_gen_site "$(xui_site)" ;;
     6) xui_status ;;
     7) xui_uninstall ;;

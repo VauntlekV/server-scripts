@@ -27,23 +27,23 @@ menu_items() {
 @网络
 16||bbr_menu|BBR 拥塞控制|
 17|--ipv6|ipv6_menu|IPv4 / IPv6 管理|IPv4 优先 / IPv6 管理
-18|--easytier|easytier_menu|EasyTier 组网|EasyTier 私有组网 / 中继管理
-19|--xui|xui_menu|3x-ui|3x-ui（Reality，可选 Nginx 伪装站 + 订阅）
+18|--easytier|easytier_menu|EasyTier 组网|EasyTier 组网
+19|--xui|xui_menu|3x-ui|3x-ui 面板
 20||landing_menu|落地 / 直连 / 中转节点|
-|--landing|cli_landing||落地机 / 直连节点（SS-2022 / VLESS-Reality / AnyTLS / Hysteria2），同 v nat
-|--landing-info|cli_landing_info||打印节点链接 / 中转机配置，同 v nat --info
-|--relay|cli_relay||本机作中转：粘贴上游落地机 ss:// 链接，部署 sing-box 中转
-|--route|cli_route||分流：v --route '规则'（在 sh.vauntlek.cc/route 生成），不带规则打开分流管理
+|--landing|cli_landing||节点管理，同 v nat
+|--landing-info|cli_landing_info||打印节点链接，同 v nat --info
+|--relay|cli_relay||本机作中转
+|--route|cli_route||分流规则：v --route '规则'
 @其它
 21|--status|security_status|安全状态检查|仅输出安全状态
 22||wizard|一键加固向导|
 23|--rollback|rollback_menu|回滚 SSH 配置|
 @系统
 24|--reinstall|reinstall_debian13|重装 Debian 13$( ((IS_ALPINE)) && echo "（不可用）")|重装为 Debian 13（清空系统盘）
-25|--reinstall-cancel|ri_cancel|撤销重装|撤销已准备的重装
+25|--reinstall-cancel|ri_cancel|撤销重装|
 26||shortcut_menu|快捷命令 v|
-27|--swap|swap_menu|Swap 虚拟内存|Swap 虚拟内存（按内存与硬盘自动定大小）
-28|--journald|jd_menu|日志大小上限|journald 日志占用上限（按硬盘大小自动设定）
+27|--swap|swap_menu|Swap 虚拟内存|
+28|--journald|jd_menu|日志大小上限|
 EOF
 }
 
@@ -189,7 +189,7 @@ menu_header() {
   local a b
   menu_status a b
   if [[ -n $b ]]; then echo " $a"; echo " $b"; else echo " $a"; fi
-  [[ -e $RI_GRUB ]] && echo " ${C_R}已准备重装：下次重启将清空系统盘（菜单 25 撤销）${C_0}"
+  [[ -e $RI_GRUB ]] && echo " ${C_R}下次重启将重装系统（菜单 25 撤销）${C_0}"
   return 0
 }
 

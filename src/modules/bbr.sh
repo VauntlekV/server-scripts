@@ -138,13 +138,13 @@ bbr_apply() {
   modprobe tcp_bbr &>/dev/null
   out=$(sysctl -p "$BBR_FILE" 2>&1 >/dev/null)
   if [[ -n $out ]]; then
-    warn "部分参数未生效（OpenVZ/LXC 等容器虚拟化常见）："
+    warn "部分参数未生效（容器常见）："
     sed 's/^/    /' <<<"$out"
   fi
   sysctl_persist
   out=$(bbr_conflicts)
   if [[ -n $out ]]; then
-    warn "以下文件在本方案之后加载，同名参数会在重启后覆盖本方案："
+    warn "以下文件会在重启后覆盖同名参数："
     sed 's/^/    /' <<<"$out"
   fi
   [[ $(cc_now) == bbr ]]
@@ -152,15 +152,12 @@ bbr_apply() {
 
 
 bbr_show() {
-  local p avail ver
+  local p
   p=$(bbr_profile)
-  avail=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)
-  ver=$(modinfo tcp_bbr 2>/dev/null | awk '/^version:/ {print $2}')
-  info "内核 $(uname -r)$(bbr_is_xanmod && echo "（XanMod，bbr 即 BBRv3）")，内存 $(mem_mb) MB$([[ -n $ver ]] && echo "，tcp_bbr 版本 $ver")"
-  info "拥塞控制 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
+  info "内核 $(uname -r)$(bbr_is_xanmod && echo "（BBRv3）")，内存 $(mem_mb) MB"
+  info "当前 $(cc_now) + $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
   info "单连接缓冲上限 读 $(($(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) >> 10)) KB / 写 $(($(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) >> 10)) KB"
-  info "初始拥塞窗口：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "内核默认 10")"
-  [[ -n $avail ]] && info "可用算法：$avail"
+  info "初始拥塞窗口：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "默认 10")"
 }
 
 # x86-64 psABI 等级（同 XanMod 的 check_x86-64_psabi.sh）：bbr_psabi [CPU flags]，不支持 x86-64 输出 0
@@ -192,23 +189,18 @@ bbr_boot_kernel() { find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/d
 bbr_xanmod_install() {
   local lvl code pkg
   if ((IS_ALPINE)) || ! command -v dpkg >/dev/null; then err "BBRv3 内核只支持 Debian / Ubuntu"; return 1; fi
-  [[ $(uname -m) == x86_64 ]] || { err "XanMod 只提供 x86_64 内核（当前 $(uname -m)）"; return 1; }
-  in_container && { err "容器虚拟化（LXC/OpenVZ）不能更换内核"; return 1; }
+  [[ $(uname -m) == x86_64 ]] || { err "XanMod 只支持 x86_64"; return 1; }
+  in_container && { err "容器不能更换内核"; return 1; }
   lvl=$(bbr_psabi)
   ((lvl >= 1)) || { err "无法识别 CPU 的 x86-64 等级"; return 1; }
   ((lvl > 3)) && lvl=3   # LTS 分支只有 v1-v3
   # shellcheck disable=SC1091
   code=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
   [[ -n $code ]] && curl -fsS --max-time 15 "$XM_REPO/dists/$code/Release" -o /dev/null 2>/dev/null ||
-    { err "XanMod 仓库没有 ${code:-当前系统} 的软件源，或连不上 deb.xanmod.org"; return 1; }
+    { err "XanMod 不支持 ${code:-当前系统}，或连不上仓库"; return 1; }
   pkg=linux-xanmod-lts-x64v$lvl
-  cat <<EOF
-  安装 XanMod LTS 内核（$pkg），自带 BBRv3，装好后需要重启。
-  · BBRv3 丢包超过约 2% 就主动降速：国内三网高峰期等丢包高的跨境线路，实测可能比 BBRv1 慢很多，
-    这类线路建议保持系统内核的 BBRv1；适合丢包低的线路（如 CN2 GIA / CMI / 国际互联）
-  · 当前内核保留在系统里，可在本菜单卸载切回
-  · 云厂商面板「救援模式 / VNC」可用时再操作更稳妥；少数特殊引导的 VPS 可能无法启动新内核
-EOF
+  info "安装 $pkg，需要重启"
+  warn "BBRv3 在丢包高的线路上不如 BBRv1"
   confirm "继续？" N || return 1
   mkdir -p "${XM_KEY%/*}"
   curl -fsSL --max-time 30 https://dl.xanmod.org/gpg.key -o "$XM_KEY.tmp" && grep -q 'BEGIN PGP PUBLIC KEY' "$XM_KEY.tmp" ||
@@ -222,10 +214,10 @@ EOF
   fi
   [[ -f $BBR_FILE ]] || bbr_apply basic "$(mem_mb)" >/dev/null
   if [[ $(bbr_boot_kernel) != *xanmod* ]]; then
-    warn "默认启动的仍是 $(bbr_boot_kernel)（版本号更高），需在 GRUB 里手动选择 XanMod 内核"
+    warn "默认仍启动 $(bbr_boot_kernel)，需在 GRUB 里选 XanMod"
   fi
-  ok "已安装 $pkg，重启后拥塞控制 bbr 即为 BBRv3"
-  confirm "现在重启？" Y && { info "正在重启，稍后重新连接..."; sleep 1; reboot; }
+  ok "已安装 $pkg，重启后生效"
+  confirm "现在重启？" Y && { info "正在重启..."; sleep 1; reboot; }
   return 0
 }
 
@@ -234,18 +226,18 @@ bbr_xanmod_remove() {
   pkgs=$(bbr_xm_pkgs)
   [[ -n $pkgs ]] || { info "没有安装 XanMod 内核"; rm -f "$XM_LIST" "$XM_KEY"; return 0; }
   [[ -n $(find /boot -maxdepth 1 -name 'vmlinuz-*' ! -name '*xanmod*' 2>/dev/null) ]] ||
-    { err "/boot 里没有其它内核，卸载后将无法启动"; return 1; }
+    { err "没有其它内核，卸载后无法启动"; return 1; }
   info "将卸载：$(echo $pkgs)"
-  confirm "卸载 XanMod 内核并切回系统内核？" N || return 1
+  confirm "卸载 XanMod，切回系统内核？" N || return 1
   # 正在运行的内核默认不让删（debconf 询问），这里明确允许，卸载后立即重启
   echo 'linux-base linux-base/removing-running-kernel boolean false' | debconf-set-selections 2>/dev/null
   # shellcheck disable=SC2086
   DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq $pkgs >/dev/null || { err "卸载失败"; return 1; }
   rm -f "$XM_LIST" "$XM_KEY"
   command -v update-grub >/dev/null && update-grub &>/dev/null
-  ok "已卸载，下次启动内核：$(bbr_boot_kernel)"
+  ok "已卸载，下次启动 $(bbr_boot_kernel)"
   if bbr_is_xanmod; then
-    confirm "当前仍运行 XanMod 内核，现在重启？" Y && { info "正在重启..."; sleep 1; reboot; }
+    confirm "现在重启？" Y && { info "正在重启..."; sleep 1; reboot; }
   fi
   return 0
 }
@@ -364,18 +356,18 @@ bbr_auto() {  # bbr_auto v1|v3
   local mem res rtt loss ok bw line before
   if [[ $1 == v3 ]]; then
     if ! bbr_is_xanmod; then
-      if [[ -n $(bbr_xm_pkgs) ]]; then warn "XanMod 内核已安装但还没启用，重启后再选此项"; return 1; fi
-      info "BBRv3 需要先安装 XanMod 内核"
+      if [[ -n $(bbr_xm_pkgs) ]]; then warn "XanMod 已安装，重启后再选"; return 1; fi
+      info "BBRv3 需要先装 XanMod 内核"
       bbr_xanmod_install || return 1
-      info "重启后再次运行 v → 16 → 2 完成自动调优"
+      info "重启后再选 v → 16 → 2"
       return 0
     fi
   elif bbr_is_xanmod; then
-    err "当前运行的是 XanMod 内核（bbr 即 BBRv3）；要用 BBRv1，请先在本菜单卸载 BBRv3 内核"; return 1
+    err "当前是 BBRv3 内核，要用 v1 请先卸载（选 9）"; return 1
   fi
   mem=$(mem_mb)
   before=$(bbr_snapshot)
-  info "测到国内三网的延迟（TcpQuality 节点：${BBR_PROBE_PROV// / / }）..."
+  info "测国内三网延迟..."
   res=$(bbr_probe_targets | bbr_probe_all)
   read -r rtt loss ok <<<"$(bbr_rtt_summary <<<"$res")"
   # 每个运营商取最远的点
@@ -384,19 +376,19 @@ bbr_auto() {  # bbr_auto v1|v3
   done
   echo
   if ((ok == 0)); then
-    warn "国内节点都连不上，按 150ms 计算"; rtt=150
+    warn "测不到延迟，按 150ms 算"; rtt=150
   fi
-  ((loss >= 5)) && warn "握手丢包约 ${loss}%，线路丢包明显$([[ $1 == v3 ]] && echo "：BBRv3 遇丢包会主动降速，这类线路实测不如 BBRv1")"
-  info "测本机上传带宽（最多 5 秒）..."
+  ((loss >= 5)) && warn "丢包约 ${loss}%$([[ $1 == v3 ]] && echo "，这类线路 BBRv1 更好")"
+  info "测上传带宽..."
   bw=$(bbr_upload_mbps)
   if [[ -z $bw ]]; then
-    warn "带宽测速失败，按 1000Mbps 计算"; bw=1000
+    warn "测速失败，按 1000Mbps 算"; bw=1000
   fi
   ((bw > 100000)) && bw=100000
-  info "带宽约 ${bw}Mbps，最远延迟 ${rtt}ms → 单连接缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB（上限按内存 ${mem}MB）"
+  info "带宽 ${bw}Mbps，延迟 ${rtt}ms → 缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB"
   bbr_apply auto "$mem" "$bw" "$rtt" || return 1
-  info "握手丢包 ${loss}% → 初始拥塞窗口取 $(bbr_cwnd_pick "$loss")"
-  bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始拥塞窗口没设上，不影响 BBR 方案"
+  info "丢包 ${loss}% → 初始窗口 $(bbr_cwnd_pick "$loss")"
+  bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始窗口没设上，不影响 BBR"
   bbr_diff_show "$before" "$(bbr_snapshot)"
   return 0
 }
@@ -427,21 +419,21 @@ bbr_cwnd_set() {  # 窗口
   chmod 755 "$CWND_SCRIPT"
   "$CWND_SCRIPT" "$n" 2>&1 | sed 's/^/    /'
   after=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c .)
-  ((after == before)) || warn "默认路由数量变化（$before → $after），请检查：ip route show default; ip -6 route show default"
+  ((after == before)) || warn "默认路由数量变了（$before → $after），请检查 ip route"
   # 能改的默认路由都要设上（RA / nhid 路由由内核管理，脚本跳过）：一条都没设上就撤销，部分成功时提示
   local total set
   total=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -v '^[[:space:]]' | grep -vcE ' proto ra | nhid ')
   set=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c "initcwnd $n ")
   if ((total == 0)); then
-    err "默认路由都由路由通告（RA）管理，无法设置"; bbr_cwnd_off quiet; return 1
+    err "默认路由由 RA 管理，无法设置"; bbr_cwnd_off quiet; return 1
   fi
   if ((set == 0)); then
-    err "设置失败（容器虚拟化或网络由其它程序管理时常见），已撤销"
+    err "设置失败（容器常见），已撤销"
     bbr_cwnd_off quiet; return 1
   fi
-  ((set < total)) && warn "只有 $set / $total 条默认路由设置成功"
+  ((set < total)) && warn "只设置成功 $set / $total 条路由"
   { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -qE ' proto ra | nhid ' &&
-    info "路由通告（RA）学到的 IPv6 默认路由由内核管理，不设置（只影响 IPv6 出站的新连接）"
+    info "IPv6 路由由 RA 管理，已跳过"
   if has_systemd; then
     tpl_write "$CWND_UNIT_FILE" bbr_cwnd_unit || return 1
     svc_daemon_reload; svc_enable "$CWND_UNIT"
@@ -454,7 +446,7 @@ bbr_cwnd_set() {  # 窗口
     chmod 755 "$CWND_LOCALD"
     svc_enable local default
   fi
-  ok "初始拥塞窗口 initcwnd / initrwnd = $n（开机自动设置）"
+  ok "初始窗口已设为 $n"
 }
 
 bbr_cwnd_off() {  # [quiet]
@@ -463,21 +455,21 @@ bbr_cwnd_off() {  # [quiet]
     svc_disable_now "$CWND_UNIT"; rm -f "$CWND_UNIT_FILE"; svc_daemon_reload
   fi
   rm -f "$CWND_LOCALD" "$CWND_SCRIPT"
-  [[ ${1:-} == quiet ]] || ok "初始拥塞窗口已恢复内核默认（10）"
+  [[ ${1:-} == quiet ]] || ok "初始窗口已恢复默认（10）"
 }
 
 bbr_cwnd_menu() {
-  title "初始拥塞窗口（initcwnd）"
+  title "初始拥塞窗口"
   cat <<'EOF'
   新连接一开始能连发的包数（内核默认 10 个，约 14KB）。调大后网页、API 这类短连接起步更快；
   对代理的大流量下载影响很小。丢包严重的线路不宜过大。同时设置 initrwnd（初始接收窗口）。
 EOF
-  info "当前：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "内核默认 10")"
+  info "当前：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "默认 10")"
   echo
-  ui_item 1 "16（保守，丢包较多的线路）"
+  ui_item 1 "16（丢包多）"
   ui_item 2 "32（推荐）"
-  ui_item 3 "64（激进，干净的大带宽线路）"
-  ui_item 4 "恢复内核默认（10）"
+  ui_item 3 "64（干净大带宽）"
+  ui_item 4 "恢复默认（10）"
   local c
   ui_prompt c
   case $c in
@@ -497,20 +489,20 @@ bbr_menu() {
   title "BBR 拥塞控制"
   bbr_show
   echo
-  ui_item 1 "自动调优 BBR（推荐：测国内三网延迟和本机带宽，约 10 秒）"
-  ui_item 2 "自动调优 BBRv3（需 XanMod 内核；丢包高的线路不如 v1）"
-  ui_item 3 "标准 BBR（只开 fq + bbr）"
-  ui_item 4 "均衡优化（按内存放大缓冲区）"
-  ui_item 5 "跨境高延迟（大窗口，RTT 150ms+ 的落地 / 中转机）"
-  ui_item 6 "低延迟（游戏 / SSH / 网页，压低发送队列）"
-  ui_item 7 "按带宽定制（输入带宽和延迟，按 BDP 算缓冲区）"
-  ui_item 8 "恢复默认（还原修改前的参数）"
+  ui_item 1 "自动调优（推荐）"
+  ui_item 2 "自动调优 BBRv3"
+  ui_item 3 "标准 BBR"
+  ui_item 4 "均衡优化"
+  ui_item 5 "跨境高延迟"
+  ui_item 6 "低延迟"
+  ui_item 7 "按带宽定制"
+  ui_item 8 "恢复默认"
   if [[ -n $(bbr_xm_pkgs) ]]; then
-    ui_item 9 "卸载 BBRv3 内核（删除 XanMod，切回系统内核）"
+    ui_item 9 "卸载 BBRv3 内核"
   else
-    ui_item 9 "安装 BBRv3 内核（XanMod，需重启）"
+    ui_item 9 "安装 BBRv3 内核"
   fi
-  ui_item 10 "初始拥塞窗口（initcwnd，新连接起步更快）"
+  ui_item 10 "初始拥塞窗口"
   local c mem bw rtt
   ui_prompt c
   mem=$(mem_mb)
@@ -518,11 +510,11 @@ bbr_menu() {
     [1-7])
       grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || modprobe tcp_bbr &>/dev/null
       if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
-        if in_container; then err "容器虚拟化（LXC/OpenVZ）共用宿主机内核，无法开启 BBR，需要服务商在宿主机开启"
-        else err "内核没有 BBR 模块（需要 4.9+），当前 $(uname -r)"; fi
+        if in_container; then err "容器无法开启 BBR，需服务商在宿主机开"
+        else err "内核不支持 BBR（需 4.9+）"; fi
         return
       fi
-      in_container && warn "容器虚拟化可能无法修改部分参数"
+      in_container && warn "容器可能改不了部分参数"
       ;;&
     1) bbr_auto v1 || return ;;
     2) bbr_auto v3 || return; bbr_is_xanmod || return ;;
@@ -531,13 +523,12 @@ bbr_menu() {
     5) bbr_apply longhaul "$mem" ;;
     6) bbr_apply lowlat "$mem" ;;
     7)
-      info "带宽取本机端口和对端的较小值；延迟为客户端到本机的 ping 值（如国内到美西约 150-200ms）"
-      bbr_read_num bw "带宽（Mbps）" 1 100000 || return
-      bbr_read_num rtt "往返延迟（ms）" 1 1000 || return
+            bbr_read_num bw "带宽（Mbps）" 1 100000 || return
+      bbr_read_num rtt "延迟（ms）" 1 1000 || return
       local buf cap
       buf=$(bbr_bdp_buf "$bw" "$rtt" "$mem") cap=$(bbr_buf_cap "$mem" big)
-      info "BDP $((bw * rtt * 125 >> 10)) KB，缓冲区上限取 $((buf >> 20)) MB"
-      ((buf >= cap && bw * rtt * 250 > cap)) && warn "已按内存（${mem} MB）限制在 $((cap >> 20)) MB，单连接跑不满该带宽"
+      info "缓冲区 $((buf >> 20)) MB"
+      ((buf >= cap && bw * rtt * 250 > cap)) && warn "受内存限制只能 $((cap >> 20)) MB，跑不满该带宽"
       bbr_apply custom "$mem" "$bw" "$rtt" ;;
     8)
       bbr_restore_orig
@@ -554,9 +545,9 @@ bbr_menu() {
     *) return ;;
   esac
   if [[ $(cc_now) == bbr ]]; then
-    ok "已应用：$(bbr_profile_name "$(bbr_profile)")（写入 $BBR_FILE）"
+    ok "已应用：$(bbr_profile_name "$(bbr_profile)")"
     # 4.13 起 BBR 自带 pacing，不依赖 fq，已存在网卡的队列要等重启才换也没关系；更老的内核才需要提示
-    bbr_kernel_ge 4 13 || info "队列 fq 对已存在的网卡在重启后生效；BBR 在 4.13 以下内核依赖 fq，重启前效果可能打折"
+    bbr_kernel_ge 4 13 || info "旧内核需重启后完全生效"
   else
     err "开启失败，当前为 $(cc_now)"
   fi

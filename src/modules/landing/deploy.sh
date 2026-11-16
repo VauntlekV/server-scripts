@@ -31,13 +31,13 @@ ld_sni_check() {
   ld_curl_h2 && h2=1
   r=$(ld_sni_probe "$1" "$h2") || { warn "$1 连不上或不支持 TLS1.3"; return 1; }
   if ((h2)) && [[ ${r%% *} != 2 ]]; then warn "$1 不支持 HTTP/2（协商到 HTTP/${r%% *}）"; return 1; fi
-  ld_sni_cf "$1" && { warn "$1 走 Cloudflare CDN，不适合作 Reality 目标"; return 1; }
-  ok "$1 支持 TLS1.3$( ((h2)) && echo " + H2")，本机连接耗时 ${r#* }ms"
+  ld_sni_cf "$1" && { warn "$1 走 Cloudflare，不适合做 Reality 目标"; return 1; }
+  ok "$1 可用，延迟 ${r#* }ms"
 }
 ld_sni_suggest() {
   local h2=0 d r
   ld_curl_h2 && h2=1
-  info "常用目标网站实测（耗时越低越好）："
+  info "备选网站延迟："
   for d in "${LD_SNI_CANDS[@]}"; do
     if r=$(ld_sni_probe "$d" "$h2") && { ((!h2)) || [[ ${r%% *} == 2 ]]; }; then
       echo "    $d  ${r#* }ms"
@@ -49,13 +49,12 @@ ld_sni_suggest() {
 # Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
 ld_ask_reality() {
   local v d=${LD_VL_SNI:-$LD_SNI_DEFAULT}
-  ld_sni_banned "$d" && { warn "当前目标 $d 是微软系域名，已不允许使用，请换一个"; d=$LD_SNI_DEFAULT; }
-  echo "Reality 目标网站：需支持 TLS1.3 + H2；最好选本机附近、不走 Cloudflare 等 CDN 的网站（如当地大学官网）"
+  ld_sni_banned "$d" && { warn "$d 是微软系域名，已禁用"; d=$LD_SNI_DEFAULT; }
   while :; do
-    read -rp "Reality 目标网站 [$d]: " v || return 1
+    read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
     v=${v:-$d}
     valid_domain "$v" || { err "域名格式不对：$v"; continue; }
-    ld_sni_banned "$v" && { err "不允许使用微软系域名（$v）：用的人太多，特征明显"; continue; }
+    ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
     if ld_sni_check "$v"; then
       confirm "使用 $v？" Y && break
       continue
@@ -70,7 +69,7 @@ ld_ask_reality() {
 
 # ld_deploy [keep_up]：keep_up 时沿用调用方刚设好的上游（本机作中转），否则沿用已保存的
 ld_deploy() {
-  title "部署 / 重新配置（落地 / 直连 / 中转节点）"
+  title "部署 / 重新配置"
   local -A keep=()
   local k
   if [[ ${1:-} == keep_up ]]; then
@@ -78,8 +77,8 @@ ld_deploy() {
   fi
   has_init || { err "需要 systemd 或 OpenRC"; return 1; }
   if nn_detected && ! [[ -s $LD_CONF ]]; then
-    warn "检测到旧 nat-node.sh 的节点（端口可能冲突）"
-    confirm "直接迁移它（密钥不变）而不是新建？" Y && { ld_import_natnode; return; }
+    warn "发现旧版 nat-node.sh 节点"
+    confirm "迁移它（密钥不变）？" Y && { ld_import_natnode; return; }
   fi
   if [[ -f $LD_UNIT_FILE ]] && ! grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
     err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
@@ -89,18 +88,16 @@ ld_deploy() {
   local old_conf v p sel allow=()
   old_conf=$(cat "$LD_CONF" 2>/dev/null)
   LD_OLD_PORTS=" $(ld_ports_list)"
-  cat <<'EOF'
-  一个 sing-box 进程，入站可任选：
-    1) SS-2022（TCP + UDP）：落地出口给中转机 3x-ui 出站连接（可只放行中转机 IP），或不限来源直连
-    2) VLESS-Reality（TCP） 3) AnyTLS（TCP，自签证书或 Reality） 4) Hysteria2（UDP，可开端口跳跃）：客户端直连
-  NAT 机请先在商家面板确认端口转发（内网端口 → 公网端口）；Hysteria2 走 UDP，可与 VLESS 共用端口号。
-  以下各项回车保留 [] 中的当前值。
-EOF
-  ld_upstream && info "本机作中转：客户端入站的流量经 SS-2022 转给上游 $LD_UP_ADDR:$LD_UP_PORT（一般只开 2 / 4）"
+  ui_item 1 "SS-2022（给中转机，或直连）"
+  ui_item 2 "VLESS-Reality"
+  ui_item 3 "AnyTLS"
+  ui_item 4 "Hysteria2"
+  ld_upstream && info "本机作中转，上游 $LD_UP_ADDR:$LD_UP_PORT"
+  echo "  回车保留 [] 里的值"
   sel="" p=1
   ld_upstream && p=2
   ((LD_SS)) && sel+=1; ((LD_VL)) && sel+=2; ((LD_AT)) && sel+=3; ((LD_HY)) && sel+=4
-  read -rp "启用哪些（可多选，如 24）[${sel:-$p}]: " v
+  read -rp "启用（可多选，如 24）[${sel:-$p}]: " v
   v=${v:-${sel:-$p}}
   [[ $v =~ ^[1-4]+$ ]] || { err "只能填 1-4 的组合"; return 1; }
   LD_SS=0 LD_VL=0 LD_AT=0 LD_HY=0
@@ -113,34 +110,31 @@ EOF
 
   if ((LD_SS)); then
     echo; info "SS-2022（$LD_METHOD）"
-    ld_ask_port "SS-2022（TCP + UDP）" tcp "${LD_PORT:-$(rand_free_port)}" "$LD_SS_PUB" || return 1
+    ld_ask_port "SS" tcp "${LD_PORT:-$(rand_free_port)}" "$LD_SS_PUB" || return 1
     ld_port_busy udp "$P_IN" && { err "udp 端口 $P_IN 已被占用"; return 1; }
     LD_PORT=$P_IN LD_SS_PUB=$P_PUB
-    echo "中转机 IP：本机防火墙只对这些来源放行该端口（安全组之外再加一层，可写网段）"
-    echo "         不限来源时 SS 也可给客户端直连（会输出 ss:// 链接）"
-    read -rp "中转机 IP，空格分隔（- 清空=不限来源）[${LD_ALLOW:-不限}]: " v
+    read -rp "只放行中转机 IP（空格分隔，- 不限）[${LD_ALLOW:-不限}]: " v
     if [[ $v == - ]]; then LD_ALLOW=""
     elif [[ -n $v ]]; then
-      for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 格式不对，忽略：$p"; done
+      for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 无效，已忽略：$p"; done
       LD_ALLOW="${allow[*]}"
     fi
     [[ -n $LD_KEY ]] || LD_KEY=$(ld_gen_key)
   fi
   if ((LD_VL)); then
     echo; info "VLESS-Reality"
-    ld_ask_port "VLESS（TCP）" tcp "${LD_VL_PORT:-$(rand_free_port)}" "$LD_VL_PUB" || return 1
+    ld_ask_port "VLESS" tcp "${LD_VL_PORT:-$(rand_free_port)}" "$LD_VL_PUB" || return 1
     LD_VL_PORT=$P_IN LD_VL_PUB=$P_PUB
     [[ -n $LD_VL_UUID ]] || LD_VL_UUID=$("$LD_BIN" generate uuid)
   fi
   if ((LD_AT)); then
     echo; info "AnyTLS"
-    ld_ask_port "AnyTLS（TCP）" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
+    ld_ask_port "AnyTLS" tcp "${LD_AT_PORT:-$(rand_free_port)}" "$LD_AT_PUB" || return 1
     LD_AT_PORT=$P_IN LD_AT_PUB=$P_PUB
     echo
-    ui_item 1 "自签证书：通用，mihomo / Clash 也能用，客户端需跳过验证或固定指纹"
-    ui_item 2 "Reality：免证书、无需跳过验证，但 mihomo / Clash 不支持，只能用 sing-box 核心的客户端"
-    echo "     （SFA / SFI / NekoBox / v2rayN 选 sing-box 核心），与 VLESS 共用 Reality 目标网站与密钥"
-    read -rp "AnyTLS 用哪种 [$((LD_AT_REALITY + 1))]: " v
+    ui_item 1 "自签证书（Clash 可用）"
+    ui_item 2 "Reality（仅 sing-box 内核客户端）"
+    read -rp "AnyTLS 加密 [$((LD_AT_REALITY + 1))]: " v
     case ${v:-$((LD_AT_REALITY + 1))} in
       1) LD_AT_REALITY=0 ;;
       2) LD_AT_REALITY=1 ;;
@@ -154,13 +148,11 @@ EOF
   fi
   if ((LD_HY)); then
     echo; info "Hysteria2"
-    ld_ask_port "Hysteria2（UDP）" udp "${LD_HY_PORT:-${LD_VL_PORT:-${LD_AT_PORT:-$(rand_free_port)}}}" \
+    ld_ask_port "Hy2（UDP）" udp "${LD_HY_PORT:-${LD_VL_PORT:-${LD_AT_PORT:-$(rand_free_port)}}}" \
       "${LD_HY_PUB:-${LD_VL_PUB:-$LD_AT_PUB}}" || return 1
     LD_HY_PORT=$P_IN LD_HY_PUB=$P_PUB
     [[ -n $LD_HY_PASS ]] || LD_HY_PASS=$(ld_rand 16)
-    echo "端口跳跃：客户端在一段 UDP 端口间轮换（每 30 秒），躲开运营商对单个 UDP 端口的限速 / 阻断"
-    echo "         本机用 nftables 把这段端口转到 Hy2 端口；NAT 机需商家把同一段公网端口也映射过来"
-    read -rp "跳跃端口范围（如 20000-30000，- 关闭）[${LD_HY_HOP:-不开}]: " v
+    read -rp "端口跳跃范围（如 20000-30000，- 关闭）[${LD_HY_HOP:-不开}]: " v
     if [[ $v == - ]]; then LD_HY_HOP=""
     elif [[ -n $v ]]; then LD_HY_HOP=$v
     fi
@@ -170,18 +162,18 @@ EOF
     ld_valid_hop "$LD_HY_HOP" || return 1
     pkg_install nftables || return 1
     ld_hop_rules | nft -c -f - &>/dev/null ||
-      { err "nftables 无法加载规则（容器虚拟化常见，没有权限），不能开端口跳跃"; return 1; }
+      { err "nftables 无权限（容器常见），不能开端口跳跃"; return 1; }
     [[ -n $LD_HY_PUB && $LD_HY_PUB != "$LD_HY_PORT" ]] &&
-      warn "Hy2 用了 NAT 端口映射：跳跃范围 $LD_HY_HOP 需商家原样映射（公网与内网同号），否则只有主端口能用"
+      warn "NAT 机：$LD_HY_HOP 需商家同号映射，否则只有主端口可用"
   fi
 
   # 节点地址：直连客户端和中转机（SS 出站 / ss:// 链接）都用它，NAT 机常要换成商家给的域名
   if ((LD_SS)) || ld_direct; then
     echo
     [[ -n $LD_ADDR ]] || { info "探测公网地址 ..."; LD_ADDR=$(net_probe 4); LD_ADDR=${LD_ADDR:-$(local_ip4)}; }
-    read -rp "节点地址（客户端 / 中转机连接用：公网 IP，NAT 机可填商家给的域名）[$LD_ADDR]: " v
+    read -rp "节点地址（IP 或域名）[$LD_ADDR]: " v
     v=${v:-$LD_ADDR}
-    valid_ip "$v" || valid_domain "$v" || { err "地址格式不对：$v"; return 1; }
+    valid_ip "$v" || valid_domain "$v" || { err "地址无效：$v"; return 1; }
     LD_ADDR=${v%/*}
   fi
   if ((LD_SS)) || ld_direct; then
@@ -194,9 +186,9 @@ EOF
   local v6def=n
   [[ $LD_V6 == 1 ]] && v6def=y
   if [[ -z $(ip -4 route show default 2>/dev/null) ]] && ! ld_warp; then
-    v6def=y; warn "本机没有 IPv4 出口：出站必须允许 IPv6（或开启 WARP），否则节点不通"
+    v6def=y; warn "本机没有 IPv4 出口，需允许 IPv6 或开 WARP"
   fi
-  read -rp "出站允许 IPv6（默认只走 IPv4，避免 IPv6 地区不一致影响纯净度）？[$v6def]: " v
+  read -rp "出站允许 IPv6？[$v6def]: " v
   case ${v:-$v6def} in
     [Yy]*) LD_V6=1 ;; *) LD_V6=0 ;;
   esac
@@ -204,11 +196,12 @@ EOF
   echo
   info "入站：$(ld_summary)"
   ((LD_SS)) && info "SS-2022 来源：${LD_ALLOW:-不限}"
-  ld_upstream && info "出站经上游落地机 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）"
-  ld_warp && info "出站经 Cloudflare WARP（菜单 11 管理）"
-  { ((LD_SS)) || ld_direct; } && info "节点地址 $LD_ADDR"
-  info "出站 $([[ $LD_V6 == 1 ]] && echo "IPv4 优先，允许 IPv6" || echo "仅 IPv4")$([[ -n $(ld_memlimit) ]] && echo "；$(ld_tune_desc)")"
-  confirm "应用？" Y || return
+  ld_upstream && info "出站：上游 $LD_UP_ADDR:$LD_UP_PORT"
+  ld_warp && info "出站：WARP"
+  { ((LD_SS)) || ld_direct; } && info "地址：$LD_ADDR"
+  info "出站：$([[ $LD_V6 == 1 ]] && echo "IPv4 + IPv6" || echo "仅 IPv4")"
+  [[ -n $(ld_memlimit) ]] && info "$(ld_tune_desc)"
+  confirm "开始部署？" Y || return
 
   ld_save
   if ! ld_apply; then
@@ -225,19 +218,17 @@ EOF
   # 先删旧配置的防火墙规则，再按新配置放行
   [[ -n $old_conf ]] && ( ld_load <(printf '%s\n' "$old_conf"); ld_fw_all delete )
   if ld_fw_all allow; then
-    ok "本机防火墙已放行：$(ld_ports_list)"
+    ok "防火墙已放行：$(ld_ports_list)"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
-    warn "检测到自定义 nftables 默认丢弃策略，请自行放行：$(ld_ports_list)"
+    warn "nftables 默认拒绝，请自行放行：$(ld_ports_list)"
   elif ((LD_SS)) && [[ -n $LD_ALLOW ]]; then
-    warn "未启用 UFW / firewalld，SS-2022 的来源限制只能依靠云厂商安全组"
+    warn "没有 UFW / firewalld，来源限制只能靠安全组"
   fi
-  ((LD_SS)) && warn "云厂商安全组需放行 TCP + UDP $LD_PORT$([[ -n $LD_ALLOW ]] && echo "（只对中转机 IP）")"
-  ld_direct && warn "NAT 机需在商家面板把公网端口转发到上面的内网端口；普通 VPS 在安全组放行：$(ld_ports_list)"
-  ld_hop_on && warn "端口跳跃：云厂商安全组还需放行 UDP $LD_HY_HOP（本机防火墙不用，转发后按 Hy2 端口放行）"
+  warn "安全组 / NAT 转发记得放行：$(ld_ports_list)$(ld_hop_on && echo " udp:$LD_HY_HOP")"
   ((LD_SS)) && ld_ensure_ntp
   ld_show_info
   if v6_stack && ! v6_disabled && ! ld_direct; then
-    info "本机 IPv6 仍开启，纯落地机可在菜单 17 禁用"
+    info "可在菜单 17 关闭 IPv6"
   fi
   [[ $(cc_now) == bbr ]] || info "建议在菜单 16 开启 BBR"
 }

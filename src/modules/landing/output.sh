@@ -6,9 +6,9 @@ ld_show_info() {
 }
 
 ld_relay_info() {
-  title "中转机（3x-ui：Xray 设置 → 出站 → 添加出站 → 链接导入）"
+  title "中转机（3x-ui 出站 → 链接导入）"
   ld_ss_link
-  [[ -n $LD_ALLOW ]] && echo "本机 SS 只放行 $LD_ALLOW，中转机 IP 不在其中时到菜单 1 里加上"
+  [[ -n $LD_ALLOW ]] && echo "SS 只放行 $LD_ALLOW，中转机 IP 变了到菜单 1 改"
   return 0
 }
 
@@ -36,9 +36,9 @@ ld_client_info() {
   ((LD_HY)) && links+=("hysteria2://$LD_HY_PASS@$h:${LD_HY_PUB:-$LD_HY_PORT}/?sni=$LD_CN&alpn=h3&insecure=1&pinSHA256=$fp${LD_HY_HOP:+&mport=$LD_HY_HOP}#$(ld_urlenc "$LD_NAME-hy2")")
   ld_ss_client && links+=("$(ld_ss_link)")
   {
-    title "客户端节点链接（v2rayN / NekoBox / Shadowrocket / Karing 等可直接导入）"
+    title "客户端链接"
     printf '%s\n\n' "${links[@]}"
-    title "mihomo / Clash Meta（proxies 段）"
+    title "mihomo / Clash"
     ((LD_VL)) && cat <<EOF
   - name: $LD_NAME-vless
     type: vless
@@ -66,7 +66,7 @@ EOF
     skip-cert-verify: true
     fingerprint: $fp
 EOF
-    ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持，未列出（用上面的分享链接）"
+    ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持"
     ((LD_HY)) && cat <<EOF
   - name: $LD_NAME-hy2
     type: hysteria2
@@ -89,19 +89,19 @@ EOF
     password: "$LD_KEY"
     udp: true
 EOF
-    title "订阅（base64：存成文件放到任意静态地址，即可当订阅链接导入 v2rayN / Shadowrocket 等）"
+    title "订阅（base64）"
     printf '%s\n' "${links[@]}" | base64 -w0
     echo; echo
-    [[ -n $fp ]] && echo "自签证书 SHA256：$fp（客户端支持固定证书时填上，比单纯跳过验证安全）"
+    [[ -n $fp ]] && echo "证书指纹 SHA256：$fp"
   } | (umask 077; tee "$LD_LINKS")
-  echo "以上内容已保存到 $LD_LINKS"
+  echo "已保存到 $LD_LINKS"
   ld_qr "${links[@]}"
 }
 
 # 终端二维码（手机扫码导入）：只在交互终端、装了 qrencode 时问
 ld_qr() {
   [[ -t 0 && -t 1 ]] && command -v qrencode >/dev/null && (($#)) || return 0
-  confirm "显示二维码（手机扫码导入）？" N || return 0
+  confirm "显示二维码？" N || return 0
   local l
   for l; do
     echo; info "$(ld_urldec "${l##*#}")"

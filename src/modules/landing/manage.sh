@@ -1,6 +1,6 @@
 ld_rotate_key() {
   ld_ready || return 1
-  warn "将重新生成已启用入站的全部密钥（SS 密钥、UUID、Reality 密钥、密码、自签证书），旧链接 / 中转机出站立即失效"
+  warn "将重新生成全部密钥，旧链接和中转机出站会立即失效"
   confirm "继续？" N || return
   local old_conf
   old_conf=$(cat "$LD_CONF")
@@ -14,7 +14,7 @@ ld_rotate_key() {
   if ! ld_apply; then
     (umask 077; printf '%s\n' "$old_conf" >"$LD_CONF")
     ld_load; ld_apply &>/dev/null
-    err "应用失败，已恢复原密钥（自签证书已重新生成）"; return 1
+    err "应用失败，已恢复原密钥"; return 1
   fi
   ld_show_info
 }
@@ -28,7 +28,7 @@ ld_status() {
   ld_load
   if ! { ld_installed && [[ -s $LD_CONF ]] && ld_any; }; then
     echo "   ${C_D}●${C_0} 未部署"
-    nn_detected && warn "检测到旧 nat-node.sh 的节点，可选 10 迁移（密钥与证书不变，客户端无需改动）"
+    nn_detected && warn "发现旧版 nat-node.sh 节点，选 10 迁移"
     return 1
   fi
   local pid rss="" out=() lbl="入站" n
@@ -63,9 +63,9 @@ ld_status() {
 }
 
 ld_uninstall() {
-  title "卸载落地机 / 直连节点"
+  title "卸载节点"
   ld_installed || [[ -f $LD_UNIT_FILE || -e $LD_LEGACY_XRAY ]] || { info "未安装"; return 0; }
-  confirm "停止服务并删除 sing-box 程序、配置、证书与防火墙规则？" N || return
+  confirm "删除 sing-box 及其配置、证书、防火墙规则？" N || return
   ld_load
   ld_warp_unregister
   printf '[]\n' >"$LD_ROUTES" 2>/dev/null && ld_rules_timer

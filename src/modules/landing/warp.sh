@@ -45,7 +45,7 @@ ld_warp_register() {
     r=$(ld_warp_api POST /reg "$body" 2>"$errf") && jq -e '.config.peers[0]' <<<"$r" &>/dev/null && break
     r=""
     ((i < 8)) || break
-    warn "注册未成功（$(ld_warp_why "$errf")），15 秒后重试（$i/7）..."
+    warn "注册失败（$(ld_warp_why "$errf")），15 秒后重试 $i/7"
     sleep 15
   done
   if [[ -z $r ]]; then
@@ -101,27 +101,27 @@ ld_warp_json() {
 ld_warp_test() {
   local out
   if out=$(ld_sb_probe "$(ld_warp_json)" endpoint) && grep -qx 'warp=on' <<<"$out"; then
-    ok "WARP 出口正常：$(awk -F= '$1=="loc"{l=$2} $1=="colo"{c=$2} END{print "地区 " l "，Cloudflare 节点 " c}' <<<"$out")"
+    ok "WARP 正常：$(awk -F= '$1=="loc"{l=$2} $1=="colo"{c=$2} END{print l "，节点 " c}' <<<"$out")"
   else
-    err "经 WARP 访问失败（UDP $LD_WARP_PORT 可能被云厂商或运营商拦截，可在本菜单重新注册再试）"
+    err "WARP 不通（UDP $LD_WARP_PORT 可能被拦截），可重新注册再试"
     return 1
   fi
 }
 
 ld_warp_menu() {
-  title "WARP 出站（Cloudflare WARP 作节点出口）"
+  title "WARP 出站"
   ld_ready || return 1
   if ld_upstream; then
-    warn "本机作中转时出口是上游落地机，WARP 不生效；先在 4) 取消中转"
+    warn "中转模式下 WARP 不生效，先在 4 取消中转"
     return 0
   fi
   local c
   if ((LD_WARP)); then
-    info "WARP 出站已开启：节点流量从 Cloudflare WARP 出去"
+    info "WARP 已开启"
     echo
     ui_item 1 "检测出口"
-    ui_item 2 "重新注册（换 WARP 账号与出口 IP）"
-    ui_item 3 "关闭（恢复本机直连出站，保留账号）"
+    ui_item 2 "重新注册（换出口 IP）"
+    ui_item 3 "关闭（保留账号）"
     ui_prompt c
     case $c in
       1) ld_warp_test ;;
@@ -138,7 +138,7 @@ EOF
   confirm "开启 WARP 出站？" Y || return 0
   if [[ -z $LD_WARP_PRIV ]]; then ld_warp_register || return 1; fi
   # 先单独测通再切换，测不通不动正在运行的节点
-  ld_warp_test || { ld_save; warn "未开启 WARP 出站（账号已保存，可稍后重试）"; return 1; }
+  ld_warp_test || { ld_save; warn "未开启（账号已保存，可稍后重试）"; return 1; }
   LD_WARP=1
   ld_save
   ld_apply || { LD_WARP=0; ld_save; ld_apply; return 1; }

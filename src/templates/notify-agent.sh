@@ -630,7 +630,7 @@ status() {
     XR_SKIP=$(xr_skip_list)
     echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
     if [[ -r ${TG_XR_LOG:-} ]]; then
-      echo "  访问日志最近 20000 行按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
+      echo "  按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
         awk -F'\t' '{printf "    %-20s %6d %4d %5d %6d %5d  %s\n", $1, $2, $3, $4, $5, $6, $7}'
     fi

@@ -56,8 +56,7 @@ setup_auto_updates() {
   fi
   ask_hhmm "每天几点安装安全更新（HH:MM）" "$at" || return 1
   at=$REPLY_HHMM
-  echo "  时区示例：America/Los_Angeles、Asia/Shanghai、UTC"
-  read -rp "按哪个时区 [$tz]: " v
+  read -rp "时区（如 Asia/Shanghai）[$tz]: " v
   v=${v:-$tz}
   [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata || return 1
   [[ $v =~ ^[A-Za-z0-9_+/-]+$ && -f /usr/share/zoneinfo/$v ]] || { err "未知时区：$v"; return 1; }
@@ -134,9 +133,9 @@ EOF2
   systemctl enable unattended-upgrades apt-daily.timer apt-daily-upgrade.timer &>/dev/null
   systemctl restart apt-daily.timer apt-daily-upgrade.timer &>/dev/null
   systemctl start unattended-upgrades &>/dev/null
-  ok "已开启自动安装安全更新：每天 $at（$tz）（日志：/var/log/unattended-upgrades/）"
-  if [[ -n $rb ]]; then ok "需要重启时：每天 $rb（$tz）自动重启"
-  else info "需要重启时不自动重启，请自行安排（状态页会提示）"; fi
+  ok "已开启自动更新：每天 $at（$tz）"
+  if [[ -n $rb ]]; then ok "需要重启时：$rb 自动重启"
+  else info "不自动重启"; fi
   local next
   next=$(systemctl show apt-daily-upgrade.timer -p NextElapseUSecRealtime --value 2>/dev/null)
   [[ -n $next && $next != n/a ]] && info "下次执行：$next（系统时间）"
@@ -178,9 +177,8 @@ EOF2
   else
     cron_set apk-reboot ""
   fi
-  ok "已开启自动更新：每天 $at（$tz）apk upgrade（日志：$AU_LOG）"
-  if [[ -n $rb ]]; then ok "内核更新需要重启时：每天 $rb（$tz）自动重启"
-  else info "需要重启时不自动重启，请自行安排（状态页会提示）"; fi
-  info "Alpine 不会在升级后自动重启服务，sshd / nginx 等更新后建议择机 rc-service <服务> restart"
+  ok "已开启自动更新：每天 $at（$tz）"
+  if [[ -n $rb ]]; then ok "需要重启时：$rb 自动重启"
+  else info "不自动重启"; fi
 }
 

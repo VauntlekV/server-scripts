@@ -63,17 +63,16 @@ v6_enable() {
 ipv6_status() {
   local p4 p6 addrs
   if ! v6_stack; then
-    warn "IPv6 协议栈不存在（内核启动参数 ipv6.disable=1 或内核未编译），sysctl 无法开启"
+    warn "内核没有 IPv6，无法开启"
   elif v6_disabled; then
-    info "IPv6：已禁用（sysctl disable_ipv6）"
+    info "IPv6：已禁用"
   else
     addrs=$(v6_global_addrs)
     [[ -n $addrs ]] && { ok "IPv6：已启用，公网地址："; sed 's/^/      /' <<<"$addrs"; } ||
-      info "IPv6：已启用，但没有公网 IPv6 地址"
+      info "IPv6：已启用，没有公网地址"
   fi
-  if ((IS_ALPINE)); then info "地址优先级：musl 内置规则（不支持 /etc/gai.conf，无法调整）"
-  else gai_v4_first && ok "地址优先级：IPv4 优先（/etc/gai.conf）" || info "地址优先级：系统默认（有 IPv6 时优先 IPv6）"; fi
-  info "实际解析首选：$(gai_first_family)"
+  if ((IS_ALPINE)); then info "优先级：Alpine 不支持调整"
+  else gai_v4_first && ok "优先级：IPv4 优先" || info "优先级：默认（IPv6 优先）"; fi
   if command -v curl >/dev/null; then
     p4=$(net_probe 4); p6=$(v6_stack && ! v6_disabled && net_probe 6)
     printf "    %-12s %s\n" "IPv4 出口" "${p4:-${C_R}不通${C_0}}" "IPv6 出口" "${p6:-${C_Y}不通${C_0}}"
@@ -84,31 +83,29 @@ ipv6_menu() {
   title "IPv4 优先 / IPv6 管理"
   ipv6_status
   echo
-  ui_item 1 "开启 IPv4 优先（保留 IPv6，仅调整出站首选）"
+  ui_item 1 "IPv4 优先"
   ui_item 2 "恢复默认优先级"
   ui_item 3 "禁用 IPv6"
   ui_item 4 "启用 IPv6"
   local c cip
   ui_prompt c
   if [[ $c == [12] ]] && ((IS_ALPINE)); then
-    err "Alpine 的 musl libc 不读 /etc/gai.conf，系统级 IPv4 优先无法设置"
-    info "可选：只需要 IPv4 出站时用 3) 禁用 IPv6；或在各程序里单独设置（如 sing-box 的 domain_strategy）"
+    err "Alpine 不支持 IPv4 优先，可选 3 禁用 IPv6"
     return 1
   fi
   case $c in
     1)
       gai_set_v4_first
-      ok "已开启 IPv4 优先，新发起的连接立即生效，实际解析首选：$(gai_first_family)"
-      info "不经 glibc 解析的程序（如 Go 静态编译的 Xray、部分 Node 程序）需在其自身配置里设置" ;;
+      ok "已开启 IPv4 优先" ;;
     2)
       gai_unset_v4_first
-      ok "已恢复默认优先级，实际解析首选：$(gai_first_family)" ;;
+      ok "已恢复默认优先级" ;;
     3)
-      v6_stack || { err "IPv6 协议栈不存在，无需禁用"; return 1; }
+      v6_stack || { err "内核没有 IPv6，无需禁用"; return 1; }
       v6_disabled && [[ -f $IPV6_FILE ]] && { ok "IPv6 已是禁用状态"; return; }
       cip=$(client_ip)
       if [[ $cip == *:* && $cip != ::ffff:* ]]; then
-        err "你当前通过 IPv6 ($cip) 登录，禁用会立即断开且无法再连回，已取消"; return 1
+        err "你正通过 IPv6 登录，禁用会断开，已取消"; return 1
       fi
       cat <<'EOT'
   影响：本机所有网卡的 IPv6 地址立即被移除（lo 的 ::1 保留）；只能通过 IPv6 访问的
@@ -116,7 +113,7 @@ ipv6_menu() {
 EOT
       confirm "确认禁用 IPv6？" N || return
       v6_disable
-      v6_disabled && ok "已禁用 IPv6（持久化：$IPV6_FILE）" || err "禁用失败（容器虚拟化可能不允许修改）" ;;
+      v6_disabled && ok "已禁用 IPv6" || err "禁用失败（容器常见）" ;;
     4)
       v6_stack || { err "IPv6 协议栈不存在：需去掉内核启动参数 ipv6.disable=1（$( ((IS_ALPINE)) && echo "/etc/update-extlinux.conf 或 /etc/default/grub" || echo "/etc/default/grub 后 update-grub")）并重启"; return 1; }
       v6_enable
@@ -130,7 +127,7 @@ EOT
       if [[ -n $(v6_global_addrs) ]]; then
         ok "已获得公网 IPv6 地址："; v6_global_addrs | sed 's/^/      /'
       else
-        warn "暂未获得公网 IPv6 地址：静态配置的 IPv6 在禁用时已被移除，需重启网络服务或重启服务器才会恢复"
+        warn "还没拿到 IPv6 地址，重启网络或服务器后恢复"
       fi ;;
   esac
 }

@@ -10,7 +10,7 @@ fw_allow_port() {
   elif firewalld_active; then
     firewall-cmd -q --permanent --add-port="$p/tcp" && firewall-cmd -q --reload && ok "firewalld 已放行 $p/tcp"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
-    warn "检测到自定义 nftables 默认丢弃策略，请自行放行 $p/tcp"
+    warn "nftables 默认拒绝，请自行放行 $p/tcp"
   fi
 }
 
@@ -22,11 +22,11 @@ fw_remove_port() {
     ufw delete allow "$p/tcp" &>/dev/null
     ufw delete allow "$p" &>/dev/null
     [[ $p == 22 ]] && ufw delete allow OpenSSH &>/dev/null
-    ok "已从 UFW 删除端口 $p 的放行规则"
+    ok "UFW 已关闭端口 $p"
   elif firewalld_active; then
     firewall-cmd -q --permanent --remove-port="$p/tcp" &>/dev/null
     [[ $p == 22 ]] && firewall-cmd -q --permanent --remove-service=ssh &>/dev/null
-    firewall-cmd -q --reload && ok "已从 firewalld 删除端口 $p"
+    firewall-cmd -q --reload && ok "firewalld 已关闭端口 $p"
   fi
 }
 

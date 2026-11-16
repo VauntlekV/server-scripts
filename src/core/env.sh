@@ -16,16 +16,16 @@ check_os() {
       debian:12|debian:13|ubuntu:24.04|ubuntu:26.04) ;;
       *)
         if [[ "${ID:-} ${ID_LIKE:-}" == *debian* || "${ID:-} ${ID_LIKE:-}" == *ubuntu* ]]; then
-          warn "当前系统 $OS_DESC 未经测试，功能大概率可用"
+          warn "$OS_DESC 未经测试"
           confirm "继续？" N || exit 1
         else
-          err "仅支持 Debian / Ubuntu 系与 Alpine（当前：$OS_DESC）"; exit 1
+          err "只支持 Debian / Ubuntu / Alpine"; exit 1
         fi ;;
     esac
   fi
   if ! command -v sshd >/dev/null && [[ ! -x /usr/sbin/sshd ]]; then
     if ((IS_ALPINE)); then
-      err "未安装 OpenSSH 服务端（本脚本只管理 OpenSSH）。若当前用 dropbear，请在控制台执行："
+      err "需要 OpenSSH（dropbear 不支持），在控制台执行："
       echo "      apk add openssh && rc-update add sshd default && rc-service sshd start"
       echo "      确认 OpenSSH 能登录后再：rc-update del dropbear; rc-service dropbear stop"
     else
@@ -45,9 +45,9 @@ alpine_base() {
   have=" $(apk info -e "${ALPINE_BASE[@]}" 2>/dev/null | tr '\n' ' ') "
   for p in "${ALPINE_BASE[@]}"; do [[ $have == *" $p "* ]] || need+=("$p"); done
   ((${#need[@]})) || return 0
-  info "Alpine：安装基础工具 ${need[*]} ..."
+  info "安装 ${need[*]} ..."
   apk add --no-cache -q "${need[@]}" >/dev/null ||
-    { err "apk 安装失败（检查 /etc/apk/repositories 与网络）"; return 1; }
+    { err "apk 安装失败"; return 1; }
   hash -r
 }
 

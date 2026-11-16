@@ -21,11 +21,11 @@ jd_current() { sed -n 's/^SystemMaxUse=//p' "$JD_DROPIN" 2>/dev/null; }
 jd_usage() { journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[BKMGT]' | tail -1; }
 
 jd_show() {
-  info "日志分区 $(df -Ph "$(jd_dir)" | awk 'NR == 2 {print $2}')，journald 当前占用 $(jd_usage)"
+  info "日志占用 $(jd_usage)"
   if [[ -s $JD_DROPIN ]]; then
-    info "上限：$(jd_current)（$JD_DROPIN）"
+    info "上限：$(jd_current)"
   else
-    info "上限：系统默认（分区的 10%，最多 4G）"
+    info "上限：系统默认"
   fi
 }
 
@@ -47,16 +47,16 @@ CONF
 jd_auto() { jd_available || return 0; jd_apply "$(jd_recommend_mb)"; }
 
 jd_menu() {
-  title "日志大小上限（journald）"
+  title "日志大小上限"
   if ! jd_available; then
-    info "本机没有 systemd-journald（Alpine 等），无需设置"
+    info "本机没有 journald，无需设置"
     return 0
   fi
   jd_show
   local rec c v
   rec=$(jd_recommend_mb)
   echo
-  ui_item 1 "按硬盘自动设置（推荐 ${rec} MB）"
+  ui_item 1 "自动（${rec} MB）"
   ui_item 2 "自定义上限"
   ui_item 3 "恢复系统默认"
   ui_prompt c

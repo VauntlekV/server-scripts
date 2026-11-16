@@ -47,7 +47,7 @@ docker_route_allow() {
 }
 
 setup_docker_ufw() {
-  title "Docker 端口绕过 UFW 修复"
+  title "Docker 端口与 UFW"
   cat <<'EOF'
   问题：docker run -p 8080:80 发布的端口不经过 UFW 的入站规则，默认对公网全开。
   修复后：容器端口默认不对公网开放；需要公开的用 ufw route allow 放行，
@@ -60,14 +60,14 @@ EOF
     ok "当前状态：已修复"
     echo
     ui_item 1 "开放容器端口"
-    ui_item 2 "查看 / 删除已开放的端口（UFW 规则管理）"
+    ui_item 2 "管理已开放端口"
     ui_item 3 "撤销修复"
     ui_prompt c
     case $c in
       1) docker_allow_menu ;;
       2) ufw_manage ;;
       3)
-        confirm "撤销后所有发布的容器端口将重新对公网开放，继续？" N || return
+        confirm "撤销后容器端口会对公网全开，继续？" N || return
         sed -i "/^$UFW_DOCKER_BEGIN\$/,/^$UFW_DOCKER_END\$/d" /etc/ufw/after.rules /etc/ufw/after6.rules
         iptables -F DOCKER-USER &>/dev/null; ip6tables -F DOCKER-USER &>/dev/null
         ufw_active && ufw reload >/dev/null
@@ -75,9 +75,9 @@ EOF
     esac
     return
   fi
-  command -v docker >/dev/null || warn "当前未安装 Docker，修复会预先生效，安装 Docker 后自动起作用"
+  command -v docker >/dev/null || warn "还没装 Docker，装好后自动生效"
   if [[ $(docker info -f '{{.FirewallBackend.Driver}}' 2>/dev/null) == nftables ]]; then
-    err "Docker 使用 nftables 防火墙后端，没有 DOCKER-USER 链，本方案不适用"; return 1
+    err "Docker 用的是 nftables 后端，不适用"; return 1
   fi
   confirm "应用修复？" Y || return
   pkg_install ufw || return 1
@@ -97,7 +97,7 @@ EOF
     if command -v docker >/dev/null && ! iptables -S FORWARD 2>/dev/null | grep -- '-j DOCKER-USER' >/dev/null; then
       warn "FORWARD 链里没有跳转到 DOCKER-USER，请重启 Docker 后再检查：$(has_systemd && echo systemctl restart docker || echo rc-service docker restart)"
     fi
-    ok "已修复（原文件备份在 $STATE_DIR）"
+    ok "已修复"
   else
     ok "已写入规则，UFW 启用后生效"
   fi
@@ -120,9 +120,9 @@ docker_allow_menu() {
       docker_route_allow "$cport" "$name"
     done
   fi
-  read -rp "手动开放容器端口（如 80/tcp 443/udp，空格分隔，回车跳过）: " n
+  read -rp "开放容器端口（如 80/tcp，回车跳过）: " n
   for k in $n; do
-    [[ $k =~ ^[0-9]+(-[0-9]+)?/(tcp|udp)$ ]] || { err "格式应为 端口/协议，忽略：$k"; continue; }
+    [[ $k =~ ^[0-9]+(-[0-9]+)?/(tcp|udp)$ ]] || { err "格式应为 端口/协议，已忽略：$k"; continue; }
     docker_route_allow "$k"
   done
 }

@@ -23,12 +23,12 @@ ld_hop_off() {
 ld_valid_hop() {
   local a=${1%%-*} b=${1#*-} busy
   [[ $1 =~ ^[0-9]+-[0-9]+$ ]] && ((a >= 1024 && b <= 65535 && a < b)) ||
-    { err "范围格式：起始-结束，如 20000-30000（1024 以上）"; return 1; }
+    { err "范围格式如 20000-30000（≥1024）"; return 1; }
   busy=$(ss -Hlnu 2>/dev/null | awk '{n = split($4, x, ":"); print x[n]}' | sort -un |
     awk -v a="$a" -v b="$b" -v h="$LD_HY_PORT" -v own="$LD_OLD_PORTS" \
       '$1 >= a && $1 <= b && $1 != h && index(own, " udp:" $1 " ") == 0' | paste -sd' ')
   ((LD_SS && LD_PORT >= a && LD_PORT <= b)) && busy+=" $LD_PORT(SS)"
-  [[ -z ${busy// /} ]] || { err "范围内有其它 UDP 服务在用：$busy"; return 1; }
+  [[ -z ${busy// /} ]] || { err "范围内端口被占用：$busy"; return 1; }
 }
 
 tpl_landing_service() {

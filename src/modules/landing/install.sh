@@ -23,7 +23,7 @@ ld_install_bin() {
   # 安装包约 32M、二进制约 90M：临时目录放 /var/tmp（小内存机器的 /tmp 可能在内存里），只解出 sing-box
   tmp=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d)
   if (($(df -Pm "$tmp" | awk 'NR==2{print $4}') < 160)); then
-    err "临时目录所在分区剩余空间不足 160M"; rm -rf "$tmp"; return 1
+    err "磁盘剩余空间不足 160M"; rm -rf "$tmp"; return 1
   fi
   info "下载 sing-box $tag ..."
   if ! curl -fsSL --retry 3 --max-time 300 -o "$tmp/pkg" "$url"; then
@@ -35,7 +35,7 @@ ld_install_bin() {
     fi
     ok "SHA256 校验通过"
   else
-    warn "GitHub 未提供该文件的校验值（较早的版本常见）"
+    warn "GitHub 没有提供校验值（旧版本常见）"
     confirm "仍然安装？" N || { rm -rf "$tmp"; return 1; }
   fi
   new=$tmp/sing-box
@@ -46,7 +46,7 @@ ld_install_bin() {
 
   # 已有配置时先用新二进制校验，不兼容就不替换
   if [[ -s $LD_JSON ]] && ! ld_test "$new" "$LD_JSON"; then
-    err "sing-box $tag 无法加载当前配置（版本过旧或配置格式已变），未替换，仍为 ${cur:-旧版}"
+    err "sing-box $tag 不兼容当前配置，未替换"
     rm -rf "$tmp"; return 1
   fi
   # 同一分区内 mv 是原子替换，不多占一份空间；替换运行中的二进制也不会 Text file busy

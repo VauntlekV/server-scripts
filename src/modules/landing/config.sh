@@ -80,10 +80,8 @@ ld_memlimit() {
 ld_gogc() { (($(mem_mb) <= 512)) && echo 50; }
 ld_loglevel() { if (($(mem_mb) <= 256)); then echo fatal; else echo warn; fi; }
 ld_tune_desc() {
-  local lim gc
-  lim=$(ld_memlimit) gc=$(ld_gogc)
-  [[ -n $lim ]] || return 0
-  echo "内存 $(mem_mb)M：Go 堆上限 $lim${gc:+，GOGC=$gc}，日志 $(ld_loglevel)"
+  [[ -n $(ld_memlimit) ]] || return 0
+  echo "内存 $(mem_mb)M，已按小内存调优"
 }
 ld_udp_buf() {
   rm -f "$LD_SYSCTL_OLD"

@@ -38,7 +38,7 @@ txn_abort() {
 handle_ssh_socket() {
   has_systemd || return 0
   if systemctl is-enabled --quiet ssh.socket 2>/dev/null || systemctl is-active --quiet ssh.socket 2>/dev/null; then
-    info "检测到 ssh.socket 套接字激活，切换为常规 ssh.service"
+    info "已从 ssh.socket 切换到 ssh.service"
     systemctl disable --now ssh.socket &>/dev/null
     rm -f /etc/systemd/system/ssh.service.d/00-socket.conf /etc/systemd/system/ssh.socket.d/addresses.conf
     systemctl daemon-reload
@@ -53,7 +53,7 @@ txn_apply() {
   errf=$(mktemp)
   if ! "$(sshd_bin)" -t 2>"$errf"; then
     err "sshd 配置校验失败："; sed 's/^/    /' "$errf" >&2; rm -f "$errf"
-    restore_files "$backup" && warn "已还原修改前的配置（未重启 sshd）"
+    restore_files "$backup" && warn "已还原配置"
     return 1
   fi
   rm -f "$errf"
@@ -96,25 +96,25 @@ confirm_or_rollback() {
     echo $! >"$ROLLBACK_PID" && timer=2
   fi
   echo
-  warn "${C_W}不要关闭当前会话！${C_0}请另开一个终端测试登录："
+  warn "${C_W}别关当前窗口！${C_0}另开终端测试登录："
   echo "      ssh -p $port root@<服务器地址>"
   if ((timer)); then
-    warn "已设置 ${ROLLBACK_SECS}s 后自动回滚（当前会话断开也会照常回滚）"
+    warn "${ROLLBACK_SECS} 秒内不确认将自动回滚"
   else
-    warn "无法创建后台回滚任务，超时未确认将由本脚本立即回滚"
+    warn "超时不确认将自动回滚"
   fi
   read -rt $((ROLLBACK_SECS - 5)) -p "新终端登录成功后输入 yes 保留配置: " ans || ans=""
   if [[ $ans == yes ]]; then
     ((timer == 1)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
     ((timer == 2)) && rollback_bg_stop
-    ok "已确认，配置保留。备份：$backup"
+    ok "已确认"
     return 0
   fi
   echo
   ((timer == 1)) && systemctl stop "$ROLLBACK_UNIT.timer" &>/dev/null
   ((timer == 2)) && rollback_bg_stop
   restore_files "$backup" && restart_ssh
-  warn "未确认，已回滚到修改前的 SSH 配置"
+  warn "未确认，已回滚"
   return 1
 }
 
@@ -124,7 +124,7 @@ rollback_menu() {
   mapfile -t list < <(ls -1t "$BACKUP_DIR"/ssh-*.tar.gz 2>/dev/null)
   ((${#list[@]})) || { warn "没有备份"; return; }
   for i in "${!list[@]}"; do
-    ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（← 最早，首次运行前的原始配置）')"
+    ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（最早的原始配置）')"
   done
   ui_prompt n "选择要还原的备份编号（回车取消）"
   [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return

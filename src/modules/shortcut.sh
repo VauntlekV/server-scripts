@@ -24,7 +24,7 @@ ensure_sb() {
   ld_installed || return 0
   [[ -x $SB_SHORTCUT ]] && sb_ours && [[ $(<"$SB_SHORTCUT") == "$(sb_script)" ]] && return 0
   if [[ -e $SB_SHORTCUT ]] && ! sb_ours; then
-    [[ ${1:-} == quiet ]] || warn "$SB_SHORTCUT 已被其它程序占用，未安装快捷命令 sb（可用 v nat）"
+    [[ ${1:-} == quiet ]] || warn "sb 已被占用，改用 v nat"
     return 0
   fi
   local fresh=1
@@ -32,7 +32,7 @@ ensure_sb() {
   if ! (umask 022; sb_script >"$SB_SHORTCUT") || ! chmod 755 "$SB_SHORTCUT"; then
     warn "安装快捷命令 sb 失败"; return 0
   fi
-  ((fresh)) && ok "已安装快捷命令：以后在终端输入 ${C_W}sb${C_0} 直达节点管理（sb --info 打印节点链接）"
+  ((fresh)) && ok "已安装快捷命令 ${C_W}sb${C_0}（节点管理）"
   return 0
 }
 sb_remove() { sb_ours && rm -f "$SB_SHORTCUT"; return 0; }
@@ -43,7 +43,7 @@ ensure_shortcut() {
   ensure_sb quiet
   launcher_ok && return 0
   if [[ -e $SHORTCUT ]] && ! launcher_ours; then
-    warn "$SHORTCUT 已被其它程序占用，未安装快捷命令"; return 1
+    warn "v 已被其它程序占用"; return 1
   fi
   command -v curl >/dev/null || pkg_install curl || return 1
   local tmp fresh=1
@@ -54,22 +54,22 @@ ensure_shortcut() {
     # 改名前的缓存：新缓存还没有时改名接上（保证升级后断网仍能用），否则直接删
     if [[ -s $SCRIPT_CACHE ]]; then rm -f "$SCRIPT_CACHE_OLD"; else mv -f "$SCRIPT_CACHE_OLD" "$SCRIPT_CACHE" 2>/dev/null; fi
   else
-    rm -f "$tmp"; warn "快捷命令下载失败（$LAUNCHER_URL），下次进入菜单再试"; return 1
+    rm -f "$tmp"; warn "快捷命令下载失败，下次再试"; return 1
   fi
-  ((fresh)) && ok "已安装快捷命令：以后在终端输入 ${C_W}v${C_0} 即可打开菜单（自动使用最新版；v nat 直达落地机 / 直连节点）"
+  ((fresh)) && ok "已安装快捷命令 ${C_W}v${C_0}"
   return 0
 }
 
 shortcut_menu() {
   title "快捷命令 v"
   if [[ -x $SHORTCUT ]] && launcher_ours; then
-    ok "已安装：$SHORTCUT（$LAUNCHER_URL）"
-    sb_ours && ok "已安装：$SB_SHORTCUT（直达节点管理）"
+    ok "已安装：$SHORTCUT"
+    sb_ours && ok "已安装：$SB_SHORTCUT"
     confirm "移除快捷命令？" N || return
     sb_remove
     rm -f "$SHORTCUT" "$SCRIPT_CACHE" "$SCRIPT_CACHE_OLD" "$STATE_DIR/nat-node.sh"
     touch "$SHORTCUT_DISABLED"
-    ok "已移除（之后不会再自动安装，可在此菜单重新安装）"
+    ok "已移除"
   else
     rm -f "$SHORTCUT_DISABLED"
     ensure_shortcut

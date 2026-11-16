@@ -30,14 +30,14 @@ ld_parse_ss() {
 
 # 本机作中转：客户端 → 本机（VLESS-Reality / Hy2 等）→ SS-2022 → 上游落地机
 ld_relay_setup() {
-  title "本机作中转（上游落地机）"
+  title "本机作中转"
   local link=${1:-} c
   ld_load
   if ld_upstream && [[ -z $link ]]; then
-    info "当前上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
+    info "当前上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
     echo
     ui_item 1 "更换上游"
-    ui_item 2 "取消中转（恢复本机直连出站）"
+    ui_item 2 "取消中转"
     ui_prompt c
     case $c in
       1) ;;
@@ -46,19 +46,16 @@ ld_relay_setup() {
     esac
   fi
   if [[ -z $link ]]; then
-    cat <<'EOF'
-  客户端连本机，本机把流量经 SS-2022 转给上游落地机，出口 IP 是落地机的。
-  在落地机上运行 v nat --info，复制「中转机」下面的 ss:// 链接（落地机需先开 SS-2022）。
-EOF
-    read -rp "粘贴上游落地机的 ss:// 链接: " link || return 1
+    echo "  在落地机上运行 v nat --info，复制「中转机」下的 ss:// 链接"
+    read -rp "粘贴 ss:// 链接: " link || return 1
   fi
-  ld_parse_ss "$link" || { err "链接无法识别（要 ss://...@地址:端口 格式，不支持插件）"; return 1; }
-  info "上游 $LD_UP_ADDR:$LD_UP_PORT（$LD_UP_METHOD）${LD_UP_NAME:+，$LD_UP_NAME}"
-  [[ $LD_UP_METHOD == 2022-* ]] || warn "上游不是 SS-2022 加密（$LD_UP_METHOD），能用但不推荐"
+  ld_parse_ss "$link" || { err "链接无法识别（需 ss://…@地址:端口，不支持插件）"; return 1; }
+  info "上游 $LD_UP_ADDR:$LD_UP_PORT${LD_UP_NAME:+（$LD_UP_NAME）}"
+  [[ $LD_UP_METHOD == 2022-* ]] || warn "上游不是 SS-2022（$LD_UP_METHOD），不推荐"
   if timeout 5 bash -c ">/dev/tcp/$LD_UP_ADDR/$LD_UP_PORT" 2>/dev/null; then
-    ok "上游 TCP 端口可达"
+    ok "上游可连通"
   else
-    warn "连不上上游 TCP $LD_UP_PORT：落地机若限制了 SS 来源，需在落地机 v nat → 1 里加入本机 IP（$(net_probe 4)）"
+    warn "连不上上游；落地机若限制了来源，需加入本机 IP $(net_probe 4)"
     confirm "仍然继续？" N || return 1
   fi
   ld_deploy keep_up
@@ -66,9 +63,9 @@ EOF
 
 ld_relay_off() {
   ld_ready || return 1
-  confirm "取消中转，客户端流量改从本机直接出去？" Y || return 0
+  confirm "取消中转，改回本机直连？" Y || return 0
   LD_UP_ADDR="" LD_UP_PORT="" LD_UP_METHOD="" LD_UP_KEY="" LD_UP_NAME=""
   ld_save
-  ld_apply && ok "已恢复本机直连出站"
+  ld_apply && ok "已改回本机直连"
 }
 

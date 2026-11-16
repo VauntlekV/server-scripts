@@ -281,7 +281,7 @@ EOF
   chat=${chat:-$TG_CHAT}
   [[ $chat =~ ^-?[0-9]+$ || $chat =~ ^@[A-Za-z0-9_]{5,}$ ]] || { err "Chat ID 格式不对"; return 1; }
   TG_TOKEN=$token TG_CHAT=$chat
-  tg_send "✅ $(hostname) 已连接 Telegram 通知" || { err "测试消息发送失败，请检查 token / chat id / 网络"; return 1; }
+  tg_send "✅ $(hostname) 已连接 Telegram 通知" || { err "测试消息发送失败，检查 Token / Chat ID"; return 1; }
   ok "已发送测试消息"
 }
 
@@ -295,32 +295,32 @@ notify_ask_alert() {
 EOF
   if ! confirm "开启异常告警？" Y; then TG_ALERT=0; return 0; fi
   TG_ALERT=1
-  read -rp "额外监控的 systemd 服务（空格分隔，- 清空）[${TG_UNITS:-无}]: " v
+  read -rp "额外监控的服务（- 清空）[${TG_UNITS:-无}]: " v
   if [[ $v == - ]]; then TG_UNITS=""
   elif [[ -n $v ]]; then
-    for u in $v; do [[ $u =~ ^[A-Za-z0-9@._-]+$ ]] && units+=("$u") || err "服务名不对，忽略：$u"; done
+    for u in $v; do [[ $u =~ ^[A-Za-z0-9@._-]+$ ]] && units+=("$u") || err "服务名无效，已忽略：$u"; done
     TG_UNITS="${units[*]}"
   fi
-  read -rp "月流量上限 GB（按 1 GB = 10^9 字节，0 = 不监控）[$TG_QUOTA_GB]: " v
+  read -rp "月流量上限 GB（0 不监控）[$TG_QUOTA_GB]: " v
   v=${v:-$TG_QUOTA_GB}
   [[ $v =~ ^[0-9]+$ ]] || { err "请输入整数"; return 1; }
   TG_QUOTA_GB=$v
   ((TG_QUOTA_GB > 0)) || return 0
-  read -rp "每月流量重置日（1-28）[$TG_BILL_DAY]: " v
+  read -rp "每月重置日（1-28）[$TG_BILL_DAY]: " v
   v=${v:-$TG_BILL_DAY}
   [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 28)) || { err "请输入 1-28"; return 1; }
   TG_BILL_DAY=$v
-  echo "  计费方式：1) 入站 + 出站合计  2) 仅出站  3) 入站、出站取较大者（以商家说明为准）"
+  echo "  计费：1) 双向合计  2) 仅出站  3) 取较大者"
   read -rp "计费方式 [$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)]: " v
   case ${v:-$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)} in
     1) TG_QUOTA_MODE=sum ;; 2) TG_QUOTA_MODE=out ;; 3) TG_QUOTA_MODE=max ;; *) err "无效选择"; return 1 ;;
   esac
-  read -rp "校准：商家面板显示的本期已用 GB（可带小数，回车跳过）: " v
+  read -rp "本期已用 GB（看商家面板，回车跳过）: " v
   if [[ -n $v ]]; then
     [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || { err "格式不对，已跳过校准"; return 0; }
     mkdir -p "$NOTIFY_STATE"
     awk -v g="$v" 'BEGIN{printf "%.0f\n", g * 1e9}' >"$NOTIFY_STATE/traffic-calibrate"
-    info "下次检查（5 分钟内）时生效"
+    info "5 分钟内生效"
   fi
 }
 
@@ -331,7 +331,7 @@ notify_ask_daily() {
   SSH 失败 / 成功登录、Fail2ban 封禁、待装更新与自动更新记录、是否需要重启、服务状态、证书剩余天数
 EOF
   if ! confirm "开启每日摘要？" "$([[ $TG_DAILY == 1 ]] && echo Y || echo N)"; then TG_DAILY=0; return 0; fi
-  read -rp "每天发送时间（HH:MM，按 $(notify_tz1) 时区）[$TG_DAILY_AT]: " v
+  read -rp "每天发送时间（$(notify_tz1)）[$TG_DAILY_AT]: " v
   v=${v:-$TG_DAILY_AT}
   [[ $v =~ ^[0-9]:[0-5][0-9]$ ]] && v="0$v"
   [[ $v =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err "时间格式不对，如 09:00"; return 1; }
@@ -349,7 +349,7 @@ notify_ask_num() {  # 变量名 提示：回车保留当前值
 
 notify_xray_off() {
   TG_XR=0
-  if [[ $TG_XR_LOGSET == 1 ]] && confirm "同时关闭开启监控时打开的 Xray 访问日志（会重启 x-ui）？" Y; then
+  if [[ $TG_XR_LOGSET == 1 ]] && confirm "同时关闭 Xray 访问日志？" Y; then
     xui_access_log_set none && TG_XR_LOGSET=0 && ok "已关闭访问日志"
   fi
   return 0
@@ -367,13 +367,13 @@ notify_ask_xray() {
 EOF
   if ! confirm "开启代理用户监控？" Y; then notify_xray_off; return 0; fi
   info "现有用户：$(xui_sql "SELECT email FROM clients ORDER BY id;" | paste -sd' ' | sed 's/^$/无/')"
-  read -rp "另外不监控的用户（空格分隔，- 清空；也可在面板备注写 #self）[${TG_XR_SKIP:-无}]: " v
+  read -rp "不监控的用户（- 清空）[${TG_XR_SKIP:-无}]: " v
   if [[ $v == - ]]; then TG_XR_SKIP=""
   elif [[ -n $v ]]; then
     for u in $v; do [[ $u =~ ^[^[:space:]\'\"]+$ ]] && users+=("$u"); done
     TG_XR_SKIP="${users[*]}"
   fi
-  if ! confirm "使用默认阈值（每 5 分钟：目标 IP ≥$TG_XR_DST 或端口 ≥$TG_XR_PORTS、拦截 ≥$TG_XR_BLOCK 次、来源 IP ≥$TG_XR_SRC、流量 ≥$TG_XR_GB GB）？" Y; then
+  if ! confirm "使用默认告警阈值？" Y; then
     notify_ask_num TG_XR_DST "不同目标 IP 数" || return 1
     notify_ask_num TG_XR_PORTS "不同目标端口数" || return 1
     notify_ask_num TG_XR_BLOCK "撞到拦截规则次数" || return 1
@@ -383,12 +383,11 @@ EOF
   cur=$(xui_access_log_get)
   if [[ $cur == /* ]]; then
     TG_XR_LOG=$cur
-    info "使用已开启的访问日志：$cur"
+    info "访问日志：$cur"
   else
-    info "需要开启 Xray 访问日志（$XUI_ACCESS_LOG；3x-ui 每天清空、超过 64 MB 时截断）"
-    confirm "现在开启？会重启 x-ui，现有连接断开几秒" Y || return 1
+    confirm "需要开启 Xray 访问日志（会重启 x-ui），现在开启？" Y || return 1
     xui_access_log_set "$XUI_ACCESS_LOG" ||
-      { err "开启失败：在面板「Xray 设置 → 日志」把访问日志设为 $XUI_ACCESS_LOG 后再来"; return 1; }
+      { err "开启失败，请在面板「Xray 设置 → 日志」手动开启"; return 1; }
     TG_XR_LOG=$XUI_ACCESS_LOG TG_XR_LOGSET=1
     ok "已开启访问日志"
   fi
@@ -397,14 +396,13 @@ EOF
 
 notify_show() {
   notify_load
-  if ! notify_enabled; then info "当前状态：未启用"; return; fi
-  info "主机备注：${TG_ALIAS:-$(hostname)}，Chat ID：$TG_CHAT"
-  info "显示时区：$TG_TZ"
-  info "SSH 登录通知：$([[ $TG_LOGIN == 1 ]] && echo "开（常用 IP $([[ $TG_QUIET_KNOWN == 1 ]] && echo 静音推送 || echo 正常推送)）" || echo 关)"
-  info "异常告警：$([[ $TG_ALERT == 1 ]] && echo "开$( ((TG_QUOTA_GB > 0)) && echo "，月流量 ${TG_QUOTA_GB} GB（每月 $TG_BILL_DAY 日重置）")" || echo 关)"
-  info "开机通知：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
-  info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "开（每天 $TG_DAILY_AT $(notify_tz1)）" || echo 关)"
-  xui_installed && info "代理用户监控（3x-ui）：$([[ $TG_XR == 1 ]] && echo "开${TG_XR_SKIP:+，不监控 $TG_XR_SKIP}" || echo 关)"
+  if ! notify_enabled; then info "未启用"; return; fi
+  info "主机：${TG_ALIAS:-$(hostname)}，时区：$TG_TZ"
+  info "SSH 登录：$([[ $TG_LOGIN == 1 ]] && echo 开 || echo 关)"
+  info "异常告警：$([[ $TG_ALERT == 1 ]] && echo "开$( ((TG_QUOTA_GB > 0)) && echo "，月流量 ${TG_QUOTA_GB} GB")" || echo 关)"
+  info "开机：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
+  info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
+  xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
 }
 
 notify_menu() {
@@ -419,12 +417,12 @@ notify_menu() {
   if ! notify_enabled; then
     confirm "现在配置 Telegram 通知？" Y || return
     notify_ask_bot || return 1
-    read -rp "主机备注名（推送里显示，如「洛杉矶落地-NTT」）[$(hostname)]: " v
+    read -rp "主机备注名 [$(hostname)]: " v
     TG_ALIAS=${v:-$(hostname)}
     notify_ask_tz || return 1
     TG_LOGIN=1
     notify_ask_alert || return 1
-    confirm "开启开机通知（并报告上次是否正常关机）？" Y && TG_BOOT=1
+    confirm "开启开机通知？" Y && TG_BOOT=1
     notify_ask_daily || return 1
     if xui_installed; then notify_ask_xray || return 1; fi
     notify_save
@@ -434,17 +432,17 @@ notify_menu() {
     return
   fi
   echo
-  ui_item 1 "修改 Bot（Token / Chat ID）"
-  ui_item 2 "主机备注名 / 显示时区"
-  ui_item 3 "SSH 登录通知（开关、常用 IP 是否静音）"
-  ui_item 4 "异常告警（服务、磁盘、内存、证书、月流量）"
-  ui_item 5 "开机通知（开关）"
-  ui_item 6 "每日摘要（开关、发送时间）"
+  ui_item 1 "修改 Bot"
+  ui_item 2 "备注名 / 时区"
+  ui_item 3 "SSH 登录通知"
+  ui_item 4 "异常告警"
+  ui_item 5 "开机通知"
+  ui_item 6 "每日摘要"
   ui_item 7 "发送测试消息"
-  ui_item 8 "立即发送一次每日摘要"
-  ui_item 9 "查看监控状态（服务、本期流量）"
-  ui_item 10 "全部停用并删除"
-  ui_item 11 "代理用户滥用监控（3x-ui：扫描、BT / 邮件、共享、流量）"
+  ui_item 8 "立即发送每日摘要"
+  ui_item 9 "监控状态"
+  ui_item 10 "全部停用"
+  ui_item 11 "滥用监控（3x-ui）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
@@ -456,9 +454,9 @@ notify_menu() {
     3)
       if confirm "开启 SSH 登录通知？" Y; then
         TG_LOGIN=1
-        if confirm "常用 IP（最近 50 个登录来源）登录时静音推送？新 IP 与密码登录始终响铃" Y; then
+        if confirm "常用 IP 登录时静音？" Y; then
           TG_QUIET_KNOWN=1; else TG_QUIET_KNOWN=0; fi
-        sshd_uses_pam || info "sshd 未用 PAM，登录通知改由 $SSHRC 触发（注意：root 的 ~/.ssh/rc 存在时 sshd 不执行它）"
+        sshd_uses_pam || info "sshd 未用 PAM，改由 $SSHRC 触发"
       else
         TG_LOGIN=0
       fi ;;
@@ -466,9 +464,9 @@ notify_menu() {
     5) confirm "开启开机通知？" Y && TG_BOOT=1 || TG_BOOT=0 ;;
     6) notify_ask_daily || return 1 ;;
     7) "$NOTIFY_SCRIPT" test && ok "已发送" || err "发送失败"; return ;;
-    8) "$NOTIFY_SCRIPT" daily && ok "已发送（静音推送，在 Telegram 里查看）" || err "发送失败"; return ;;
+    8) "$NOTIFY_SCRIPT" daily && ok "已发送（静音）" || err "发送失败"; return ;;
     9) "$NOTIFY_SCRIPT" status; return ;;
-    10) confirm "停用全部 Telegram 通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
+    10) confirm "停用全部通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
     11) notify_ask_xray || return 1 ;;
     *) return ;;
   esac

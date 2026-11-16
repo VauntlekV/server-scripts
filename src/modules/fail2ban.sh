@@ -4,16 +4,16 @@ ensure_syslog() {
   if pidof syslogd rsyslogd syslog-ng &>/dev/null; then
     [[ -n $(syslog_files) ]] && return 0
     sleep 1; [[ -n $(syslog_files) ]] && return 0
-    err "syslog 在运行但没有 /var/log/messages 或 auth.log，无法读取 sshd 日志"; return 1
+    err "找不到 sshd 日志"; return 1
   fi
   if ((IS_ALPINE)) && rc-service --exists syslog 2>/dev/null; then
-    info "启用 syslog（sshd 日志写入 /var/log/messages）"
+    info "启用 syslog"
     svc_enable syslog boot
     svc_start syslog
     sleep 1
     pidof syslogd &>/dev/null && return 0
   fi
-  err "没有运行中的 syslog，sshd 日志无处可读（Alpine：rc-update add syslog boot && rc-service syslog start）"
+  err "没有 syslog，读不到 sshd 日志"
   return 1
 }
 
@@ -28,12 +28,12 @@ setup_fail2ban() {
   fi
   ports=$(ssh_ports | paste -sd,)
   cip=${SSH_CLIENT:-}; cip=${cip%% *}
-  if [[ -n $cip ]] && confirm "把当前登录 IP 加入白名单（永不封禁）？家宽动态 IP 不建议" N; then
+  if [[ -n $cip ]] && confirm "把当前 IP 加入白名单？" N; then
     ignore+=" $cip"
   fi
   read -rp "最大失败次数 [5]: " maxretry
   [[ $maxretry =~ ^[1-9][0-9]*$ ]] || maxretry=5
-  read -rp "首次封禁时长（如 30m、1h、1d）[1h]: " bantime
+  read -rp "封禁时长（如 30m、1d）[1h]: " bantime
   [[ $bantime =~ ^[1-9][0-9]*[smhdw]?$ ]] || bantime=1h
   info "失败 $maxretry 次封禁 $bantime"
   cat >"$F2B_JAIL" <<EOF
@@ -65,7 +65,7 @@ bantime  = $bantime
 EOF
   svc_enable fail2ban
   if svc_restart fail2ban && sleep 2 && fail2ban-client status sshd &>/dev/null; then
-    ok "Fail2ban 已运行，监控端口 $ports${logf:+（读取 $logf）}"
+    ok "Fail2ban 已运行，监控端口 $ports"
     fail2ban-client status sshd | sed 's/^/    /'
   else
     err "Fail2ban 启动失败，查看：$(has_systemd && echo "journalctl -u fail2ban -n 30" || echo "tail -n 30 /var/log/fail2ban.log")"
@@ -81,14 +81,14 @@ client_ip() { local c=${SSH_CLIENT:-}; echo "${c%% *}"; }
 f2b_manage() {
   title "Fail2ban 管理"
   if ! svc_active fail2ban; then
-    warn "Fail2ban 未运行，请先用菜单安装"; return 1
+    warn "Fail2ban 未运行"; return 1
   fi
   fail2ban-client status sshd 2>/dev/null | sed 's/^/    /'
   echo
   ui_item 1 "解封 IP"
   ui_item 2 "手动封禁 IP"
   ui_item 3 "最近封禁记录"
-  ui_item 4 "近 24 小时 SSH 失败来源 Top 10"
+  ui_item 4 "24 小时失败来源 Top 10"
   local c ip
   ui_prompt c
   case $c in
