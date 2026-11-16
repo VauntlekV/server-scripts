@@ -337,6 +337,9 @@ chk_certs() {
 # 3x-ui 每天清空访问日志、超过 64 MB 时截断：文件变小或 inode 变了就从头读。
 readonly XR_COOL=21600      # 同一用户同一类告警 6 小时内只推一次
 readonly XR_MAXREAD=33554432  # 单次最多读 32 MB（定时器停过很久时只看最近的）
+# sing-box 前置：给不兼容新版 REALITY 的 sing-box 客户端用，解开后从本机转给 Xray，
+# Xray 日志里来源全是 127.0.0.1，真实来源 IP 从这个服务的 journal（info 级）里取
+readonly XR_SB_UNIT=sing-box-xui
 
 xr_key() { echo "${1//[^A-Za-z0-9_.@-]/_}"; }
 xr_skip() { [[ " ${XR_SKIP:-} " == *" $1 "* ]]; }
@@ -365,7 +368,27 @@ xr_range() {
   XR_FROM=$poff XR_LEN=$((size - poff))
 }
 
+# sing-box 前置在 [起始, NOW] 内的来源，每个连接输出一行：@sb 用户 源IP
+# 日志里同一连接 id 先有 "inbound connection from 源:端口"，认证后才有 "[用户] inbound connection to"
+xr_sb_src() {
+  command -v journalctl >/dev/null || return 0
+  journalctl -q -u "$XR_SB_UNIT" --since "@$1" --until "@$NOW" -o cat --no-pager 2>/dev/null | awk '
+    { gsub(/\033\[[0-9;]*m/, "")
+      if (!match($0, /\[[0-9]+ /)) next
+      id = substr($0, RSTART + 1, RLENGTH - 2)
+      if ((i = index($0, ": inbound connection from "))) {
+        s = substr($0, i + 26); sub(/[ \t\r]+$/, "", s); sub(/:[0-9]+$/, "", s); gsub(/[\[\]]/, "", s)
+        SRC[id] = s; next
+      }
+      if ((i = index($0, "] inbound connection to ")) && (id in SRC)) {
+        u = substr($0, 1, i - 1); sub(/^.*: \[/, "", u)
+        if (u != "") print "@sb", u, SRC[id]
+        delete SRC[id]
+      } }'
+}
+
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
+# 另有 xr_sb_src 的 "@sb 用户 源IP" 行，只计来源 IP；本机来源（sing-box 转进来的）不计
 # 每个用户输出一行：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
 xr_scan() {
   awk -v skip=" ${XR_SKIP:-} " '
@@ -383,6 +406,13 @@ xr_scan() {
       }
       return out
     }
+    $1 == "@sb" {
+      e = $2; src = $3
+      if (e == "" || src == "" || index(skip, " " e " ")) next
+      if (!(e in N)) { U[++nu] = e; N[e] = 0 }
+      if (!((e, src) in SS)) { SS[e, src] = 1; NS[e]++ }
+      next
+    }
     {
       i = index($0, " email: "); if (!i) next
       e = substr($0, i + 8); sub(/[ \t\r].*$/, "", e)
@@ -397,7 +427,7 @@ xr_scan() {
       out = ""; b = index($0, " ["); if (b) { d = substr($0, b + 2); c = index(d, "]"); if (c) { d = substr(d, 1, c - 1); n = split(d, a, " "); out = a[n] } }
       if (!(e in N)) { U[++nu] = e }
       N[e]++
-      if (!((e, src) in SS)) { SS[e, src] = 1; NS[e]++ }
+      if (src !~ /^(127\.|::1$|::ffff:127\.)/ && !((e, src) in SS)) { SS[e, src] = 1; NS[e]++ }
       if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
       PC[e, port]++
       if (host ~ /^[0-9.]+$/ || host ~ /:/) if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
@@ -413,9 +443,14 @@ xr_scan() {
 
 chk_xray() {
   local -A msg=() kinds=()
-  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN XR_SKIP
+  local e n ns np nh nb tp bp bx used last k t mins sbfrom="" XR_FROM XR_LEN XR_SKIP
   XR_SKIP=$(xr_skip_list)
   xr_range
+  if systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null; then
+    sbfrom=${S[xr_sbts]:-$((NOW - 300))}
+    ((NOW - sbfrom > 86400)) && sbfrom=$((NOW - 86400))
+    S[xr_sbts]=$NOW
+  fi
   while IFS=$'\t' read -r e n ns np nh nb tp bp bx; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
     if ((nh >= ${TG_XR_DST:-300} || np >= ${TG_XR_PORTS:-100})) && ! xr_cooling "$e" scan; then
@@ -439,7 +474,10 @@ chk_xray() {
 --
 "; kinds[$e]+=" src"
     fi
-  done < <(((XR_LEN > 0)) && tail -c +$((XR_FROM + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$XR_LEN" | xr_scan)
+  done < <({
+    ((XR_LEN > 0)) && tail -c +$((XR_FROM + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$XR_LEN"
+    [[ -n $sbfrom ]] && { echo; xr_sb_src "$sbfrom"; }
+  } | xr_scan)
 
   # 流量：与上次检查比的增量（3x-ui 重置流量后变小，只更新基准）
   mins=$(((NOW - ${S[xr_tts]:-$((NOW - 300))}) / 60)); ((mins < 1)) && mins=1
