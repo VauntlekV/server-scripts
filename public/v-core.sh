@@ -3923,7 +3923,9 @@ easytier_menu() {
 # 443 留给 Xray（脚本经面板 API 自动建 VLESS + Reality 入站和客户端），nginx 只听 127.0.0.1:$XUI_TLS_PORT 作为 Reality
 # 的回落目标：未通过 Reality 认证的连接被原样转给 nginx，看到的是一个普通静态站。
 # 证书由 certbot webroot 签发（80 端口 /.well-known/acme-challenge/），不用 3x-ui 自带的申请。
-# 面板与订阅服务都只听 127.0.0.1；订阅经 nginx 挂在伪装站域名的随机路径下，面板走 ssh -L。
+# 面板与订阅服务都只听 127.0.0.1，面板走 ssh -L。订阅经 nginx 挂在伪装站域名的随机路径下，并且走单独的公网
+# TLS 端口（XUI_SUB_PUB），不经过 443：443 入站的 Target / SNI 改成别的网站、或手动加别的入站，订阅都不受影响。
+# 旧部署（没有 XUI_SUB_PUB）在升级 / 重新部署时自动补上；Target 仍指向本机时，经 443 的旧订阅地址也继续可用。
 # nginx 不认识的 SNI 直接拒绝握手、不认识的 Host 返回 444，避免暴露面板/订阅等多余信息。
 readonly XUI_REPO=MHSanaei/3x-ui
 readonly XUI_DIR=/usr/local/x-ui
@@ -3947,6 +3949,8 @@ xui_active() { svc_active "$XUI_UNIT"; }
 xui_ours() { [[ ! -f $XUI_UNIT_FILE ]] || grep -F 'server-harden' "$XUI_UNIT_FILE" >/dev/null; }
 xui_cert() { echo "/etc/letsencrypt/live/$XUI_DOMAIN"; }
 xui_site() { echo "/var/www/$XUI_DOMAIN"; }
+# 订阅地址前缀（不含路径）：走公网订阅端口，不经过 443
+xui_sub_base() { echo "https://$XUI_DOMAIN${XUI_SUB_PUB:+:$XUI_SUB_PUB}"; }
 # Reality 回落目标：带伪装站时是本机 nginx，否则是目标网站本身
 xui_target() { if ((XUI_SITE)); then echo "127.0.0.1:$XUI_TLS_PORT"; else echo "$XUI_DOMAIN:443"; fi; }
 
@@ -3964,15 +3968,15 @@ xui_arch() {
 
 xui_load() {
   XUI_SITE=1 XUI_DOMAIN="" XUI_TLS_PORT=8443 XUI_PANEL_PORT="" XUI_SUB_PORT="" XUI_SUB_PATH=""
-  XUI_REMARK="" XUI_CLIENT="" XUI_TRAFFIC_GB=0 XUI_RESET_DAY=0 XUI_CLASH_PATH=""
+  XUI_REMARK="" XUI_CLIENT="" XUI_TRAFFIC_GB=0 XUI_RESET_DAY=0 XUI_CLASH_PATH="" XUI_SUB_PUB=""
   # shellcheck disable=SC1090
   [[ -s $XUI_CONF ]] && . "$XUI_CONF"
 }
 
 xui_save() {
-  (umask 077; printf 'XUI_SITE=%q\nXUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\nXUI_REMARK=%q\nXUI_CLIENT=%q\nXUI_TRAFFIC_GB=%q\nXUI_RESET_DAY=%q\nXUI_CLASH_PATH=%q\n' \
+  (umask 077; printf 'XUI_SITE=%q\nXUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\nXUI_REMARK=%q\nXUI_CLIENT=%q\nXUI_TRAFFIC_GB=%q\nXUI_RESET_DAY=%q\nXUI_CLASH_PATH=%q\nXUI_SUB_PUB=%q\n' \
     "$XUI_SITE" "$XUI_DOMAIN" "$XUI_TLS_PORT" "$XUI_PANEL_PORT" "$XUI_SUB_PORT" "$XUI_SUB_PATH" \
-    "$XUI_REMARK" "$XUI_CLIENT" "$XUI_TRAFFIC_GB" "$XUI_RESET_DAY" "$XUI_CLASH_PATH" >"$XUI_CONF")
+    "$XUI_REMARK" "$XUI_CLIENT" "$XUI_TRAFFIC_GB" "$XUI_RESET_DAY" "$XUI_CLASH_PATH" "$XUI_SUB_PUB" >"$XUI_CONF")
 }
 
 xui_ready() {
@@ -4180,16 +4184,21 @@ EOF
   fi
   cat <<EOF
 
-# Reality 回落目标：只听本机。SNI 不是本站域名的握手直接拒绝
+# 127.0.0.1:$XUI_TLS_PORT 是 Reality 回落目标${XUI_SUB_PUB:+；$XUI_SUB_PUB 是公网订阅端口（同一个站，不经过 443）}
+# SNI 不是本站域名的握手直接拒绝
 server {
     listen 127.0.0.1:$XUI_TLS_PORT ssl$http2_listen default_server;
-    server_tokens off;
+${XUI_SUB_PUB:+    listen $XUI_SUB_PUB ssl$http2_listen default_server;
+}${XUI_SUB_PUB:+${v6:+    listen [::]:$XUI_SUB_PUB ssl$http2_listen default_server;
+}}    server_tokens off;
     ssl_reject_handshake on;
 }
 
 server {
     listen 127.0.0.1:$XUI_TLS_PORT ssl$http2_listen;
-$http2_on
+${XUI_SUB_PUB:+    listen $XUI_SUB_PUB ssl$http2_listen;
+}${XUI_SUB_PUB:+${v6:+    listen [::]:$XUI_SUB_PUB ssl$http2_listen;
+}}$http2_on
     server_name $XUI_DOMAIN;
     server_tokens off;
 
@@ -4395,11 +4404,22 @@ xui_access_log_set() {  # 路径 | none：写进模板后重启 x-ui 生效
 # 订阅里节点显示的名字：入站备注 + 剩余流量
 readonly XUI_REMARK_TPL='{{INBOUND}}|🫠{{TRAFFIC_LEFT}}'
 
-# 面板 / 订阅只听本机，订阅地址用伪装站域名 + 随机路径（不要伪装站时订阅关闭）
+# 面板 / 订阅只听本机，订阅地址用伪装站域名 + 公网订阅端口 + 随机路径（不要伪装站时订阅关闭）
 xui_apply_settings() {
-  # 旧版部署没有 Clash 路径：补一个并让 nginx 反代它
-  if [[ -z $XUI_CLASH_PATH ]]; then
-    XUI_CLASH_PATH="/$(rand_str 24 'A-Za-z0-9')/"
+  # 旧版部署没有 Clash 路径 / 公网订阅端口：补上并让 nginx 反代、监听
+  local mig=0
+  [[ -z $XUI_CLASH_PATH ]] && { XUI_CLASH_PATH="/$(rand_str 24 'A-Za-z0-9')/"; mig=1; }
+  if ((XUI_SITE)) && [[ -z $XUI_SUB_PUB ]]; then
+    XUI_SUB_PUB=$(rand_free_port)
+    while [[ $XUI_SUB_PUB == "$XUI_TLS_PORT" || $XUI_SUB_PUB == "$XUI_PANEL_PORT" || $XUI_SUB_PUB == "$XUI_SUB_PORT" ]]; do
+      XUI_SUB_PUB=$(rand_free_port)
+    done
+    mig=1
+    fw_allow_port "$XUI_SUB_PUB" 3x-ui-sub
+    info "订阅改走单独的端口 $XUI_SUB_PUB（不经过 443）；如有云厂商安全组请放行 TCP $XUI_SUB_PUB"
+    info "Reality Target 仍指向本机时，旧的 443 订阅地址也继续可用"
+  fi
+  if ((mig)); then
     xui_save
     ((XUI_SITE)) && [[ -s $(xui_cert)/fullchain.pem ]] && { xui_nginx_apply || return 1; }
   fi
@@ -4414,13 +4434,13 @@ xui_apply_settings() {
   xui_db_set subListen 127.0.0.1
   xui_db_set subPort "$XUI_SUB_PORT"
   xui_db_set subPath "$XUI_SUB_PATH"
-  xui_db_set subURI "https://$XUI_DOMAIN$XUI_SUB_PATH"
+  xui_db_set subURI "$(xui_sub_base)$XUI_SUB_PATH"
   xui_db_set subDomain ""
   xui_db_set remarkTemplate "$XUI_REMARK_TPL"
   # Clash / Mihomo：开启专用订阅，并在通用订阅地址上按 User-Agent 自动识别（正则留空 = 默认 (?i)(clash|mihomo)）
   xui_db_set subClashEnable true
   xui_db_set subClashPath "$XUI_CLASH_PATH"
-  xui_db_set subClashURI "https://$XUI_DOMAIN$XUI_CLASH_PATH"
+  xui_db_set subClashURI "$(xui_sub_base)$XUI_CLASH_PATH"
   xui_db_set subClashAutoDetect true
   xui_db_set subClashUserAgentRegex ""
   xui_sync_inbound
@@ -4786,8 +4806,8 @@ xui_sub_links() {
   fi
   while IFS=$'\t' read -r email sid; do
     echo "  $email"
-    echo "    通用（Clash / Mihomo 自动识别）：https://$XUI_DOMAIN$XUI_SUB_PATH$sid"
-    [[ -n $XUI_CLASH_PATH ]] && echo "    Clash / Mihomo 专用：          https://$XUI_DOMAIN$XUI_CLASH_PATH$sid"
+    echo "    通用（Clash / Mihomo 自动识别）：$(xui_sub_base)$XUI_SUB_PATH$sid"
+    [[ -n $XUI_CLASH_PATH ]] && echo "    Clash / Mihomo 专用：          $(xui_sub_base)$XUI_CLASH_PATH$sid"
   done <<<"$rows"
 }
 
@@ -4833,13 +4853,14 @@ xui_deploy() {
     warn "/etc/nginx/sites-enabled/default 是手工文件，若它占用 80 default_server，nginx 校验会失败"
   fi
   xui_load
-  local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE v
+  local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE old_pub=$XUI_SUB_PUB v
   [[ -s $XUI_CONF ]] && { first=0; XUI_OLD_TARGET=$(xui_target); }
   cat <<'EOF'
   443 留给 Xray（自动建 VLESS + Reality 入站与客户端）
   面板只听 127.0.0.1，经 SSH 隧道访问
     1) 带伪装站：需要自己的域名（已解析到本机）
        nginx 作 Reality 回落，提供伪装站与订阅
+       订阅走单独的公网端口，不经过 443（改 Target / 加入站不影响订阅）
        certbot 申请证书（需公网 80 端口）
     2) 不要伪装站：只填 Reality 目标域名（借用别人的网站）
        不装 nginx / certbot、不开 80
@@ -4890,6 +4911,19 @@ EOF
   [[ -n $XUI_SUB_PORT && $XUI_SUB_PORT != "$XUI_PANEL_PORT" ]] || XUI_SUB_PORT=$(rand_free_port)
   [[ -n $XUI_SUB_PATH ]] || XUI_SUB_PATH="/$(rand_str 24 'A-Za-z0-9')/"
   [[ -n $XUI_CLASH_PATH && $XUI_CLASH_PATH != "$XUI_SUB_PATH" ]] || XUI_CLASH_PATH="/$(rand_str 24 'A-Za-z0-9')/"
+  if ((XUI_SITE)); then
+    [[ -n $XUI_SUB_PUB ]] || XUI_SUB_PUB=$(rand_free_port)
+    read -rp "订阅端口（公网，nginx TLS，不走 443）[$XUI_SUB_PUB]: " v
+    v=${v:-$XUI_SUB_PUB}
+    [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT && v != XUI_PANEL_PORT)) ||
+      { err "端口无效（1024-65535，且不能与 443 / nginx 本机端口 / 面板端口相同）"; return 1; }
+    if [[ $v != "$old_pub" ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
+       ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
+      err "端口 $v 已被占用"; return 1
+    fi
+    XUI_SUB_PUB=$v
+    while [[ $XUI_SUB_PORT == "$XUI_SUB_PUB" ]]; do XUI_SUB_PORT=$(rand_free_port); done
+  fi
 
   local has_inbound=""
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
@@ -4930,7 +4964,7 @@ EOF
   echo
   if ((XUI_SITE)); then
     info "伪装站域名 $XUI_DOMAIN，nginx 127.0.0.1:$XUI_TLS_PORT，面板 127.0.0.1:$XUI_PANEL_PORT"
-    info "订阅地址前缀 https://$XUI_DOMAIN$XUI_SUB_PATH"
+    info "订阅地址前缀 $(xui_sub_base)$XUI_SUB_PATH（端口 $XUI_SUB_PUB，不经过 443）"
   else
     info "Reality 目标 $XUI_DOMAIN:443（不要伪装站），面板 127.0.0.1:$XUI_PANEL_PORT"
   fi
@@ -4941,7 +4975,9 @@ EOF
     pkg_install nginx certbot sqlite3 curl jq tar openssl ca-certificates || return 1
     fw_allow_port 80 HTTP
     fw_allow_port 443 Xray
-    warn "如有云厂商安全组，请放行 TCP 80、443"
+    fw_allow_port "$XUI_SUB_PUB" 3x-ui-sub
+    [[ -n $old_pub && $old_pub != "$XUI_SUB_PUB" ]] && fw_remove_port "$old_pub"
+    warn "如有云厂商安全组，请放行 TCP 80、443、$XUI_SUB_PUB"
 
     if [[ ! -d $(xui_site) ]] || confirm "$(xui_site) 已存在，重新生成伪装站（覆盖）？" N; then
       xui_gen_site "$(xui_site)"
@@ -4958,6 +4994,11 @@ EOF
     fw_allow_port 443 Xray
     warn "如有云厂商安全组，请放行 TCP 443"
     xui_save
+    if [[ -n $old_pub ]]; then
+      fw_remove_port "$old_pub"
+      XUI_SUB_PUB=""
+      xui_save
+    fi
     if [[ $first == 0 && $old_site == 1 && -f $XUI_NGINX ]]; then
       rm -f "$XUI_NGINX"
       svc_active nginx && svc_reload nginx
@@ -5018,12 +5059,13 @@ xui_info() {
 EOF
   if ((XUI_SITE)); then
     cat <<EOF
-  伪装站：https://$XUI_DOMAIN/   站点目录 $(xui_site)
+  伪装站：$(xui_sub_base)/   站点目录 $(xui_site)
 
   节点：VLESS + Reality，端口 443，Target $(xui_target)，SNI $XUI_DOMAIN
     订阅节点名模板 $XUI_REMARK_TPL，流量 $(xui_traffic_desc)
     Clash / Mihomo 订阅已开启，通用链接会按 User-Agent 自动返回 Clash YAML
-    之后在面板里加的客户端，订阅链接同样使用 https://$XUI_DOMAIN$XUI_SUB_PATH<订阅 ID>
+    之后在面板里加的客户端，订阅链接同样使用 $(xui_sub_base)$XUI_SUB_PATH<订阅 ID>
+    订阅走端口 ${XUI_SUB_PUB:-443}，不经过 443 入站：在面板里改 443 入站的 Target / SNI、另加入站都不影响订阅
 EOF
     title "订阅链接（导入客户端即可使用）"
     xui_sub_links
@@ -5054,7 +5096,7 @@ xui_status() {
     printf "  %-10s %s\n" 目标网站 "$XUI_DOMAIN:443（不要伪装站）"
   fi
   echo "${C_W}监听端口${C_0}"
-  ss -Htlnp 2>/dev/null | awk -v p=":(80|443|$XUI_TLS_PORT|$XUI_PANEL_PORT|$XUI_SUB_PORT)\$" '$4 ~ p {print "    " $4, $6}'
+  ss -Htlnp 2>/dev/null | awk -v p=":(80|443|$XUI_TLS_PORT|$XUI_PANEL_PORT|$XUI_SUB_PORT${XUI_SUB_PUB:+|$XUI_SUB_PUB})\$" '$4 ~ p {print "    " $4, $6}'
   echo "${C_W}3x-ui 最近日志${C_0}"
   svc_logs "$XUI_UNIT" 15 | sed 's/^/    /'
 }
@@ -5083,7 +5125,8 @@ xui_uninstall() {
     ((IS_ALPINE)) && [[ -z $(ls /etc/letsencrypt/live 2>/dev/null | grep -v README) ]] && cron_set certbot-renew ""
   fi
   if ((XUI_SITE)); then
-    confirm "从防火墙删除 80、443 端口放行？" N && { fw_remove_port 80; fw_remove_port 443; }
+    confirm "从防火墙删除 80、443${XUI_SUB_PUB:+、$XUI_SUB_PUB} 端口放行？" N &&
+      { fw_remove_port 80; fw_remove_port 443; [[ -n $XUI_SUB_PUB ]] && fw_remove_port "$XUI_SUB_PUB"; }
   else
     confirm "从防火墙删除 443 端口放行？" N && fw_remove_port 443
   fi
