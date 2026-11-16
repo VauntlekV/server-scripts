@@ -1921,11 +1921,15 @@ chk_certs() {
   done
 }
 
-# ---------- 3x-ui 代理用户滥用监控（只告警） ----------
+# ---------- 代理用户滥用监控（只告警）：3x-ui + Remnawave 节点 ----------
 # 每次检查读 Xray 访问日志里上次之后新增的部分，按用户（客户端 email）统计；流量取 3x-ui 的 client_traffics。
 # 3x-ui 每天清空访问日志、超过 64 MB 时截断：文件变小或 inode 变了就从头读。
+# Remnawave 节点（remnanode）的访问日志在 RW_LOG，email 是面板里的用户数字 ID；面板端定时把
+# 「ID<TAB>用户名<TAB>是否 #self」推到 RW_MAP，用来显示用户名、排除自用账号。用户流量由面板端检查。
 readonly XR_COOL=21600      # 同一用户同一类告警 6 小时内只推一次
 readonly XR_MAXREAD=33554432  # 单次最多读 32 MB（定时器停过很久时只看最近的）
+readonly RW_LOG=/var/log/remnanode/access.log
+readonly RW_MAP=/var/lib/server-harden/rw-users.tsv
 
 xr_key() { echo "${1//[^A-Za-z0-9_.@-]/_}"; }
 xr_skip() { [[ " ${XR_SKIP:-} " == *" $1 "* ]]; }
@@ -1939,15 +1943,15 @@ xr_skip_list() {
 }
 xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
 
-# 算出上次检查以来新增的日志范围（XR_FROM 起 XR_LEN 字节）；首次只记下位置，不回看旧日志。
+# xr_range <日志> <状态前缀>：算出上次检查以来新增的日志范围（XR_FROM 起 XR_LEN 字节）；首次只记下位置，不回看旧日志。
 # 必须在当前 shell 里调用（要更新状态），不能放进管道 / 进程替换
 xr_range() {
-  local log=${TG_XR_LOG:-} size ino pino=${S[xr_ino]:-} poff=${S[xr_off]:-}
+  local log=$1 p=$2 size ino pino=${S[${2}_ino]:-} poff=${S[${2}_off]:-}
   XR_FROM=0 XR_LEN=0
   [[ -n $log && -r $log ]] || return 0
   read -r size ino < <(stat -c '%s %i' "$log" 2>/dev/null) || return 0
   [[ $size =~ ^[0-9]+$ ]] || return 0
-  S[xr_off]=$size S[xr_ino]=$ino
+  S[${p}_off]=$size S[${p}_ino]=$ino
   [[ -n $poff ]] || return 0
   [[ $pino == "$ino" ]] && ((size >= poff)) || poff=0
   ((size - poff > XR_MAXREAD)) && poff=$((size - XR_MAXREAD))
@@ -1956,8 +1960,12 @@ xr_range() {
 
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
 # 每个用户输出一行：用户 连接数 来源IP数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
+# xr_scan [对照表]：给了 Remnawave 对照表时，email（数字 ID）换成用户名（表里没有的显示 rw#ID），#self 的跳过
 xr_scan() {
-  awk -v skip=" ${XR_SKIP:-} " '
+  awk -v skip=" ${XR_SKIP:-} " -v map="${1:-}" '
+    BEGIN {
+      if (map != "") while ((getline l < map) > 0) { split(l, a, "\t"); if (a[1] != "") { NM[a[1]] = a[2]; SF[a[1]] = a[3] } }
+    }
     function top(e, arr, keys,   k, p, best, bv, out, n, i, used) {
       out = ""
       for (n = 0; n < 5; n++) {
@@ -1975,6 +1983,7 @@ xr_scan() {
     {
       i = index($0, " email: "); if (!i) next
       e = substr($0, i + 8); sub(/[ \t\r].*$/, "", e)
+      if (map != "" && e != "") { if (SF[e] == 1) next; e = (NM[e] != "") ? NM[e] : "rw#" e }
       if (e == "" || index(skip, " " e " ")) next
       for (f = 1; f < NF; f++) if ($f == "from") break
       if (f + 3 > NF) next
@@ -1990,7 +1999,7 @@ xr_scan() {
       if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
       PC[e, port]++
       if (host ~ /^[0-9.]+$/ || host ~ /:/) if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
-      if (st == "rejected" || out == "blocked") { NB[e]++; BC[e, port]++; if (!(e in BX)) BX[e] = dst }
+      if (st == "rejected" || out == "blocked" || out == "BLOCK") { NB[e]++; BC[e, port]++; if (!(e in BX)) BX[e] = dst }
     }
     END {
       for (j = 1; j <= nu; j++) {
@@ -2002,9 +2011,10 @@ xr_scan() {
 
 chk_xray() {
   local -A msg=() kinds=()
-  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN XR_SKIP
+  local e n ns np nh nb tp bp bx used last k t mins XR_FROM XR_LEN XR_SKIP xf xl rf rl
   XR_SKIP=$(xr_skip_list)
-  xr_range
+  xr_range "${TG_XR_LOG:-}" xr; xf=$XR_FROM xl=$XR_LEN
+  xr_range "$RW_LOG" xrw; rf=$XR_FROM rl=$XR_LEN
   while IFS=$'\t' read -r e n ns np nh nb tp bp bx; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
     if ((nh >= ${TG_XR_DST:-300} || np >= ${TG_XR_PORTS:-100})) && ! xr_cooling "$e" scan; then
@@ -2016,7 +2026,7 @@ chk_xray() {
     fi
     if ((nb >= ${TG_XR_BLOCK:-20})) && ! xr_cooling "$e" block; then
       msg[$e]+="## ⛔ 撞到拦截规则 $nb 次
-🧱 BT / 邮件端口 / 内网等
+🧱 BT / 邮件端口 / 内网 / 恶意站点等
 🎯 端口　\`$bp\`
 📝 例　\`$bx\`
 --
@@ -2028,7 +2038,10 @@ chk_xray() {
 --
 "; kinds[$e]+=" src"
     fi
-  done < <(((XR_LEN > 0)) && tail -c +$((XR_FROM + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$XR_LEN" | xr_scan)
+  done < <(
+    ((xl > 0)) && tail -c +$((xf + 1)) "$TG_XR_LOG" 2>/dev/null | head -c "$xl" | xr_scan
+    ((rl > 0)) && tail -c +$((rf + 1)) "$RW_LOG" 2>/dev/null | head -c "$rl" | xr_scan "$RW_MAP"
+  )
 
   # 流量：与上次检查比的增量（3x-ui 重置流量后变小，只更新基准）
   mins=$(((NOW - ${S[xr_tts]:-$((NOW - 300))}) / 60)); ((mins < 1)) && mins=1
@@ -2072,7 +2085,8 @@ check() {
   elif tr_on; then
     tr_update
   fi
-  [[ ${TG_XR:-0} == 1 ]] && chk_xray
+  # Remnawave 节点（有 remnanode 访问日志）不依赖 3x-ui 菜单里的开关，自动监控
+  [[ ${TG_XR:-0} == 1 || -r $RW_LOG ]] && chk_xray
   st_save
 }
 
@@ -2212,8 +2226,11 @@ status() {
       echo "流量：尚未开始统计（定时器首次运行后开始）"
     fi
   fi
-  if [[ ${TG_XR:-0} == 1 ]]; then
-    echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
+  if [[ ${TG_XR:-0} == 1 || -r $RW_LOG ]]; then
+    [[ ${TG_XR:-0} == 1 ]] &&
+      echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
+    [[ -r $RW_LOG ]] &&
+      echo "代理用户监控（Remnawave 节点）：访问日志 $RW_LOG（$(du -h "$RW_LOG" | cut -f1)），用户对照表 $([[ -s $RW_MAP ]] && echo "$(wc -l <"$RW_MAP") 个用户" || echo 未收到)"
     echo "  阈值（每次检查之间）：目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源 IP ≥${TG_XR_SRC:-5}、流量 ≥${TG_XR_GB:-10} GB"
     local XR_SKIP
     XR_SKIP=$(xr_skip_list)
@@ -2221,6 +2238,11 @@ status() {
     if [[ -r ${TG_XR_LOG:-} ]]; then
       echo "  访问日志最近 20000 行按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
+        awk -F'\t' '{printf "    %-20s %6d %4d %5d %6d %5d  %s\n", $1, $2, $3, $4, $5, $6, $7}'
+    fi
+    if [[ -r $RW_LOG ]]; then
+      echo "  Remnawave 访问日志最近 20000 行按用户统计（连接 / 来源 IP / 端口 / 目标 IP / 被拦）："
+      tail -n 20000 "$RW_LOG" | xr_scan "$RW_MAP" |
         awk -F'\t' '{printf "    %-20s %6d %4d %5d %6d %5d  %s\n", $1, $2, $3, $4, $5, $6, $7}'
     fi
   fi
