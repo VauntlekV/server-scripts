@@ -332,8 +332,8 @@ EOF
         return 401 '{"error":"invalid_credentials"}';
     }
     location = /api/health { default_type application/json; return 200 '{"status":"ok"}'; }
-    location ^~ /api/ { default_type application/json; return 401 '{"error":"unauthorized"}'; }
-    location ^~ /stream/ { default_type application/json; return 401 '{"error":"unauthorized"}'; }
+    location ^~ /api/ { types { } default_type application/json; return 401 '{"error":"unauthorized"}'; }
+    location ^~ /stream/ { types { } default_type application/json; return 401 '{"error":"unauthorized"}'; }
     location ^~ /assets/ { expires 30d; access_log off; }
     location = /favicon.ico { access_log off; log_not_found off; }
     location / { try_files \$uri \$uri/ =404; }
