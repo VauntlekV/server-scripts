@@ -4241,7 +4241,7 @@ xui_gen_site() {
 
   printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="hsl('"$hue"',60%,45%)"/><path d="M25 19v26l21-13z" fill="#fff"/></svg>' >"$tmp/favicon.svg"
 
-  cat >"$tmp/manifest.webmanifest" <<EOF
+  cat >"$tmp/manifest.json" <<EOF
 {"name":"$name","short_name":"$name","start_url":"/","display":"standalone","background_color":"#101114","theme_color":"#101114","icons":[{"src":"/favicon.svg","sizes":"any","type":"image/svg+xml"}]}
 EOF
 
@@ -4299,7 +4299,7 @@ EOF
 <meta name="robots" content="noindex, nofollow">
 <title>$name</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/assets/app.$h.css">
 </head>
 <body>
@@ -4446,7 +4446,7 @@ EOF
     }
     location = /api/health { default_type application/json; return 200 '{"status":"ok"}'; }
     location ^~ /api/ { default_type application/json; return 401 '{"error":"unauthorized"}'; }
-    location ^~ /stream/ { return 403; }
+    location ^~ /stream/ { default_type application/json; return 401 '{"error":"unauthorized"}'; }
     location ^~ /assets/ { expires 30d; access_log off; }
     location = /favicon.ico { access_log off; log_not_found off; }
     location / { try_files \$uri \$uri/ =404; }
