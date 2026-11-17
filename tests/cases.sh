@@ -393,3 +393,42 @@ xr_stale() {
   NOW=$((NOW + 300)); chk_xray >"$o"; echo -n "c$(grep -c SENT "$o")"          # 恢复正常：新增 250 行照常报
 }
 eq "chk_xray：停过很久后不把积压日志当 5 分钟算" "a0 b0 c1" "$(xr_run xr_stale 2>&1)"
+xr_keys() { local a b c; xr_key 张三 a; xr_key 李四 b; xr_key alice c; echo "$([[ $a != "$b" ]] && echo diff) $c"; }
+eq "xr_key：中文用户名不撞键，ASCII 原样" "diff alice" "$(xr_run xr_keys)"
+xr_hits() { for t in abc -5 1.5 4; do xr_hit 9 "$t" && echo -n "yes" || echo -n "no "; done; }
+eq "xr_hit：非法阈值当不查、不中止" "no no no yes" "$(xr_run xr_hits)"
+xr_scan_cool() {
+  local -A msg=() kinds=() srcs=()
+  S[xra_vscan_u]=$NOW   # 单目标多端口还在冷却
+  for i in $(seq 150); do xr_line 1.2.3.4:5 "tcp:9.9.9.9:$i" direct u; done | xr_scan 5m >"$TEST_TMP/xr5"
+  xr_eval 5m <"$TEST_TMP/xr5"; echo "[${kinds[u]:-}]"
+}
+eq "xr_eval：单目标多端口冷却中不改报疑似扫描" "[]" "$(xr_run xr_scan_cool)"
+xr_gb() {
+  local o=$TEST_TMP/xr-sent
+  TG_XR_LOG=$TEST_TMP/none; send() { echo SENT; }; host() { echo h; }; fmt_time() { echo t; }; fmt_gb() { echo "$1"; }
+  xr_skip_list() { :; }
+  sqlite3() { cat "$TEST_TMP/xr-traffic"; }
+  XUI_DB=$TEST_TMP/xr.db; : >"$XUI_DB"
+  printf 'u\t0\n' >"$TEST_TMP/xr-traffic"; TG_XR_GB=10; S[xr_tts]=$((NOW - 300)); chk_xray >"$o"   # 首次：只记基准
+  TG_XR_GB=0; for d in 1 2 3; do NOW=$((NOW + 300)); chk_xray >"$o"; done                      # 关了流量项
+  printf 'u\t%s\n' $((170 * 10 ** 9)) >"$TEST_TMP/xr-traffic"
+  TG_XR_GB=10; NOW=$((NOW + 300)); chk_xray >"$o"; echo -n "a$(grep -c SENT "$o") "           # 再打开：不报
+  printf 'u\t%s\n' $((185 * 10 ** 9)) >"$TEST_TMP/xr-traffic"
+  NOW=$((NOW + 300)); chk_xray >"$o"; echo -n "b$(grep -c SENT "$o")"                          # 5 分钟 15GB：报
+}
+# 新开 bash 跑：这里 source 的 v-core 把 XUI_DB 设成了只读
+xr_fresh() {
+  bash -c "$(declare -f "$1" xr_line); declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=3600 XR_STALE=900
+    XR_MAXREAD=33554432 XR_SB_UNIT=none TG_TZ=UTC TEST_TMP=$(printf %q "$TEST_TMP"); . $(printf %q "$xr_lib"); $1"
+}
+eq "chk_xray：流量项关过再开不把期间累计当 5 分钟" "a0 b1" "$(xr_fresh xr_gb 2>&1)"
+xr_sbp() {
+  journalctl() { printf '%s\n' \
+    'INFO [111 0ms] inbound/vless[in]: inbound connection from 1.2.3.4:5' \
+    'INFO [111 1ms] inbound/vless[in]: [alice] inbound connection to 9.9.9.9:443' \
+    'INFO [222 0ms] inbound/vless[in]: inbound connection from [2001:db8::1]:5' \
+    'INFO [222 1ms] inbound/vless[in]: [bob] inbound packet connection to 8.8.8.8:53'; }
+  xr_sb_src 0
+}
+eq "xr_sb_src：TCP、UDP（packet）会话都取到来源" $'@sb alice 1.2.3.4\n@sb bob 2001:db8::1\n.' "$(xr_run xr_sbp; echo .)"

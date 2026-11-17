@@ -40,8 +40,14 @@ tg_post() {
     <<<"url = \"https://api.telegram.org/bot$TG_TOKEN/sendMessage\"" 2>/dev/null
 }
 
-# send <文本> [silent]：HTML 发送失败（如内容里有意外字符）时退回纯文本
-send() { tg_post "$(tg_html "$1")" HTML "${2:-}" || tg_post "$(tg_plain "$1")" "" "${2:-}"; }
+# send <文本> [silent]：Telegram 拒收（HTTP 错误，多半是内容里有意外字符）时退回纯文本；
+# 网络不通 / 超时不重发，免得耗时翻倍或对方其实已收到
+send() {
+  local rc
+  tg_post "$(tg_html "$1")" HTML "${2:-}"; rc=$?
+  ((rc == 22)) || return $rc
+  tg_post "$(tg_plain "$1")" "" "${2:-}"
+}
 
 # ---------- 状态（key=value） ----------
 declare -A S
@@ -344,7 +350,15 @@ readonly XR_STALE=900       # 距上次检查超过这么久算停过
 # Xray 日志里来源全是 127.0.0.1，真实来源 IP 从这个服务的 journal（info 级）里取
 readonly XR_SB_UNIT=sing-box-xui
 
-xr_key() { echo "${1//[^A-Za-z0-9_.@-]/_}"; }
+# xr_key 用户 变量名：状态键用的名字。纯 ASCII 原样；含中文等字符时加校验值，免得「张三」「李四」都成 __
+xr_key() {
+  local _s=${1//[^A-Za-z0-9_.@-]/_} _h=0 _i _c
+  if [[ $_s != "$1" ]]; then
+    for ((_i = 0; _i < ${#1}; _i++)); do printf -v _c '%d' "'${1:_i:1}"; _h=$(((_h * 31 + _c) % 4294967291)); done
+    _s+="~$_h"
+  fi
+  printf -v "$2" '%s' "$_s"
+}
 xr_skip() { [[ " ${XR_SKIP:-} " == *" $1 "* ]]; }
 
 # 不监控的用户：配置里的名单 + 3x-ui 里备注含 #self 的客户端（每次检查现查，面板里改了立即生效）
@@ -361,11 +375,11 @@ xr_win() {
   [[ -n $1 ]] && a=$(date -d "${1//\//-}" +%s 2>/dev/null) && b=$(date -d "${2//\//-}" +%s 2>/dev/null) || return 0
   printf '⏱ 日志时段　%s ~ %s %s\n' "$(TZ=$z date -d "@$a" +%T)" "$(TZ=$z date -d "@$b" +%T)" "${z##*/}"
 }
-xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
+xr_cooling() { local k; xr_key "$1" k; ((NOW - ${S[xra_${2}_$k]:-0} < XR_COOL)); }
 # xr_due 用户 类型：没在冷却，且本次检查还没报过（5m 和 1h 同时超标只报一次）
 xr_due() { [[ " ${kinds[$1]:-} " != *" $2 "* ]] && ! xr_cooling "$1" "$2"; }
 # xr_hit 值 阈值：阈值 0 表示不查这一项
-xr_hit() { local v=$((10#${1:-0})) t=$((10#${2:-0})); ((t > 0 && v >= t)); }
+xr_hit() { [[ $1 =~ ^[0-9]{1,12}$ && $2 =~ ^[0-9]{1,12}$ ]] && ((10#$2 > 0 && 10#$1 >= 10#$2)); }
 
 # xr_range <状态前缀>：算出该前缀上次读到之后新增的日志范围（XR_FROM 起 XR_LEN 字节）；
 # 首次只记下位置，不回看旧日志。必须在当前 shell 里调用（要更新状态），不能放进管道 / 进程替换
@@ -384,7 +398,7 @@ xr_range() {
 }
 
 # sing-box 前置在 [起始, NOW] 内的来源，每个连接输出一行：@sb 用户 源IP
-# 日志里同一连接 id 先有 "inbound connection from 源:端口"，认证后才有 "[用户] inbound connection to"
+# 日志里同一连接 id 先有 "inbound connection from 源:端口"，认证后才有 "[用户] inbound connection to"（UDP 为 "inbound packet connection to"）
 xr_sb_src() {
   command -v journalctl >/dev/null || return 0
   journalctl -q -u "$XR_SB_UNIT" --since "@$1" --until "@$NOW" -o cat --no-pager 2>/dev/null | awk '
@@ -395,8 +409,8 @@ xr_sb_src() {
         s = substr($0, i + 26); sub(/[ \t\r]+$/, "", s); sub(/:[0-9]+$/, "", s); gsub(/[\[\]]/, "", s)
         SRC[id] = s; next
       }
-      if ((i = index($0, "] inbound connection to ")) && (id in SRC)) {
-        u = substr($0, 1, i - 1); sub(/^.*: \[/, "", u)
+      if (match($0, /\] inbound (packet )?connection to /) && (id in SRC)) {
+        u = substr($0, 1, RSTART - 1); sub(/^.*: \[/, "", u)
         if (u != "") print "@sb", u, SRC[id]
         delete SRC[id]
       } }'
@@ -445,7 +459,7 @@ xr_scan() {
         if (index(k, ":")) { if (++N6[e] > NN[e]) NN[e] = N6[e] } else if (++N4[e] > NN[e]) NN[e] = N4[e]
       }
     }
-    BEGIN { n = split("80 443 53 853 123 3478 5222 5223 5228 19302", a, " "); for (i = 1; i <= n; i++) COMMON[a[i]] = 1 }
+    BEGIN { n = split("80 443 53 853 123 3478 5222 5223 5228 19302 27015", a, " "); for (i = 1; i <= n; i++) COMMON[a[i]] = 1 }
     $1 == "@sb" {
       if ($2 == "" || index(skip, " " $2 " ")) next
       user($2); addsrc($2, $3); next
@@ -478,7 +492,7 @@ xr_scan() {
       if (host ~ /^[0-9.]+$/ || host ~ /:/) {
         if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
         # 单目标多端口（纵向扫描，不计 49152 以上的临时端口：语音 / TURN 会连一串）
-        # 同一端口扫多台主机（横向扫描，不计网页、DNS、NTP、STUN、推送这类本来就连很多台的端口）
+        # 同一端口扫多台主机（横向扫描，不计网页、DNS、NTP、STUN、推送、Steam 服务器列表这类本来就连很多台的端口）
         if (!((e, host, port) in HP)) {
           HP[e, host, port] = 1
           if (port + 0 < 49152 && ++VP[e, host] > VM[e]) { VM[e] = VP[e, host]; VT[e] = host }
@@ -540,7 +554,7 @@ $win--
 "; kinds[$e]+=" brute"
     fi
     # 已按单目标 / 单端口报过的，不再重复报总量
-    if [[ ${kinds[$e]:-} != *scan* && ${kinds[$e]:-} != *sweep* ]] &&
+    if ! xr_hit "$vm" "${TG_XR_VPORTS:-20}" && ! xr_hit "$sm" "${TG_XR_SWEEP:-50}" &&
       { xr_hit "$nh" "${TG_XR_DST:-300}" || xr_hit "$np" "${TG_XR_PORTS:-100}"; } && xr_due "$e" scan; then
       xr_win_once
       msg[$e]+="## 🔍 疑似扫描
@@ -590,15 +604,20 @@ chk_xray() {
     ((stale)) || xr_eval 1h < <(xr_feed | xr_scan 1h)
   fi
 
-  # 流量：与上次检查比的增量（3x-ui 重置流量后变小，只更新基准）
-  mins=$(((NOW - ${S[xr_tts]:-$((NOW - 300))}) / 60)); ((mins < 1)) && mins=1
   S[xr_tts]=$NOW
+  # 流量：与上次检查比的增量（3x-ui 重置流量后变小，只更新基准）。基准单独记时间：
+  # 流量项关过 / 数据库读不到过，期间的累计不能当成这几分钟的
+  local -A seen=()
+  local tstale=0
   if ((10#${TG_XR_GB:-0} > 0)) && [[ -r ${XUI_DB:-} ]]; then
+    ((stale || NOW - ${S[xr_gts]:-0} > XR_STALE)) && tstale=1
+    mins=$(((NOW - ${S[xr_gts]:-$((NOW - 300))}) / 60)); ((mins < 1)) && mins=1
+    S[xr_gts]=$NOW
     while IFS=$'\t' read -r e used; do
       [[ -n $e && $used =~ ^[0-9]+$ ]] || continue
-      k="xrt_$(xr_key "$e")"; last=${S[$k]:-}
+      xr_key "$e" k; k=xrt_$k; last=${S[$k]:-}; seen[$k]=1
       S[$k]=$used   # 不监控的用户也更新基准，移出名单后不会把期间的流量算成一次
-      ((stale)) && continue
+      ((tstale)) && continue
       xr_skip "$e" && continue
       [[ -n $last ]] && ((used >= last && used - last >= 10#$TG_XR_GB * 1000000000)) || continue
       xr_cooling "$e" gb && continue
@@ -618,8 +637,17 @@ chk_xray() {
 --
 $head
 --
-${msg[$e]}🕐 $(fmt_time "$NOW")" || continue
-    for t in ${kinds[$e]}; do S[xra_${t}_$(xr_key "$e")]=$NOW; done
+${msg[$e]}🕐 $(fmt_time "$NOW")"; t=$?
+    ((t == 0)) || { ((t == 22)) && continue; break; }   # 网络不通：剩下的这次不再试
+    xr_key "$e" k
+    for t in ${kinds[$e]}; do S[xra_${t}_$k]=$NOW; done
+  done
+  # 过了冷却的告警时间、已删除客户端的流量基准不再保留
+  for k in "${!S[@]}"; do
+    case $k in
+      xra_*) ((NOW - ${S[$k]:-0} >= XR_COOL)) && unset "S[$k]" ;;
+      xrt_*) ((${#seen[@]})) && [[ -z ${seen[$k]:-} ]] && unset "S[$k]" ;;
+    esac
   done
 }
 
@@ -787,19 +815,20 @@ status() {
     echo "  每小时另查一次累计：单目标端口、单端口主机、来源网段"
     local XR_SKIP
     XR_SKIP=$(xr_skip_list)
-    echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
+    echo "  不监控：${XR_SKIP:-无}（名单 + 备注含 #self 的客户端）"
     echo "  不监控的目标：${TG_XR_TRUST:-无}"
     if [[ -r ${TG_XR_LOG:-} ]]; then
-      echo "  最近 2 万行按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接）："
       # sing-box 前置的真实来源：取同一时段（从这 2 万行的第一行起，最多 1 天）
-      local first since=""
+      local first since="" from=""
+      first=$(tail -n 20000 "$TG_XR_LOG" | head -n 1 | cut -c1-19)
+      from=$(date -d "${first//\//-}" +%s 2>/dev/null) || from=""
       if systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null; then
-        first=$(tail -n 20000 "$TG_XR_LOG" | head -n 1 | cut -c1-19)
-        since=$(date -d "${first//\//-}" +%s 2>/dev/null) || since=$((NOW - 3600))
+        since=${from:-$((NOW - 3600))}
         ((NOW - since > 86400)) && since=$((NOW - 86400))
       fi
+      echo "  最近 2 万行${from:+（$(TZ=${TG_TZ%% *} date -d "@$from" '+%m-%d %H:%M') 起）}按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接，网页端口按 1/5）："
       { tail -n 20000 "$TG_XR_LOG"; [[ -n $since ]] && { echo; xr_sb_src "$since"; }; } | xr_scan |
-        awk -F'\037' '{printf "    %-20s %6d %3d %4d %5d %6d %5d %4d %4d %5d  %s\n", $1, $2, $4, $3, $5, $6, $7, $11, $13, $17, $8}'
+        awk -F'\037' '{printf "    %-20s %6d %3d %4d %5d %6d %5d %4d %4d %5d  %s\n", $1, $2, $4, $3, $5, $6, $7, $11, $13, $15, $8}'
     fi
   fi
 }
@@ -848,6 +877,13 @@ main() {
   [[ -r $CONF ]] || exit 0
   # shellcheck disable=SC1090
   . "$CONF"
+  # 手改配置写错的数字按 0（不查）处理，不能让算术报错中止整次检查（状态就存不下来了）
+  local v
+  for v in TG_XR_DST TG_XR_PORTS TG_XR_BLOCK TG_XR_SRC TG_XR_GB TG_XR_VPORTS TG_XR_SWEEP TG_XR_BRUTE TG_QUOTA_GB; do
+    [[ -z ${!v+x} ]] && continue
+    if [[ ${!v} =~ ^[0-9]{1,12}$ ]]; then printf -v "$v" '%d' "$((10#${!v}))"; else printf -v "$v" 0; fi
+  done
+  : "${TG_TZ:=}"
   mkdir -p "$STATE"
   # check / daily 都读改写状态文件，同一分钟触发时互相覆盖：串行执行
   case ${1:-} in
