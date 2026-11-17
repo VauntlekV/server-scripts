@@ -791,7 +791,14 @@ status() {
     echo "  不监控的目标：${TG_XR_TRUST:-无}"
     if [[ -r ${TG_XR_LOG:-} ]]; then
       echo "  最近 2 万行按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接）："
-      tail -n 20000 "$TG_XR_LOG" | xr_scan |
+      # sing-box 前置的真实来源：取同一时段（从这 2 万行的第一行起，最多 1 天）
+      local first since=""
+      if systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null; then
+        first=$(tail -n 20000 "$TG_XR_LOG" | head -n 1 | cut -c1-19)
+        since=$(date -d "${first//\//-}" +%s 2>/dev/null) || since=$((NOW - 3600))
+        ((NOW - since > 86400)) && since=$((NOW - 86400))
+      fi
+      { tail -n 20000 "$TG_XR_LOG"; [[ -n $since ]] && { echo; xr_sb_src "$since"; }; } | xr_scan |
         awk -F'\037' '{printf "    %-20s %6d %3d %4d %5d %6d %5d %4d %4d %5d  %s\n", $1, $2, $4, $3, $5, $6, $7, $11, $13, $17, $8}'
     fi
   fi
