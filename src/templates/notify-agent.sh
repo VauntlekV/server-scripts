@@ -399,13 +399,14 @@ xr_sb_src() {
 
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
 # 另有 xr_sb_src 的 "@sb 用户 源IP" 行，只计来源；本机来源（sing-box 转进来的）不计。
+# 目标在 TG_XR_TRUST 里的连接也只计来源。
 # 来源网段：IPv4 取 /16、IPv6 取 /32——同一人换网 / 代理池轮换出口通常仍在同一网段，几个人分享则落在不同网段。
 # 每个用户输出一行，\037 分隔（空字段不会像 Tab 那样被 read 合并）：
 #   用户 连接数 来源IP数 来源网段数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
 #   单目标最多端口数 该目标 单端口最多主机数（不含 80/443） 该端口
 #   单目标连接次数（80/443/53/853 折算成 1/5） 该目标 实际次数 主要来源 首条时间 末条时间
 xr_scan() {
-  awk -v skip=" ${XR_SKIP:-} " '
+  awk -v skip=" ${XR_SKIP:-} " -v trust=" ${TG_XR_TRUST:-} " '
     # 按次数取前 lim 个：键表 kl[e, 1..nk[e]]，次数 cnt[e, 键]
     function top(e, cnt, nk, kl, lim,   p, best, bv, out, n, i, used) {
       out = ""
@@ -451,6 +452,7 @@ xr_scan() {
       out = ""; b = index($0, " ["); if (b) { d = substr($0, b + 2); c = index(d, "]"); if (c) { d = substr(d, 1, c - 1); n = split(d, a, " "); out = a[n] } }
       user(e); N[e]++
       addsrc(e, src)
+      if (index(trust, " " host " ")) next   # 信任的目标（如用户自己的落地代理）只计来源
       if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
       PC[e, port]++
       # 单目标高频连接（暴力破解 / 刷接口 / 攻击）；网页、DNS 端口正常也会连很多次，按 1/5 折算
@@ -751,6 +753,7 @@ status() {
     local XR_SKIP
     XR_SKIP=$(xr_skip_list)
     echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
+    echo "  不监控的目标：${TG_XR_TRUST:-无}"
     if [[ -r ${TG_XR_LOG:-} ]]; then
       echo "  最近 2 万行按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |

@@ -1555,7 +1555,7 @@ notify_load() {
   TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=1 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=4 TG_XR_GB=10
-  TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200
+  TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200 TG_XR_TRUST=""
   # shellcheck disable=SC1090
   [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
 }
@@ -1564,9 +1564,9 @@ notify_save() {
   (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
     "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
     "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
-   printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\n' \
+   printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\nTG_XR_TRUST=%q\n' \
     "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
-    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" >>"$NOTIFY_CONF")
+    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF")
   chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
 }
 
@@ -1985,13 +1985,14 @@ xr_sb_src() {
 
 # 访问日志行：<时间> from [tcp:]源IP:端口 accepted|rejected tcp:目标:端口 [入站 >>|->|==> 出站] email: 用户
 # 另有 xr_sb_src 的 "@sb 用户 源IP" 行，只计来源；本机来源（sing-box 转进来的）不计。
+# 目标在 TG_XR_TRUST 里的连接也只计来源。
 # 来源网段：IPv4 取 /16、IPv6 取 /32——同一人换网 / 代理池轮换出口通常仍在同一网段，几个人分享则落在不同网段。
 # 每个用户输出一行，\037 分隔（空字段不会像 Tab 那样被 read 合并）：
 #   用户 连接数 来源IP数 来源网段数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
 #   单目标最多端口数 该目标 单端口最多主机数（不含 80/443） 该端口
 #   单目标连接次数（80/443/53/853 折算成 1/5） 该目标 实际次数 主要来源 首条时间 末条时间
 xr_scan() {
-  awk -v skip=" ${XR_SKIP:-} " '
+  awk -v skip=" ${XR_SKIP:-} " -v trust=" ${TG_XR_TRUST:-} " '
     # 按次数取前 lim 个：键表 kl[e, 1..nk[e]]，次数 cnt[e, 键]
     function top(e, cnt, nk, kl, lim,   p, best, bv, out, n, i, used) {
       out = ""
@@ -2037,6 +2038,7 @@ xr_scan() {
       out = ""; b = index($0, " ["); if (b) { d = substr($0, b + 2); c = index(d, "]"); if (c) { d = substr(d, 1, c - 1); n = split(d, a, " "); out = a[n] } }
       user(e); N[e]++
       addsrc(e, src)
+      if (index(trust, " " host " ")) next   # 信任的目标（如用户自己的落地代理）只计来源
       if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
       PC[e, port]++
       # 单目标高频连接（暴力破解 / 刷接口 / 攻击）；网页、DNS 端口正常也会连很多次，按 1/5 折算
@@ -2337,6 +2339,7 @@ status() {
     local XR_SKIP
     XR_SKIP=$(xr_skip_list)
     echo "  不监控：$(echo $XR_SKIP | sed 's/^$/无/')（名单 + 备注含 #self 的客户端）"
+    echo "  不监控的目标：${TG_XR_TRUST:-无}"
     if [[ -r ${TG_XR_LOG:-} ]]; then
       echo "  最近 2 万行按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接）："
       tail -n 20000 "$TG_XR_LOG" | xr_scan |
@@ -2750,6 +2753,13 @@ EOF
   elif [[ -n $v ]]; then
     for u in $v; do [[ $u =~ ^[^[:space:]\'\"]+$ ]] && users+=("$u"); done
     TG_XR_SKIP="${users[*]}"
+  fi
+  read -rp "不监控的目标 IP（- 清空）[${TG_XR_TRUST:-无}]: " v
+  if [[ $v == - ]]; then TG_XR_TRUST=""
+  elif [[ -n $v ]]; then
+    users=()
+    for u in $v; do [[ $u =~ ^[0-9A-Fa-f.:]+$ ]] && users+=("$u"); done
+    TG_XR_TRUST="${users[*]}"
   fi
   if ! confirm "使用默认告警阈值？" Y; then
     notify_ask_num TG_XR_VPORTS "单个目标的端口数" || return 1
