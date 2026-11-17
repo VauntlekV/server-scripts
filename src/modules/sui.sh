@@ -3,7 +3,7 @@
 #   SUI_SITE=1 带伪装站：443 是 sing-box 的 VLESS-Reality，握手目标是本机 nginx（127.0.0.1:$SUI_TLS_PORT），
 #              订阅经 nginx 挂在伪装站域名的随机路径下，走单独的公网端口 $SUI_SUB_PUB
 #   SUI_SITE=0 不要伪装站：Reality 借用别人的网站，订阅服务只听本机，部署完直接给 vless:// 链接
-# 面板和订阅服务都只听 127.0.0.1，面板走 ssh -L。和 3x-ui 互斥（都要 443）。
+# 面板和订阅服务都只听 127.0.0.1，面板走 ssh -L，用根路径（http://127.0.0.1:端口/）。和 3x-ui 互斥（都要 443）。
 # 入站和客户端经面板 apiv2 创建：停服务时往 tokens 表写一个 10 分钟有效的临时 token，用完删除。
 # 订阅模板（subJsonExt / subClashExt）带分流规则：私有和国内直连、广告拦截、其余走代理。
 readonly SUI_REPO=alireza0/s-ui
@@ -26,15 +26,15 @@ sui_site() { echo "/var/www/$SUI_DOMAIN"; }
 sui_sub_base() { echo "https://$SUI_DOMAIN${SUI_SUB_PUB:+:$SUI_SUB_PUB}"; }
 
 sui_load() {
-  SUI_SITE=1 SUI_DOMAIN="" SUI_TLS_PORT=8443 SUI_PANEL_PORT="" SUI_PANEL_PATH="" SUI_SUB_PORT="" SUI_SUB_PATH=""
+  SUI_SITE=1 SUI_DOMAIN="" SUI_TLS_PORT=8443 SUI_PANEL_PORT="" SUI_SUB_PORT="" SUI_SUB_PATH=""
   SUI_SUB_PUB="" SUI_CLIENT="" SUI_TRAFFIC_GB=0 SUI_RESET_DAYS=0
   # shellcheck disable=SC1090
   [[ -s $SUI_CONF ]] && . "$SUI_CONF"
 }
 
 sui_save() {
-  (umask 077; printf 'SUI_SITE=%q\nSUI_DOMAIN=%q\nSUI_TLS_PORT=%q\nSUI_PANEL_PORT=%q\nSUI_PANEL_PATH=%q\nSUI_SUB_PORT=%q\nSUI_SUB_PATH=%q\nSUI_SUB_PUB=%q\nSUI_CLIENT=%q\nSUI_TRAFFIC_GB=%q\nSUI_RESET_DAYS=%q\n' \
-    "$SUI_SITE" "$SUI_DOMAIN" "$SUI_TLS_PORT" "$SUI_PANEL_PORT" "$SUI_PANEL_PATH" "$SUI_SUB_PORT" "$SUI_SUB_PATH" \
+  (umask 077; printf 'SUI_SITE=%q\nSUI_DOMAIN=%q\nSUI_TLS_PORT=%q\nSUI_PANEL_PORT=%q\nSUI_SUB_PORT=%q\nSUI_SUB_PATH=%q\nSUI_SUB_PUB=%q\nSUI_CLIENT=%q\nSUI_TRAFFIC_GB=%q\nSUI_RESET_DAYS=%q\n' \
+    "$SUI_SITE" "$SUI_DOMAIN" "$SUI_TLS_PORT" "$SUI_PANEL_PORT" "$SUI_SUB_PORT" "$SUI_SUB_PATH" \
     "$SUI_SUB_PUB" "$SUI_CLIENT" "$SUI_TRAFFIC_GB" "$SUI_RESET_DAYS" >"$SUI_CONF")
 }
 
@@ -165,7 +165,7 @@ SUI_FRESH=0   # 部署时库还不存在 = 新装，要换掉默认账号
 sui_apply_settings() {
   local tmp
   sui_active && svc_stop "$SUI_UNIT"
-  (cd "$SUI_DIR" && "$SUI_BIN" setting -port "$SUI_PANEL_PORT" -path "$SUI_PANEL_PATH" \
+  (cd "$SUI_DIR" && "$SUI_BIN" setting -port "$SUI_PANEL_PORT" -path / \
     -subPort "$SUI_SUB_PORT" -subPath "$SUI_SUB_PATH" >/dev/null) || { err "写入面板设置失败"; return 1; }
   sui_db_set webListen 127.0.0.1
   sui_db_set webDomain ""
@@ -289,7 +289,7 @@ sui_api() {  # GET 路径 | POST 路径 object action data；token 经 stdin 给
     args+=(--data-urlencode "object=$3" --data-urlencode "action=$4" --data-urlencode "data=$5")
   fi
   printf 'header = "Token: %s"\nheader = "Host: %s"\n' "$SUI_TOKEN" "$(sui_link_host)" |
-    curl "${args[@]}" "http://127.0.0.1:$SUI_PANEL_PORT${SUI_PANEL_PATH}apiv2/$p"
+    curl "${args[@]}" "http://127.0.0.1:$SUI_PANEL_PORT/apiv2/$p"
 }
 
 sui_token_drop() {
@@ -504,7 +504,6 @@ sui_deploy() {
     err "端口 $v 已被占用"; return 1
   fi
   SUI_PANEL_PORT=$v
-  [[ -n $SUI_PANEL_PATH ]] || SUI_PANEL_PATH="/$(rand_str 16 'a-z0-9')/"
   [[ -n $SUI_SUB_PORT && $SUI_SUB_PORT != "$SUI_PANEL_PORT" ]] || SUI_SUB_PORT=$(rand_free_port)
   [[ -n $SUI_SUB_PATH ]] || SUI_SUB_PATH="/$(rand_str 24 'A-Za-z0-9')/"
   if ((SUI_SITE)); then
@@ -606,7 +605,7 @@ sui_info() {
   ip4=$(local_ip4)
   title "访问方式"
   cat <<EOF
-  面板：本地电脑执行下面命令，再打开 http://127.0.0.1:$SUI_PANEL_PORT$SUI_PANEL_PATH
+  面板：本地电脑执行下面命令，再打开 http://127.0.0.1:$SUI_PANEL_PORT/
     ssh -N -L $SUI_PANEL_PORT:127.0.0.1:$SUI_PANEL_PORT -p ${ssh_port:-22} root@${ip4:-<服务器IP>}
 
 EOF
