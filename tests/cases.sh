@@ -535,6 +535,44 @@ eq "chk_v6：x-ui 出站绑的地址不在本机报一次，回来报恢复" \
   $'🟠 x-ui 出站绑定失效 · h ❌ att-2 → '"$C"$' 不在本机\n-\n✅ x-ui 出站绑定恢复 · h' \
   "$(v6_sim "$A||$A|att-1@$A att-2@$C" "$A||$A|att-1@$A att-2@$C" "$A||$A $C|att-1@$A att-2@$C")"
 
+# ---------- SSH 登录合并（notify-agent 的 login_push，单独从模板取出来测）
+login_lib=$TEST_TMP/login-lib.sh
+{ grep '^readonly LOGIN_' src/templates/notify-agent.sh
+  awk '/^login_(push|msg)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh; } >"$login_lib"
+# login_sim 步骤...：子 shell 里依次跑 login_push，每步「秒数偏移 tty known pwd [key] [EDITOK]」，
+# 输出每步的动作：send/edit + 标题 + 会话行（静音 send 记作 send~）
+# shellcheck disable=SC1090,SC2329
+login_sim() (
+  STATE=$(mktemp -d "$TEST_TMP/login.XXXXXX"); TG_TZ=UTC TG_QUIET_KNOWN=1
+  . "$login_lib"
+  host() { echo h; }; fmt_time() { echo t; }
+  mids=100
+  pick() { local l; out+="${1%%$'\n'*}"; while read -r l; do [[ $l == 💻* || $l == ⏮* ]] && out+=" ${l%%　*}${l#*　}"; done <<<"$1"; }
+  send() { out+="send${2:+~} "; pick "$1"; TG_MID=$((++mids)); }
+  edit() { [[ $EDITOK == 1 ]] || { out+="edit✗ "; return 22; }; out+="edit#$1 "; pick "$2"; }
+  local step off tty known pwd key out
+  for step in "$@"; do
+    read -r off tty known pwd key EDITOK <<<"$step"
+    : "${key:=root|1.2.3.4|SHA256:x}" "${EDITOK:=1}"
+    out=""; login_push "$key" root 1.2.3.4 公钥 "$tty" "$known" "$pwd" $((1700000000 + off)); echo "$out"
+  done
+)
+eq "login_push：连续登录合并成一条，后续改写次数" \
+  $'send 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）\nedit#101 🔐 SSH 登录 ×2 · h 💻 会话无终端 ×2 ⏮ 首次22:13:20\nedit#101 🔐 SSH 登录 ×3 · h 💻 会话交互终端 ×1 · 无终端 ×2 ⏮ 首次22:13:20' \
+  "$(login_sim "0 0 0 0" "10 0 1 0" "20 1 1 0")"
+eq "login_push：常用来源首条静音；间隔超过 1 小时另起一条" \
+  $'send~ 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）\nsend~ 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）' \
+  "$(login_sim "0 0 1 0" "3601 0 1 0")"
+eq "login_push：不同公钥 / 来源分开；密码登录每次单独发、响铃" \
+  $'send~ 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）\nsend~ 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）\nsend 🚨 SSH 密码登录 · h 💻 会话交互终端\nsend 🚨 SSH 密码登录 · h 💻 会话交互终端\nedit#101 🔐 SSH 登录 ×2 · h 💻 会话无终端 ×2 ⏮ 首次22:13:20' \
+  "$(login_sim "0 0 1 0" "1 0 1 0 root|1.2.3.4|SHA256:y" "2 1 1 1 root|1.2.3.4|password" "3 1 1 1 root|1.2.3.4|password" "4 0 1 0")"
+eq "login_push：改写失败（消息被删）另发一条，从 1 重新计数" \
+  $'send 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）\nedit✗ send~ 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）\nedit#102 🔐 SSH 登录 ×2 · h 💻 会话无终端 ×2 ⏮ 首次22:13:30' \
+  "$(login_sim "0 0 0 0" "10 0 1 0 root|1.2.3.4|SHA256:x 0" "20 0 1 0")"
+eq "login_push：同一条最多合并 6 小时" \
+  $'send~ 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）\nedit#101 🔐 SSH 登录 ×2 · h 💻 会话无终端 ×2 ⏮ 首次22:13:20\nsend~ 🔐 SSH 登录 · h 💻 会话无终端（sftp / scp / 远程命令）' \
+  "$(login_sim "0 0 1 0" "3000 0 1 0" "21601 0 1 0")"
+
 # ---------- sshd_config 的 Include
 inc_case() { printf "$1" >"$SSHD_CONFIG"; ensure_include >/dev/null 2>&1; cat "$SSHD_CONFIG"; echo .; }
 eq "ensure_include：镜像把密码选项写在 Include 前，Include 移到顶部且不重复" \

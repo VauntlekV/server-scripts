@@ -32,22 +32,32 @@ tg_html() {
 }
 tg_plain() { sed -e "s/^--\$/$SEP/" -e 's/^## //' -e 's/`\([^`]\{1,\}\)`/\1/g' <<<"$1"; }
 
-# tg_post <文本> [parse_mode] [silent]：token 经 stdin 传给 curl，不出现在进程列表
+# tg_post <方法> <文本> <parse_mode> [curl 参数…]：token 经 stdin 传给 curl，不出现在进程列表；
+# 返回的消息 ID 放进 TG_MID（编辑消息要用）
 tg_post() {
-  curl -fsS --max-time 10 --retry 2 -K - -o /dev/null \
-    --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$1" \
-    ${2:+--data parse_mode=$2} ${3:+--data disable_notification=true} --data disable_web_page_preview=true \
-    <<<"url = \"https://api.telegram.org/bot$TG_TOKEN/sendMessage\"" 2>/dev/null
+  local r rc
+  TG_MID=""
+  r=$(curl -fsS --max-time 10 --retry 2 -K - \
+    --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$2" \
+    ${3:+--data parse_mode=$3} --data disable_web_page_preview=true "${@:4}" \
+    <<<"url = \"https://api.telegram.org/bot$TG_TOKEN/$1\"" 2>/dev/null); rc=$?
+  [[ $r =~ \"message_id\":([0-9]+) ]] && TG_MID=${BASH_REMATCH[1]}
+  return $rc
 }
 
-# send <文本> [silent]：Telegram 拒收（HTTP 错误，多半是内容里有意外字符）时退回纯文本；
+# tg_out <方法> <文本> [curl 参数…]：Telegram 拒收（HTTP 错误，多半是内容里有意外字符）时退回纯文本；
 # 网络不通 / 超时不重发，免得耗时翻倍或对方其实已收到
-send() {
-  local rc
-  tg_post "$(tg_html "$1")" HTML "${2:-}"; rc=$?
+tg_out() {
+  local m=$1 t=$2 rc
+  shift 2
+  tg_post "$m" "$(tg_html "$t")" HTML "$@"; rc=$?
   ((rc == 22)) || return $rc
-  tg_post "$(tg_plain "$1")" "" "${2:-}"
+  tg_post "$m" "$(tg_plain "$t")" "" "$@"
 }
+# send <文本> [silent]
+send() { tg_out sendMessage "$1" ${2:+--data disable_notification=true}; }
+# edit <消息 ID> <文本>：改写已发出的消息（不会再响铃）；消息被删或超过 48 小时返回失败
+edit() { tg_out editMessageText "$2" --data "message_id=$1"; }
 
 # ---------- 状态（key=value） ----------
 declare -A S
@@ -63,10 +73,14 @@ st_save() {
 }
 
 # ---------- SSH 登录 ----------
+# 同一用户 + 来源 + 公钥的连续登录合并成一条：后续登录改写那条消息的次数和时间，不再响铃。
+# 距上次登录超过 LOGIN_GAP、或这条消息已开了 LOGIN_SPAN，另起一条；密码登录每次单独发。
+readonly LOGIN_GAP=3600 LOGIN_SPAN=21600
+
 # sshd 在打开 PAM 会话时总会导出 SSH_AUTH_INFO_0（认证方式 + 所用公钥），拿不到时退回日志
 login_bg() {
   local ip=${PAM_RHOST:-?} user=${PAM_USER:-?} info=${SSH_AUTH_INFO_0:-} now methods line fp="" name="" home
-  local mtext kind hdr known=0 silent=""
+  local mtext known=0 pwd=0 tty=0
   now=$(date +%s)
   if [[ -n $info ]]; then
     methods=$(awk 'NF {print $1}' <<<"$info" | paste -sd, -)
@@ -86,29 +100,69 @@ login_bg() {
   fi
   case $methods in
     publickey) mtext="公钥「${name:-无备注}」${fp:+ ${fp:0:19}…}" ;;
-    *password*) mtext="密码 🚨（本机应只用密钥，确认是否本人）" ;;
+    *password*) mtext="密码 🚨（本机应只用密钥，确认是否本人）"; pwd=1 ;;
     keyboard-interactive*) mtext="键盘交互（密码 / OTP）" ;;
     "") mtext="未知" ;;
     *) mtext=$methods ;;
   esac
-  [[ ${PAM_TTY:-} == */* ]] && kind="交互终端" || kind="无终端（sftp / scp / 远程命令）"
+  [[ ${PAM_TTY:-} == */* ]] && tty=1
 
+  # 并发登录（如脚本一次开多个连接）排队处理，免得合并状态互相覆盖
+  if command -v flock >/dev/null; then exec 8>"$STATE/.login-lock"; flock -w 60 8 || return 0; fi
   # 常用 IP：最近 50 个登录来源
   awk -v ip="$ip" '$1 == ip {f = 1} END {exit !f}' "$STATE/known-ips" 2>/dev/null && known=1
   { awk -v ip="$ip" '$1 != ip' "$STATE/known-ips" 2>/dev/null; echo "$ip $now"; } |
     sort -k2,2n | tail -n 50 >"$STATE/known-ips.new" && mv -f "$STATE/known-ips.new" "$STATE/known-ips"
 
-  hdr="🔐 SSH 登录 · $(host)"
-  if [[ $methods == *password* ]]; then hdr="🚨 SSH 密码登录 · $(host)"
-  elif ((known)) && [[ ${TG_QUIET_KNOWN:-1} == 1 ]]; then silent=1; fi
-  send "$hdr
+  login_push "$user|$ip|${fp:-$methods}" "$user" "$ip" "$mtext" "$tty" "$known" "$pwd" "$now"
+}
+
+# login_push <合并键> <用户> <来源> <方式> <有终端 0/1> <常用来源 0/1> <密码 0/1> <时间戳>
+# 合并状态 $STATE/login-merge 每行：键 消息ID 首次 最近 终端次数 无终端次数 首次时是否常用来源
+login_push() {
+  local key=$1 user=$2 ip=$3 mtext=$4 tty=$5 known=$6 pwd=$7 now=$8 f=$STATE/login-merge
+  local _ mid="" first="" last="" nt="" nr="" k0="" silent=""
+  ((pwd)) || read -r _ mid first last nt nr k0 < <(awk -v k="$key" '$1 == k' "$f" 2>/dev/null)
+  if [[ -z $mid ]] || ((now - last > LOGIN_GAP || now - first > LOGIN_SPAN)); then
+    mid="" first=$now nt=0 nr=0 k0=$known
+  fi
+  if ((tty)); then nt=$((nt + 1)); else nr=$((nr + 1)); fi
+
+  # 改写失败（消息被删 / 太旧）就另发一条，从这次重新计数
+  if [[ -z $mid ]] || ! edit "$mid" "$(login_msg)"; then
+    [[ -n $mid ]] && { first=$now k0=$known nt=$tty nr=$((1 - tty)); }
+    ((!pwd && k0)) && [[ ${TG_QUIET_KNOWN:-1} == 1 ]] && silent=1
+    send "$(login_msg)" $silent || return 1
+    mid=$TG_MID
+  fi
+  ((pwd)) && return 0
+  { awk -v k="$key" -v t="$now" -v g="$LOGIN_GAP" '$1 != k && t - $4 <= g' "$f" 2>/dev/null
+    [[ -n $mid ]] && echo "$key $mid $first $now $nt $nr $k0"; } >"$f.new" && mv -f "$f.new" "$f"
+}
+
+# 登录消息正文（读 login_push 的局部变量）
+login_msg() {
+  local n=$((nt + nr)) hdr sess="" when
+  if ((pwd)); then hdr="🚨 SSH 密码登录 · $(host)"
+  elif ((n > 1)); then hdr="🔐 SSH 登录 ×$n · $(host)"
+  else hdr="🔐 SSH 登录 · $(host)"; fi
+  if ((n == 1)); then
+    ((tty)) && sess="交互终端" || sess="无终端（sftp / scp / 远程命令）"
+  else
+    ((nt)) && sess="交互终端 ×$nt"
+    ((nr)) && sess+="${sess:+ · }无终端 ×$nr"
+  fi
+  when=$(fmt_time "$now")
+  ((n > 1)) && when+="
+⏮ 首次　$(TZ=${TG_TZ%% *} date -d "@$first" "$( ((now - first < 86400)) && echo +%T || echo '+%m-%d %T')")"
+  echo "$hdr
 --
 👤 用户　\`$user\`
-🌍 来源　\`$ip\`$( ((known)) && echo "（常用）" || echo "  ⚠️ 新来源")
+🌍 来源　\`$ip\`$( ((k0)) && echo "（常用）" || echo "  ⚠️ 新来源")
 🔑 方式　$mtext
-💻 会话　$kind
+💻 会话　$sess
 --
-🕐 $(fmt_time "$now")" $silent
+🕐 $when"
 }
 
 # ---------- 异常告警（定时器每 5 分钟） ----------
