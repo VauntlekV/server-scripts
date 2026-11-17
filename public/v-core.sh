@@ -4217,130 +4217,132 @@ xui_check_dns() {
   confirm "继续？" N
 }
 
-# ---- 伪装站：随机站名 + 从文章池里抽几篇，每台机器内容不同，避免被批量关联 ----
-xui_post() {
-  case $1 in
-    0) XP_TITLE="给 systemd 服务加上资源限制"
-       XP_BODY='<p>家里那台小主机跑着十几个服务，某天一个同步脚本内存泄漏把整机拖死了。之后给所有自建服务都加了 cgroup 限制，写在 drop-in 里，升级软件包也不会被覆盖。</p>
-<pre><code># systemctl edit sync-job.service
-[Service]
-MemoryMax=512M
-CPUQuota=50%
-TasksMax=64</code></pre>
-<p>改完用 <code>systemctl show sync-job -p MemoryMax</code> 确认生效。<code>systemd-cgtop</code> 能实时看到每个服务的占用，比 top 里一堆进程名好认得多。</p>' ;;
-    1) XP_TITLE="用 rsync 做增量备份的几个参数"
-       XP_BODY='<p>一直用 rsync 把文档目录同步到另一块盘，后来发现误删的文件第二天就跟着没了。改成按日期保留快照，未改动的文件用硬链接，几乎不占额外空间。</p>
-<pre><code>today=$(date +%F)
-rsync -aH --delete --link-dest=/backup/latest \
-  /home/me/docs/ /backup/$today/
-ln -sfn /backup/$today /backup/latest</code></pre>
-<p><code>--link-dest</code> 指向上一次的快照，内容没变的文件直接硬链接过去。清理旧快照只要删目录，不影响其它日期。</p>' ;;
-    2) XP_TITLE="PostgreSQL 慢查询排查记录"
-       XP_BODY='<p>一个列表页突然要三秒多才出来。先打开 <code>pg_stat_statements</code>，按总耗时排序，排第一的是一条带 <code>ORDER BY created_at</code> 的分页查询。</p>
-<pre><code>EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM orders WHERE user_id = 42
-ORDER BY created_at DESC LIMIT 20;</code></pre>
-<p>执行计划里是 Seq Scan 加排序。建一个 <code>(user_id, created_at DESC)</code> 的联合索引后变成 Index Scan，耗时降到 2ms。教训：只给 user_id 建单列索引不够，排序字段也要放进去。</p>' ;;
-    3) XP_TITLE="Git 里找回误删的分支"
-       XP_BODY='<p>清理本地分支时手快删掉了一个还没推送的分支。分支只是指向提交的指针，提交本身还在，用 reflog 就能找回来。</p>
-<pre><code>git reflog | grep feature-x
-git branch feature-x a1b2c3d</code></pre>
-<p>reflog 默认保留 90 天，过期的会被 gc 清掉。以后删分支前先 <code>git log main..feature-x</code> 看看有没有没合并的提交。</p>' ;;
-    4) XP_TITLE="SQLite 开启 WAL 之后"
-       XP_BODY='<p>一个小工具用 SQLite 存数据，后台任务写入时前台读取经常报 database is locked。打开 WAL 模式后读写互不阻塞，问题消失。</p>
-<pre><code>PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;</code></pre>
-<p>注意 WAL 会多出 <code>-wal</code> 和 <code>-shm</code> 两个文件，备份时要一起拷，或者直接用 <code>sqlite3 db ".backup out.db"</code>。</p>' ;;
-    5) XP_TITLE="Bash 脚本的开头三行"
-       XP_BODY='<p>写运维脚本这些年踩过最多的坑是：中间一步失败了，脚本还接着往下跑。现在所有脚本都从这几行开始。</p>
-<pre><code>#!/usr/bin/env bash
-set -euo pipefail
-trap '"'"'echo "失败于第 $LINENO 行" >&2'"'"' ERR</code></pre>
-<p><code>-u</code> 能抓住变量名拼错，<code>pipefail</code> 让管道中间的失败不被吞掉。需要容忍失败的命令显式写 <code>|| true</code>，读脚本的人也一眼能看出来。</p>' ;;
-    6) XP_TITLE="硬盘 SMART 监控"
-       XP_BODY='<p>NAS 里的两块盘已经通电三万多小时了，装了 smartmontools 做定期自检，有异常发邮件。</p>
-<pre><code># /etc/smartd.conf
-/dev/sda -a -o on -S on -s (S/../.././02|L/../../6/03) -m root
-/dev/sdb -a -o on -S on -s (S/../.././02|L/../../6/03) -m root</code></pre>
-<p>每天凌晨两点短测，每周六三点长测。重点看 Reallocated_Sector_Ct 和 Current_Pending_Sector，这两个开始涨就该准备换盘了。</p>' ;;
-    7) XP_TITLE="用 journalctl 过滤日志"
-       XP_BODY='<p>以前看日志习惯 <code>grep /var/log/syslog</code>，换到 journald 后发现过滤方便很多。</p>
-<pre><code>journalctl -u nginx --since "1 hour ago" -p warning
-journalctl -b -1 -e          # 上一次启动的日志
-journalctl --disk-usage
-journalctl --vacuum-time=30d</code></pre>
-<p>默认日志可能只存在内存里，重启就没了。建 <code>/var/log/journal</code> 目录后会自动持久化，记得配合 vacuum 控制体积。</p>' ;;
-    8) XP_TITLE="Python 项目换用 uv 管理依赖"
-       XP_BODY='<p>几个小项目原来用 venv + pip + requirements.txt，换机器时版本总对不上。迁到 uv 之后锁文件和虚拟环境都由它管，装依赖也快得多。</p>
-<pre><code>uv init
-uv add httpx rich
-uv run python main.py
-uv lock --upgrade</code></pre>
-<p><code>uv.lock</code> 提交进仓库，另一台机器上 <code>uv sync</code> 就能得到一模一样的环境。连 Python 版本都能用 <code>.python-version</code> 固定。</p>' ;;
-  esac
-}
+# ---- 伪装站：私人影音库的登录页 ----
+# 只有登录壳，片子都在登录后面：少数人、长连接、下行大，和代理流量对得上；探测拿不到能下载的内容。
+# 站名、配色、版本号、资源文件名、海报墙、文件时间每台随机，避免被批量关联。登录接口见 xui_nginx_conf。
+xui_gen_site() {
+  local dir=$1 owner name ver h hue tmp wall="" i x y age
+  local -a owners=(阿哲 老周 小林 明远 一舟 青山 子墨 南风 北辰 远川)
+  local -a suffix=(的片库 家的影音 的放映室 的影音库 家庭影院)
+  owner=${owners[RANDOM % ${#owners[@]}]}
+  name="$owner${suffix[RANDOM % ${#suffix[@]}]}"
+  ver="1.$((5 + RANDOM % 5)).$((RANDOM % 12))"
+  h=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+  hue=$((RANDOM % 360))
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/assets"
 
-xui_page() {  # 标题 正文 站名
-  cat <<EOF
+  # 登录页背后模糊的海报墙：10×4 张 2:3 色块
+  for ((i = 0; i < 40; i++)); do
+    x=$((i % 10 * 136)) y=$((i / 10 * 204))
+    wall+="<rect x=\"$x\" y=\"$y\" width=\"120\" height=\"180\" rx=\"6\" fill=\"hsl($((RANDOM % 360)),$((15 + RANDOM % 30))%,$((18 + RANDOM % 22))%)\"/>"
+  done
+  printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 816">%s</svg>\n' "$wall" >"$tmp/assets/wall.$h.svg"
+
+  printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="hsl('"$hue"',60%,45%)"/><path d="M25 19v26l21-13z" fill="#fff"/></svg>' >"$tmp/favicon.svg"
+
+  cat >"$tmp/manifest.webmanifest" <<EOF
+{"name":"$name","short_name":"$name","start_url":"/","display":"standalone","background_color":"#101114","theme_color":"#101114","icons":[{"src":"/favicon.svg","sizes":"any","type":"image/svg+xml"}]}
+EOF
+
+  cat >"$tmp/assets/app.$h.css" <<'EOF'
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:#101114;color:#e6e6e9;font:15px/1.5 -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;overflow:hidden}
+.bg{position:fixed;inset:-40px;background:center/cover no-repeat;filter:blur(12px) saturate(1.3);opacity:.6;z-index:-2}
+body:after{content:"";position:fixed;inset:0;background:radial-gradient(ellipse at center,rgba(16,17,20,.4),#101114 80%);z-index:-1}
+.card{width:100%;max-width:360px;background:rgba(28,29,34,.88);border:1px solid rgba(255,255,255,.06);border-radius:14px;padding:32px 28px;box-shadow:0 20px 60px rgba(0,0,0,.5);backdrop-filter:blur(6px)}
+h1{display:flex;align-items:center;gap:10px;margin:0 0 24px;font-size:20px;font-weight:600}h1 img{width:28px;height:28px}
+label{display:block;margin-bottom:14px;font-size:13px;color:#9a9ba3}
+input[type=text],input[type=password]{display:block;width:100%;margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid #2e2f36;background:#16171b;color:#e6e6e9;font:inherit;outline:none}
+input:focus{border-color:var(--accent)}
+.remember{display:flex;align-items:center;gap:8px;color:#c4c5cc}.remember input{accent-color:var(--accent)}
+button{width:100%;margin-top:6px;padding:11px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+.msg{min-height:20px;margin:12px 0 0;color:#f2777a;font-size:13px}
+.hint{margin:16px 0 0;color:#6e6f78;font-size:12px;text-align:center}
+footer{margin-top:20px;color:#4d4e56;font-size:12px}
+EOF
+
+  cat >"$tmp/assets/app.$h.js" <<'EOF'
+(function () {
+  var f = document.getElementById('login'), m = f.querySelector('.msg'), b = f.querySelector('button');
+  try { var u = localStorage.getItem('lastUser'); if (u) { f.username.value = u; f.password.focus(); } } catch (e) {}
+  f.addEventListener('submit', function (e) {
+    e.preventDefault();
+    m.textContent = ''; b.disabled = true; b.textContent = '登录中…';
+    var user = f.username.value.trim();
+    try { if (f.remember.checked) localStorage.setItem('lastUser', user); else localStorage.removeItem('lastUser'); } catch (e) {}
+    fetch('/api/auth/login', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: user, password: f.password.value, remember: f.remember.checked })
+    }).then(function (r) {
+      if (r.ok) { location.replace('/library/'); return; }
+      m.textContent = r.status === 401 ? '用户名或密码错误' :
+        r.status === 429 ? '尝试次数过多，请稍后再试' : '服务器暂时不可用（' + r.status + '）';
+    }).catch(function () {
+      m.textContent = '无法连接到服务器';
+    }).then(function () {
+      b.disabled = false; b.textContent = '登录'; f.password.value = '';
+    });
+  });
+})();
+EOF
+
+  cat >"$tmp/index.html" <<EOF
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" style="--accent:hsl($hue,60%,48%)">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>$1</title>
-<link rel="stylesheet" href="/style.css">
+<meta name="theme-color" content="#101114">
+<meta name="robots" content="noindex, nofollow">
+<title>$name</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/assets/app.$h.css">
 </head>
 <body>
-<header><a class="brand" href="/">$3</a><nav><a href="/">文章</a><a href="/about/">关于</a></nav></header>
-<main>
-$2
+<div class="bg" style="background-image:url(/assets/wall.$h.svg)"></div>
+<main class="card">
+<h1><img src="/favicon.svg" alt="">$name</h1>
+<form id="login">
+<label>用户名<input type="text" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+<label>密码<input type="password" name="password" autocomplete="current-password"></label>
+<label class="remember"><input type="checkbox" name="remember" checked>记住我</label>
+<button type="submit">登录</button>
+<p class="msg" role="alert"></p>
+</form>
+<p class="hint">账号由管理员开通</p>
 </main>
-<footer>© $(date +%Y) $3</footer>
+<footer>v$ver</footer>
+<script src="/assets/app.$h.js" defer></script>
 </body>
 </html>
 EOF
-}
 
-xui_gen_site() {
-  local dir=$1 owner name i n d list="" tmp
-  local -a owners=(阿哲 老周 小林 明远 一舟 青山 子墨 南风 北辰 远川)
-  local -a suffix=(的笔记 的折腾记录 的博客 的备忘录 的技术笔记)
-  owner=${owners[RANDOM % ${#owners[@]}]}
-  name="$owner${suffix[RANDOM % ${#suffix[@]}]}"
-  tmp=$(mktemp -d)
-  mkdir -p "$tmp/posts" "$tmp/about"
-  cat >"$tmp/style.css" <<'EOF'
-body{max-width:720px;margin:0 auto;padding:0 16px;font:16px/1.75 -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif;color:#24292f;background:#fff}
-header{display:flex;justify-content:space-between;align-items:center;padding:24px 0;border-bottom:1px solid #eee}
-header a{color:inherit;text-decoration:none}.brand{font-weight:600;font-size:18px}nav a{margin-left:16px;color:#57606a}
-main{padding:24px 0;min-height:60vh}h1{font-size:24px}a{color:#0969da}
-ul.posts{list-style:none;padding:0}ul.posts li{margin:12px 0;display:flex;gap:16px}ul.posts time{color:#8c959f;flex:none}
-pre{background:#f6f8fa;padding:12px 16px;overflow-x:auto;border-radius:6px;font-size:14px}code{font-family:ui-monospace,Menlo,monospace}
-.meta{color:#8c959f;font-size:14px}footer{padding:24px 0;border-top:1px solid #eee;color:#8c959f;font-size:14px}
-@media(prefers-color-scheme:dark){body{background:#0d1117;color:#c9d1d9}pre{background:#161b22}header,footer{border-color:#30363d}a{color:#58a6ff}}
+  cat >"$tmp/404.html" <<EOF
+<!doctype html>
+<html lang="zh-CN" style="--accent:hsl($hue,60%,48%)">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>页面不存在 - $name</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.$h.css">
+</head>
+<body>
+<main class="card"><h1>404</h1><p>页面不存在。</p><p><a href="/" style="color:var(--accent)">返回登录</a></p></main>
+</body>
+</html>
 EOF
-  # 9 篇里随机抽 5~7 篇，日期分散在过去一年，越新越靠前
-  n=$((5 + RANDOM % 3))
-  d=$((3 + RANDOM % 20))
-  for i in $(shuf -i 0-8 -n "$n"); do
-    xui_post "$i"
-    local day
-    day=$(date -d "-$d days" +%F)
-    mkdir -p "$tmp/posts/$day"
-    xui_page "$XP_TITLE - $name" "<article><h1>$XP_TITLE</h1><p class=\"meta\">$day</p>
-$XP_BODY</article>" "$name" >"$tmp/posts/$day/index.html"
-    list+="<li><time>$day</time><a href=\"/posts/$day/\">$XP_TITLE</a></li>"$'\n'
-    d=$((d + 20 + RANDOM % 50))
-  done
-  xui_page "$name" "<ul class=\"posts\">
-$list</ul>" "$name" >"$tmp/index.html"
-  xui_page "关于 - $name" "<h1>关于</h1>
-<p>写后端的，业余折腾家里的小服务器。这里记一些工作和折腾中踩过的坑，主要写给以后的自己。</p>
-<p>博客是纯静态页面，没有评论和统计。</p>" "$name" >"$tmp/about/index.html"
-  xui_page "页面不存在 - $name" "<h1>404</h1><p>页面不存在，<a href=\"/\">回到首页</a>。</p>" "$name" >"$tmp/404.html"
-  printf 'User-agent: *\nAllow: /\n' >"$tmp/robots.txt"
+
+  printf 'User-agent: *\nDisallow: /\n' >"$tmp/robots.txt"
   chmod -R a+rX "$tmp"
+  # 文件时间改到几周到几个月前，像早就部署好的站
+  age=$((20 + RANDOM % 160))
+  find "$tmp" -exec touch -d "@$(($(date +%s) - age * 86400))" {} + 2>/dev/null || true
   rm -rf "$dir"
   mkdir -p "${dir%/*}"
   mv "$tmp" "$dir"
@@ -4354,6 +4356,8 @@ xui_nginx_conf() {
   et_ipv6_ok && v6=1
   echo "# 由 v（server-harden） 生成，请用菜单修改（重新部署会覆盖）"
   cat <<EOF
+limit_req_zone \$server_name zone=xui_login:1m rate=10r/m;
+
 server {
     listen 80 default_server;
 ${v6:+    listen [::]:80 default_server;
@@ -4429,8 +4433,22 @@ EOF
     # 手动追加的 location（如 Sub-Store 分享），本脚本不覆盖
     include /etc/nginx/server-harden.d/*.conf;
 
+    # 伪装站登录接口：一律密码错误，全站共用一个限速（Reality 转进来的源地址都是本机）
+    location = /api/auth/login {
+        limit_req zone=xui_login burst=5 nodelay;
+        limit_req_status 429;
+        try_files /.none @xui_login;
+    }
+    location @xui_login {
+        default_type application/json;
+        if (\$request_method != POST) { return 405 '{"error":"method_not_allowed"}'; }
+        return 401 '{"error":"invalid_credentials"}';
+    }
+    location = /api/health { default_type application/json; return 200 '{"status":"ok"}'; }
+    location ^~ /api/ { default_type application/json; return 401 '{"error":"unauthorized"}'; }
+    location ^~ /stream/ { return 403; }
+    location ^~ /assets/ { expires 30d; access_log off; }
     location = /favicon.ico { access_log off; log_not_found off; }
-    location = /style.css { expires 7d; }
     location / { try_files \$uri \$uri/ =404; }
 }
 EOF
@@ -5340,7 +5358,7 @@ xui_menu() {
     5)
       xui_ready || return 1
       ((XUI_SITE)) || { err "当前没有伪装站"; return 1; }
-      xui_gen_site "$(xui_site)" ;;
+      xui_gen_site "$(xui_site)" && xui_nginx_apply ;;
     6) xui_status ;;
     7) xui_uninstall ;;
     8)
