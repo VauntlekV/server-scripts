@@ -66,8 +66,10 @@ echo "函数用例"
 # （值用 printf %q 转义，仓库路径带空格也没问题；改写是否生效由 tests/cases.sh 开头再检查一遍）
 sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$(printf %q "$TMP/state")#" \
     -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$(printf %q "$TMP/landing")#" \
+    -e "s#^readonly SSHD_CONFIG=.*#readonly SSHD_CONFIG=$(printf %q "$TMP/ssh/sshd_config")#" \
+    -e "s#^readonly SSHD_DIR=.*#readonly SSHD_DIR=$(printf %q "$TMP/ssh/sshd_config.d")#" \
     -e "s#^readonly LD_BIN=.*#readonly LD_BIN=$(printf %q "${SB:-/nonexistent/sing-box}")#" public/v-core.sh >"$TMP/lib.sh"
-mkdir -p "$TMP/state" "$TMP/landing"
+mkdir -p "$TMP/state" "$TMP/landing" "$TMP/ssh"
 while IFS=$'\t' read -r st name detail; do
   case $st in
     PASS) pass "$name" ;;

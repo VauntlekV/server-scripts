@@ -7,7 +7,7 @@ V_CORE_NO_MAIN=1
 source "$1"
 set +e
 # 安全阀：路径改写没生效（比如常量换了写法）时直接退出，绝不碰本机的 /etc/landing 等真实目录
-if [[ -z ${TEST_TMP:-} || $LD_DIR != "$TEST_TMP"/* || $STATE_DIR != "$TEST_TMP"/* ]]; then
+if [[ -z ${TEST_TMP:-} || $LD_DIR != "$TEST_TMP"/* || $STATE_DIR != "$TEST_TMP"/* || $SSHD_CONFIG != "$TEST_TMP"/* || $SSHD_DIR != "$TEST_TMP"/* ]]; then
   printf 'FAIL\t测试路径没有改写到临时目录（LD_DIR=%s STATE_DIR=%s），已中止\t\n' "$LD_DIR" "$STATE_DIR"
   exit 1
 fi
@@ -432,3 +432,12 @@ xr_sbp() {
   xr_sb_src 0
 }
 eq "xr_sb_src：TCP、UDP（packet）会话都取到来源" $'@sb alice 1.2.3.4\n@sb bob 2001:db8::1\n.' "$(xr_run xr_sbp; echo .)"
+
+# ---------- sshd_config 的 Include
+inc_case() { printf "$1" >"$SSHD_CONFIG"; ensure_include >/dev/null 2>&1; cat "$SSHD_CONFIG"; echo .; }
+eq "ensure_include：镜像把密码选项写在 Include 前，Include 移到顶部且不重复" \
+  $'Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication yes\n# x\nPort 22\n.' \
+  "$(inc_case 'PasswordAuthentication yes\n# x\nInclude /etc/ssh/sshd_config.d/*.conf\nPort 22\n')"
+eq "ensure_include：Include 已是第一条指令时不动" $'# c\n\ninclude /etc/ssh/sshd_config.d/*.conf\nPort 22\n.' \
+  "$(inc_case '# c\n\ninclude /etc/ssh/sshd_config.d/*.conf\nPort 22\n')"
+eq "ensure_include：没有 Include 时加到顶部" $'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n.' "$(inc_case 'Port 22\n')"

@@ -440,11 +440,23 @@ sshd_bin() { command -v sshd 2>/dev/null || echo /usr/sbin/sshd; }
 sshd_get() { "$(sshd_bin)" -T 2>/dev/null | awk -v k="${1,,}" '$1==k{$1="";sub(/^ /,"");print;exit}'; }
 ssh_ports() { "$(sshd_bin)" -T 2>/dev/null | awk '$1=="port"{print $2}' | sort -un; }
 
+# Include 必须是 sshd_config 的第一条指令：同名选项首次出现生效，
+# 有的镜像在 Include 之前就写了 PasswordAuthentication yes，会压过 drop-in
 ensure_include() {
+  local re='^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf([[:space:]]|$)'
   mkdir -p "$SSHD_DIR"
-  if ! grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG"; then
-    sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' "$SSHD_CONFIG"
-    info "已在 sshd_config 顶部加入 Include sshd_config.d/*.conf"
+  if ! awk '!/^[[:space:]]*(#|$)/{print; exit}' "$SSHD_CONFIG" | grep -Eqi "$re"; then
+    if grep -Eqi "$re" "$SSHD_CONFIG"; then
+      sed -i -E "\\#$re#Id" "$SSHD_CONFIG"
+      info "已把 Include sshd_config.d/*.conf 移到 sshd_config 顶部"
+    else
+      info "已在 sshd_config 顶部加入 Include sshd_config.d/*.conf"
+    fi
+    if [[ -s $SSHD_CONFIG ]]; then
+      sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' "$SSHD_CONFIG"
+    else
+      echo 'Include /etc/ssh/sshd_config.d/*.conf' >"$SSHD_CONFIG"
+    fi
   fi
   if [[ ! -f $SSHD_DROPIN ]]; then
     cat >"$SSHD_DROPIN" <<'EOF'
