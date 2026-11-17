@@ -651,6 +651,100 @@ ${msg[$e]}🕐 $(fmt_time "$NOW")"; t=$?
   done
 }
 
+# ---------- 租用 IPv6 监控 ----------
+# 监控对象：本机上带源地址路由（ip -6 rule from 地址）的 /128 地址，商家租用的出口 IP 一般这样配置（v6_addrs）。
+#   地址变了：连续 2 次检查结果一致才报（商家程序同步时会短暂抖动）
+#   出网：每个地址 1 个小 ping（约 120 字节），不通再用 HTTP 试一次（ICMP 可能被挡）；连续 TG_V6_FAIL 次失败才报
+#   x-ui 出站 sendThrough 绑的 IPv6 不在本机上（地址换了，出站就发不出去）
+readonly V6_PROBE=2606:4700:4700::1111
+
+v6_probe() {  # v6_probe [源地址]
+  ping -6 -c1 -W3 -s8 ${1:+-I "$1"} "$V6_PROBE" &>/dev/null && return 0
+  curl -s -o /dev/null --connect-timeout 5 -m 8 ${1:+--interface "$1"} "http://[$V6_PROBE]/" 2>/dev/null
+}
+# v6_minus "A" "B"：A 里有、B 里没有的词，每行一个
+v6_minus() { awk -v b=" $2 " '{for (i = 1; i <= NF; i++) if (!index(b, " " $i " ")) print $i}' <<<"$1"; }
+# x-ui 出站绑定的 IPv6：每行「tag@地址」
+v6_binds() {
+  [[ -r ${XUI_DB:-} ]] && command -v sqlite3 >/dev/null || return 0
+  sqlite3 -readonly -cmd '.timeout 5000' "$XUI_DB" "SELECT json_extract(o.value, '\$.tag') || '@' || json_extract(o.value, '\$.sendThrough')
+    FROM settings s, json_each(s.value, '\$.outbounds') o WHERE s.key = 'xrayTemplateConfig' AND json_valid(s.value)
+    AND json_extract(o.value, '\$.sendThrough') LIKE '%:%';" 2>/dev/null
+}
+
+chk_v6() {
+  local cur all a k n fail=${TG_V6_FAIL:-3} lines bad="" up="" miss="" b gone back nat
+  cur=$(v6_addrs | paste -sd' ')
+  # 1. 地址变化
+  if [[ -z ${S[v6_set]+x} ]]; then
+    S[v6_set]=$cur
+  elif [[ $cur == "${S[v6_set]}" ]]; then
+    unset "S[v6_pend]"
+  elif [[ ${S[v6_pend]:-} != "#$cur" ]]; then
+    S[v6_pend]="#$cur"
+  else
+    lines=""
+    for a in $(v6_minus "${S[v6_set]}" "$cur"); do lines+="➖ \`$a\`"$'\n'; done
+    for a in $(v6_minus "$cur" "${S[v6_set]}"); do lines+="➕ \`$a\`"$'\n'; done
+    send "🔄 租用 IPv6 变化 · $(host)
+--
+${lines}📦 现有 $(wc -w <<<"$cur") 个
+--
+🕐 $(fmt_time "$NOW")" && { S[v6_set]=$cur; unset "S[v6_pend]"; }
+  fi
+  # 2. 出网（0 = 不探测）
+  if ((fail > 0)); then
+    for a in $cur; do
+      k=${a//:/_}
+      if v6_probe "$a"; then
+        S[v6f_$k]=0
+        [[ -n ${S[v6d_$k]:-} ]] && up+="$a "
+      else
+        n=$((${S[v6f_$k]:-0} + 1)); S[v6f_$k]=$n
+        ((n >= fail)) && [[ -z ${S[v6d_$k]:-} ]] && bad+="$a "
+      fi
+    done
+    if [[ -n $bad ]]; then
+      v6_probe && nat="正常" || nat="也不通"
+      lines=""; for a in $bad; do lines+="🌐 \`$a\`"$'\n'; done
+      send "🔴 租用 IPv6 出不了网 · $(host)
+--
+${lines}❌ 连续 $fail 次探测失败
+🏠 原生 IPv6 $nat
+--
+🕐 $(fmt_time "$NOW")" && for a in $bad; do S[v6d_${a//:/_}]=$((NOW - (fail - 1) * 300)); done
+    fi
+    if [[ -n $up ]]; then
+      lines=""; for a in $up; do lines+="🌐 \`$a\`　中断约 $(fmt_dur $((NOW - S[v6d_${a//:/_}])))"$'\n'; done
+      send "✅ 租用 IPv6 恢复出网 · $(host)
+--
+${lines%$'\n'}
+--
+🕐 $(fmt_time "$NOW")" && for a in $up; do unset "S[v6d_${a//:/_}]"; done
+    fi
+  fi
+  # 地址已不在（变化里报过）或不探测了：清掉计数
+  for k in "${!S[@]}"; do
+    [[ $k == v6[fd]_* ]] || continue
+    a=${k#v6?_}; a=${a//_/:}
+    ((fail > 0)) && [[ " $cur " == *" $a "* ]] || unset "S[$k]"
+  done
+  # 3. x-ui 出站绑定
+  all=" $(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | paste -sd' ') "
+  for b in $(v6_binds); do [[ $all == *" ${b#*@} "* ]] || miss+="$b "; done
+  miss=${miss% }
+  if [[ $miss != "${S[v6_miss]:-}" ]]; then
+    gone=$(v6_minus "$miss" "${S[v6_miss]:-}") back=$(v6_minus "${S[v6_miss]:-}" "$miss") lines=""
+    for b in $gone; do lines+="❌ \`${b%%@*}\` → \`${b#*@}\` 不在本机"$'\n'; done
+    for b in $back; do lines+="✅ \`${b%%@*}\` 已恢复"$'\n'; done
+    send "$([[ -n $gone ]] && echo "🟠 x-ui 出站绑定失效" || echo "✅ x-ui 出站绑定恢复") · $(host)
+--
+${lines%$'\n'}
+--
+🕐 $(fmt_time "$NOW")" && S[v6_miss]=$miss
+  fi
+}
+
 # 定时器入口：开了告警就全查；只开每日摘要时只累计流量
 check() {
   NOW=$(date +%s)
@@ -665,6 +759,7 @@ check() {
     tr_update
   fi
   [[ ${TG_XR:-0} == 1 ]] && chk_xray
+  [[ ${TG_V6:-0} == 1 ]] && chk_v6
   st_save
 }
 
@@ -831,6 +926,15 @@ status() {
         awk -F'\037' '{printf "    %-20s %6d %3d %4d %5d %6d %5d %4d %4d %5d  %s\n", $1, $2, $4, $3, $5, $6, $7, $11, $13, $15, $8}'
     fi
   fi
+  if [[ ${TG_V6:-0} == 1 ]]; then
+    local a k
+    echo "租用 IPv6（连续 ${TG_V6_FAIL:-3} 次出不了网才通知，0 为不探测）："
+    for a in $(v6_addrs); do
+      k=${a//:/_}
+      echo "  $a　$([[ -n ${S[v6d_$k]:-} ]] && echo 不通 || echo "正常")$( ((${S[v6f_$k]:-0} > 0)) && echo "，连续失败 ${S[v6f_$k]} 次")"
+    done
+    [[ -n ${S[v6_miss]:-} ]] && echo "  x-ui 出站绑定失效：${S[v6_miss]}"
+  fi
 }
 
 # ---------- 开机 / 关机 ----------
@@ -879,7 +983,7 @@ main() {
   . "$CONF"
   # 手改配置写错的数字按 0（不查）处理，不能让算术报错中止整次检查（状态就存不下来了）
   local v
-  for v in TG_XR_DST TG_XR_PORTS TG_XR_BLOCK TG_XR_SRC TG_XR_GB TG_XR_VPORTS TG_XR_SWEEP TG_XR_BRUTE TG_QUOTA_GB; do
+  for v in TG_XR_DST TG_XR_PORTS TG_XR_BLOCK TG_XR_SRC TG_XR_GB TG_XR_VPORTS TG_XR_SWEEP TG_XR_BRUTE TG_QUOTA_GB TG_V6_FAIL; do
     [[ -z ${!v+x} ]] && continue
     if [[ ${!v} =~ ^[0-9]{1,12}$ ]]; then printf -v "$v" '%d' "$((10#${!v}))"; else printf -v "$v" 0; fi
   done

@@ -497,6 +497,44 @@ xr_sbp() {
 }
 eq "xr_sb_src：TCP、UDP（packet）会话都取到来源" $'@sb alice 1.2.3.4\n@sb bob 2001:db8::1\n.' "$(xr_run xr_sbp; echo .)"
 
+# ---------- 租用 IPv6 监控（notify-agent 的 chk_v6，单独从模板取出来测）
+v6_lib=$TEST_TMP/v6-lib.sh
+awk '/^(v6_[a-z_]+|chk_v6)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh >"$v6_lib"
+# v6_sim 步骤...：子 shell 里依次跑 chk_v6，每步「ADDRS|DOWN|ALL|BINDS|SENDOK」，输出每步发出的消息标题（无则 -）
+# shellcheck disable=SC1090,SC2329
+v6_sim() (
+  unset -f S; declare -A S=(); NOW=1700000000 TG_TZ=UTC TG_V6_FAIL=${FAIL:-3}
+  . "$v6_lib"
+  host() { echo h; }; fmt_time() { echo t; }; fmt_dur() { echo "$(($1 / 60))m"; }
+  v6_addrs() { printf '%s\n' $ADDRS; }
+  v6_probe() { [[ -z ${1:-} || " $DOWN " != *" $1 "* ]]; }
+  v6_binds() { printf '%s\n' $BINDS; }
+  ip() { local a; for a in $ALL; do echo "2: eth0 inet6 $a/128 scope global"; done; }
+  send() { out+="${1%%$'\n'*}"; local l; while read -r l; do [[ $l == [➖➕❌🌐]* ]] && out+=" ${l//\`/}"; done <<<"$1"; [[ $SENDOK == 1 ]]; }
+  local step out
+  for step in "$@"; do
+    IFS='|' read -r ADDRS DOWN ALL BINDS SENDOK <<<"$step"
+    : "${ALL:=$ADDRS}" "${SENDOK:=1}"
+    out=""; chk_v6; echo "${out:--}"; NOW=$((NOW + 300))
+  done
+)
+A=2001:db8::a B=2001:db8::b C=2001:db8::c
+eq "chk_v6：首次只记下地址；变化连续 2 次一致才报" \
+  $'-\n-\n🔄 租用 IPv6 变化 · h ➖ '"$B"' ➕ '"$C"$'\n-' \
+  "$(v6_sim "$A $B" "$A $C" "$A $C" "$A $C")"
+eq "chk_v6：变化中途又变回去不报" $'-\n-\n-\n-' "$(v6_sim "$A $B" "$A $C" "$A $B" "$A $B")"
+eq "chk_v6：连续 3 次不通才报，只报一次，恢复时报" \
+  $'-\n-\n🔴 租用 IPv6 出不了网 · h 🌐 '"$A"$' ❌ 连续 3 次探测失败\n-\n✅ 租用 IPv6 恢复出网 · h 🌐 '"$A"'　中断约 20m' \
+  "$(v6_sim "$A|$A" "$A|$A" "$A|$A" "$A|$A" "$A")"
+eq "chk_v6：中间通一次计数清零" $'-\n-\n-\n-' "$(v6_sim "$A|$A" "$A|$A" "$A" "$A|$A")"
+r="🔴 租用 IPv6 出不了网 · h 🌐 $A ❌ 连续 2 次探测失败"
+eq "chk_v6：发送失败下次重发，成功后不再发" $'-\n'"$r"$'\n'"$r"$'\n'"$r"$'\n-' \
+  "$(FAIL=2 v6_sim "$A|$A" "$A|$A|||0" "$A|$A|||0" "$A|$A" "$A|$A")"
+eq "chk_v6：TG_V6_FAIL=0 不探测" $'-\n-\n-' "$(FAIL=0 v6_sim "$A|$A" "$A|$A" "$A|$A")"
+eq "chk_v6：x-ui 出站绑的地址不在本机报一次，回来报恢复" \
+  $'🟠 x-ui 出站绑定失效 · h ❌ att-2 → '"$C"$' 不在本机\n-\n✅ x-ui 出站绑定恢复 · h' \
+  "$(v6_sim "$A||$A|att-1@$A att-2@$C" "$A||$A|att-1@$A att-2@$C" "$A||$A $C|att-1@$A att-2@$C")"
+
 # ---------- sshd_config 的 Include
 inc_case() { printf "$1" >"$SSHD_CONFIG"; ensure_include >/dev/null 2>&1; cat "$SSHD_CONFIG"; echo .; }
 eq "ensure_include：镜像把密码选项写在 Include 前，Include 移到顶部且不重复" \

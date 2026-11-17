@@ -1713,6 +1713,7 @@ notify_load() {
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=4 TG_XR_GB=10
   TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200 TG_XR_TRUST=""
+  TG_V6=0 TG_V6_FAIL=3
   # shellcheck disable=SC1090
   [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
 }
@@ -1723,7 +1724,8 @@ notify_save() {
     "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
    printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\nTG_XR_TRUST=%q\n' \
     "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
-    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF")
+    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF"
+   printf 'TG_V6=%q\nTG_V6_FAIL=%q\n' "$TG_V6" "$TG_V6_FAIL" >>"$NOTIFY_CONF")
   chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
 }
 
@@ -1739,7 +1741,7 @@ notify_helper() {
   echo '# 由 v（server-harden） 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
   printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\nXUI_DB=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE" "$XUI_DB"
   # 与主脚本共用：日志读取、服务状态
-  declare -f has_systemd syslog_files ssh_log svc_logs
+  declare -f has_systemd syslog_files ssh_log svc_logs v6_addrs
   cat <<'__TPL__'
 set -u
 umask 077
@@ -2394,6 +2396,100 @@ ${msg[$e]}🕐 $(fmt_time "$NOW")"; t=$?
   done
 }
 
+# ---------- 租用 IPv6 监控 ----------
+# 监控对象：本机上带源地址路由（ip -6 rule from 地址）的 /128 地址，商家租用的出口 IP 一般这样配置（v6_addrs）。
+#   地址变了：连续 2 次检查结果一致才报（商家程序同步时会短暂抖动）
+#   出网：每个地址 1 个小 ping（约 120 字节），不通再用 HTTP 试一次（ICMP 可能被挡）；连续 TG_V6_FAIL 次失败才报
+#   x-ui 出站 sendThrough 绑的 IPv6 不在本机上（地址换了，出站就发不出去）
+readonly V6_PROBE=2606:4700:4700::1111
+
+v6_probe() {  # v6_probe [源地址]
+  ping -6 -c1 -W3 -s8 ${1:+-I "$1"} "$V6_PROBE" &>/dev/null && return 0
+  curl -s -o /dev/null --connect-timeout 5 -m 8 ${1:+--interface "$1"} "http://[$V6_PROBE]/" 2>/dev/null
+}
+# v6_minus "A" "B"：A 里有、B 里没有的词，每行一个
+v6_minus() { awk -v b=" $2 " '{for (i = 1; i <= NF; i++) if (!index(b, " " $i " ")) print $i}' <<<"$1"; }
+# x-ui 出站绑定的 IPv6：每行「tag@地址」
+v6_binds() {
+  [[ -r ${XUI_DB:-} ]] && command -v sqlite3 >/dev/null || return 0
+  sqlite3 -readonly -cmd '.timeout 5000' "$XUI_DB" "SELECT json_extract(o.value, '\$.tag') || '@' || json_extract(o.value, '\$.sendThrough')
+    FROM settings s, json_each(s.value, '\$.outbounds') o WHERE s.key = 'xrayTemplateConfig' AND json_valid(s.value)
+    AND json_extract(o.value, '\$.sendThrough') LIKE '%:%';" 2>/dev/null
+}
+
+chk_v6() {
+  local cur all a k n fail=${TG_V6_FAIL:-3} lines bad="" up="" miss="" b gone back nat
+  cur=$(v6_addrs | paste -sd' ')
+  # 1. 地址变化
+  if [[ -z ${S[v6_set]+x} ]]; then
+    S[v6_set]=$cur
+  elif [[ $cur == "${S[v6_set]}" ]]; then
+    unset "S[v6_pend]"
+  elif [[ ${S[v6_pend]:-} != "#$cur" ]]; then
+    S[v6_pend]="#$cur"
+  else
+    lines=""
+    for a in $(v6_minus "${S[v6_set]}" "$cur"); do lines+="➖ \`$a\`"$'\n'; done
+    for a in $(v6_minus "$cur" "${S[v6_set]}"); do lines+="➕ \`$a\`"$'\n'; done
+    send "🔄 租用 IPv6 变化 · $(host)
+--
+${lines}📦 现有 $(wc -w <<<"$cur") 个
+--
+🕐 $(fmt_time "$NOW")" && { S[v6_set]=$cur; unset "S[v6_pend]"; }
+  fi
+  # 2. 出网（0 = 不探测）
+  if ((fail > 0)); then
+    for a in $cur; do
+      k=${a//:/_}
+      if v6_probe "$a"; then
+        S[v6f_$k]=0
+        [[ -n ${S[v6d_$k]:-} ]] && up+="$a "
+      else
+        n=$((${S[v6f_$k]:-0} + 1)); S[v6f_$k]=$n
+        ((n >= fail)) && [[ -z ${S[v6d_$k]:-} ]] && bad+="$a "
+      fi
+    done
+    if [[ -n $bad ]]; then
+      v6_probe && nat="正常" || nat="也不通"
+      lines=""; for a in $bad; do lines+="🌐 \`$a\`"$'\n'; done
+      send "🔴 租用 IPv6 出不了网 · $(host)
+--
+${lines}❌ 连续 $fail 次探测失败
+🏠 原生 IPv6 $nat
+--
+🕐 $(fmt_time "$NOW")" && for a in $bad; do S[v6d_${a//:/_}]=$((NOW - (fail - 1) * 300)); done
+    fi
+    if [[ -n $up ]]; then
+      lines=""; for a in $up; do lines+="🌐 \`$a\`　中断约 $(fmt_dur $((NOW - S[v6d_${a//:/_}])))"$'\n'; done
+      send "✅ 租用 IPv6 恢复出网 · $(host)
+--
+${lines%$'\n'}
+--
+🕐 $(fmt_time "$NOW")" && for a in $up; do unset "S[v6d_${a//:/_}]"; done
+    fi
+  fi
+  # 地址已不在（变化里报过）或不探测了：清掉计数
+  for k in "${!S[@]}"; do
+    [[ $k == v6[fd]_* ]] || continue
+    a=${k#v6?_}; a=${a//_/:}
+    ((fail > 0)) && [[ " $cur " == *" $a "* ]] || unset "S[$k]"
+  done
+  # 3. x-ui 出站绑定
+  all=" $(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | paste -sd' ') "
+  for b in $(v6_binds); do [[ $all == *" ${b#*@} "* ]] || miss+="$b "; done
+  miss=${miss% }
+  if [[ $miss != "${S[v6_miss]:-}" ]]; then
+    gone=$(v6_minus "$miss" "${S[v6_miss]:-}") back=$(v6_minus "${S[v6_miss]:-}" "$miss") lines=""
+    for b in $gone; do lines+="❌ \`${b%%@*}\` → \`${b#*@}\` 不在本机"$'\n'; done
+    for b in $back; do lines+="✅ \`${b%%@*}\` 已恢复"$'\n'; done
+    send "$([[ -n $gone ]] && echo "🟠 x-ui 出站绑定失效" || echo "✅ x-ui 出站绑定恢复") · $(host)
+--
+${lines%$'\n'}
+--
+🕐 $(fmt_time "$NOW")" && S[v6_miss]=$miss
+  fi
+}
+
 # 定时器入口：开了告警就全查；只开每日摘要时只累计流量
 check() {
   NOW=$(date +%s)
@@ -2408,6 +2504,7 @@ check() {
     tr_update
   fi
   [[ ${TG_XR:-0} == 1 ]] && chk_xray
+  [[ ${TG_V6:-0} == 1 ]] && chk_v6
   st_save
 }
 
@@ -2574,6 +2671,15 @@ status() {
         awk -F'\037' '{printf "    %-20s %6d %3d %4d %5d %6d %5d %4d %4d %5d  %s\n", $1, $2, $4, $3, $5, $6, $7, $11, $13, $15, $8}'
     fi
   fi
+  if [[ ${TG_V6:-0} == 1 ]]; then
+    local a k
+    echo "租用 IPv6（连续 ${TG_V6_FAIL:-3} 次出不了网才通知，0 为不探测）："
+    for a in $(v6_addrs); do
+      k=${a//:/_}
+      echo "  $a　$([[ -n ${S[v6d_$k]:-} ]] && echo 不通 || echo "正常")$( ((${S[v6f_$k]:-0} > 0)) && echo "，连续失败 ${S[v6f_$k]} 次")"
+    done
+    [[ -n ${S[v6_miss]:-} ]] && echo "  x-ui 出站绑定失效：${S[v6_miss]}"
+  fi
 }
 
 # ---------- 开机 / 关机 ----------
@@ -2622,7 +2728,7 @@ main() {
   . "$CONF"
   # 手改配置写错的数字按 0（不查）处理，不能让算术报错中止整次检查（状态就存不下来了）
   local v
-  for v in TG_XR_DST TG_XR_PORTS TG_XR_BLOCK TG_XR_SRC TG_XR_GB TG_XR_VPORTS TG_XR_SWEEP TG_XR_BRUTE TG_QUOTA_GB; do
+  for v in TG_XR_DST TG_XR_PORTS TG_XR_BLOCK TG_XR_SRC TG_XR_GB TG_XR_VPORTS TG_XR_SWEEP TG_XR_BRUTE TG_QUOTA_GB TG_V6_FAIL; do
     [[ -z ${!v+x} ]] && continue
     if [[ ${!v} =~ ^[0-9]{1,12}$ ]]; then printf -v "$v" '%d' "$((10#${!v}))"; else printf -v "$v" 0; fi
   done
@@ -2787,7 +2893,7 @@ notify_apply() {
   if ! has_systemd; then
     has_openrc || return 0
     # 只开每日摘要时，5 分钟任务只负责累计流量
-    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 ]]; then
+    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 ]]; then
       cron_set notify-check "*/5 * * * * nice -n 19 $NOTIFY_SCRIPT check >/dev/null 2>&1"
     else
       cron_set notify-check ""
@@ -2813,7 +2919,7 @@ notify_apply() {
   notify_units
   systemctl daemon-reload
   # 只开每日摘要时，5 分钟定时器只负责累计流量
-  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 ]]; then
+  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 ]]; then
     systemctl enable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
   else
     systemctl disable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
@@ -3023,6 +3129,31 @@ EOF
   TG_XR=1
 }
 
+# ---- 租用 IPv6 ----
+# 带源地址路由（ip -6 rule from 地址）的本机 /128 地址，商家租用的出口 IP 一般这样配置；与通知脚本共用
+v6_addrs() {
+  local r
+  r=$(ip -6 rule show 2>/dev/null | awk '$2 == "from" && $3 ~ /:/ && $3 !~ /\// {print $3}')
+  [[ -n $r ]] || return 0
+  ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | grep -xF "$r" | sort -u
+}
+
+notify_ask_v6() {
+  local list
+  list=$(v6_addrs)
+  if [[ -z $list ]]; then
+    warn "没有检测到租用 IPv6（带源地址路由的 /128 地址）"
+    [[ $TG_V6 == 1 ]] && confirm "关闭租用 IPv6 监控？" Y && TG_V6=0
+    return 0
+  fi
+  info "检测到 $(grep -c . <<<"$list") 个："
+  sed 's/^/    /' <<<"$list"
+  echo "  每 5 分钟检查：地址变化、能否出网、x-ui 出站绑定的地址是否还在"
+  if ! confirm "开启租用 IPv6 监控？" Y; then TG_V6=0; return 0; fi
+  notify_ask_num TG_V6_FAIL "连续几次出不了网才通知（0 不探测）" || return 1
+  TG_V6=1
+}
+
 notify_show() {
   notify_load
   if ! notify_enabled; then info "未启用"; return; fi
@@ -3032,6 +3163,7 @@ notify_show() {
   info "开机：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
   info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
   xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
+  [[ $TG_V6 == 1 ]] && info "租用 IPv6：开，$(v6_addrs | grep -c .) 个"
 }
 
 notify_menu() {
@@ -3054,6 +3186,7 @@ notify_menu() {
     confirm "开启开机通知？" Y && TG_BOOT=1
     notify_ask_daily || return 1
     if xui_installed; then notify_ask_xray || return 1; fi
+    [[ -n $(v6_addrs) ]] && { notify_ask_v6 || return 1; }
     notify_save
     notify_apply
     ok "已启用"
@@ -3072,6 +3205,7 @@ notify_menu() {
   ui_item 9 "监控状态"
   ui_item 10 "全部停用"
   ui_item 11 "滥用监控（3x-ui）"
+  ui_item 12 "租用 IPv6 监控"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
@@ -3097,6 +3231,7 @@ notify_menu() {
     9) "$NOTIFY_SCRIPT" status; return ;;
     10) confirm "停用全部通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
     11) notify_ask_xray || return 1 ;;
+    12) notify_ask_v6 || return 1 ;;
     *) return ;;
   esac
   notify_save

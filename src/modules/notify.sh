@@ -15,6 +15,7 @@ notify_load() {
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=4 TG_XR_GB=10
   TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200 TG_XR_TRUST=""
+  TG_V6=0 TG_V6_FAIL=3
   # shellcheck disable=SC1090
   [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
 }
@@ -25,7 +26,8 @@ notify_save() {
     "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
    printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\nTG_XR_TRUST=%q\n' \
     "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
-    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF")
+    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF"
+   printf 'TG_V6=%q\nTG_V6_FAIL=%q\n' "$TG_V6" "$TG_V6_FAIL" >>"$NOTIFY_CONF")
   chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
 }
 
@@ -41,7 +43,7 @@ notify_helper() {
   echo '# 由 v（server-harden） 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
   printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\nXUI_DB=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE" "$XUI_DB"
   # 与主脚本共用：日志读取、服务状态
-  declare -f has_systemd syslog_files ssh_log svc_logs
+  declare -f has_systemd syslog_files ssh_log svc_logs v6_addrs
   cat <<'__TPL__'
 #@embed templates/notify-agent.sh
 __TPL__
@@ -176,7 +178,7 @@ notify_apply() {
   if ! has_systemd; then
     has_openrc || return 0
     # 只开每日摘要时，5 分钟任务只负责累计流量
-    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 ]]; then
+    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 ]]; then
       cron_set notify-check "*/5 * * * * nice -n 19 $NOTIFY_SCRIPT check >/dev/null 2>&1"
     else
       cron_set notify-check ""
@@ -202,7 +204,7 @@ notify_apply() {
   notify_units
   systemctl daemon-reload
   # 只开每日摘要时，5 分钟定时器只负责累计流量
-  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 ]]; then
+  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 ]]; then
     systemctl enable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
   else
     systemctl disable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
@@ -412,6 +414,31 @@ EOF
   TG_XR=1
 }
 
+# ---- 租用 IPv6 ----
+# 带源地址路由（ip -6 rule from 地址）的本机 /128 地址，商家租用的出口 IP 一般这样配置；与通知脚本共用
+v6_addrs() {
+  local r
+  r=$(ip -6 rule show 2>/dev/null | awk '$2 == "from" && $3 ~ /:/ && $3 !~ /\// {print $3}')
+  [[ -n $r ]] || return 0
+  ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | grep -xF "$r" | sort -u
+}
+
+notify_ask_v6() {
+  local list
+  list=$(v6_addrs)
+  if [[ -z $list ]]; then
+    warn "没有检测到租用 IPv6（带源地址路由的 /128 地址）"
+    [[ $TG_V6 == 1 ]] && confirm "关闭租用 IPv6 监控？" Y && TG_V6=0
+    return 0
+  fi
+  info "检测到 $(grep -c . <<<"$list") 个："
+  sed 's/^/    /' <<<"$list"
+  echo "  每 5 分钟检查：地址变化、能否出网、x-ui 出站绑定的地址是否还在"
+  if ! confirm "开启租用 IPv6 监控？" Y; then TG_V6=0; return 0; fi
+  notify_ask_num TG_V6_FAIL "连续几次出不了网才通知（0 不探测）" || return 1
+  TG_V6=1
+}
+
 notify_show() {
   notify_load
   if ! notify_enabled; then info "未启用"; return; fi
@@ -421,6 +448,7 @@ notify_show() {
   info "开机：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
   info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
   xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
+  [[ $TG_V6 == 1 ]] && info "租用 IPv6：开，$(v6_addrs | grep -c .) 个"
 }
 
 notify_menu() {
@@ -443,6 +471,7 @@ notify_menu() {
     confirm "开启开机通知？" Y && TG_BOOT=1
     notify_ask_daily || return 1
     if xui_installed; then notify_ask_xray || return 1; fi
+    [[ -n $(v6_addrs) ]] && { notify_ask_v6 || return 1; }
     notify_save
     notify_apply
     ok "已启用"
@@ -461,6 +490,7 @@ notify_menu() {
   ui_item 9 "监控状态"
   ui_item 10 "全部停用"
   ui_item 11 "滥用监控（3x-ui）"
+  ui_item 12 "租用 IPv6 监控"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
@@ -486,6 +516,7 @@ notify_menu() {
     9) "$NOTIFY_SCRIPT" status; return ;;
     10) confirm "停用全部通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
     11) notify_ask_xray || return 1 ;;
+    12) notify_ask_v6 || return 1 ;;
     *) return ;;
   esac
   notify_save
