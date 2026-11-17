@@ -61,6 +61,70 @@ for bad in "vless://x@1.2.3.4:1" "ss://garbage" "ss://bWV0aG9kOnB3@1.2.3.4:99999
   ld_parse_ss "$bad" && F "ss:// 拒绝 $bad" "应拒绝" || T "ss:// 拒绝 $bad"
 done
 
+# ---------- UFW 按监听端口同步
+ss_out='tcp   LISTEN 0      4096               *:443              *:*    users:(("xray-linux-amd6",pid=11,fd=3))
+tcp   LISTEN 0      511          0.0.0.0:80         0.0.0.0:*    users:(("nginx",pid=12,fd=6))
+tcp   LISTEN 0      511             [::]:80            [::]:*    users:(("nginx",pid=12,fd=7))
+tcp   LISTEN 0      511          0.0.0.0:28443      0.0.0.0:*    users:(("nginx",pid=12,fd=8))
+tcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    users:(("sshd",pid=1,fd=3))
+tcp   LISTEN 0      4096       127.0.0.1:2053       0.0.0.0:*    users:(("x-ui",pid=9,fd=8))
+tcp   LISTEN 0      4096               *:2096             *:*    users:(("x-ui",pid=9,fd=9))
+tcp   LISTEN 0      4096               *:9999             *:*    users:(("x-ui",pid=9,fd=10))
+tcp   LISTEN 0      4096           [::1]:62789          [::]:*    users:(("xray-linux-amd6",pid=11,fd=4))
+tcp   LISTEN 0      4096               *:30001            *:*    users:(("sing-box",pid=20,fd=3))
+udp   UNCONN 0      0                  *:30001            *:*    users:(("sing-box",pid=20,fd=4))
+udp   UNCONN 0      0                  *:40004            *:*    users:(("sing-box",pid=20,fd=5))
+udp   UNCONN 0      0                  *:45678            *:*    users:(("sing-box",pid=20,fd=6))
+udp   UNCONN 0      0                  *:51820            *:*
+udp   UNCONN 0      0      127.0.0.53%lo:53           0.0.0.0:*    users:(("systemd-resolve",pid=5,fd=13))
+udp   UNCONN 0      0      0.0.0.0%eth0:68           0.0.0.0:*    users:(("systemd-network",pid=4,fd=15))
+udp   UNCONN 0      0    [fe80::1%eth0]:546            [::]:*    users:(("systemd-network",pid=4,fd=16))
+tcp   LISTEN 0      4096         0.0.0.0:111        0.0.0.0:*    users:(("rpcbind",pid=3,fd=4),("systemd",pid=1,fd=40))
+tcp   LISTEN 0      4096         0.0.0.0:3306       0.0.0.0:*    users:(("mariadbd",pid=30,fd=20))
+tcp   LISTEN 0      4096       10.144.0.1:8080      0.0.0.0:*    users:(("python3",pid=31,fd=3))'
+eq "ufw_parse_ss：去掉回环、链路本地、跳过的地址，同端口只留一行" \
+  "$(printf '%s\t%s\t%s\n' tcp 443 xray-linux-amd6 tcp 80 nginx tcp 28443 nginx tcp 22 sshd tcp 2096 x-ui tcp 9999 x-ui \
+    tcp 30001 sing-box udp 30001 sing-box udp 40004 sing-box udp 45678 sing-box udp 51820 '?' udp 68 systemd-network \
+    tcp 111 rpcbind tcp 3306 mariadbd)" \
+  "$(ufw_parse_ss "10.144.0.1 1.1.1.1" <<<"$ss_out")"
+added="Added user rules (see 'ufw status' for running firewall):
+ufw allow 22/tcp comment 'SSH (server-harden)'
+ufw allow 80/tcp comment 'HTTP (server-harden)'
+ufw allow 443
+ufw allow 8443/tcp
+ufw allow 30001/tcp comment 'Landing proxy (server-harden)'
+ufw allow 50000:50100/udp
+ufw allow from 203.0.113.0/24 to any port 7000 proto tcp comment 'Landing proxy (server-harden)'
+ufw allow from 198.51.100.1 to any port 3306 proto tcp
+ufw limit 2222/tcp
+ufw deny 9999
+ufw allow in on easytier comment 'EasyTier (server-harden)'
+ufw allow OpenSSH
+ufw route allow proto tcp from any to any port 8080
+ufw allow out 53
+ufw allow from 192.0.2.9
+ufw allow 1000,2000/tcp"
+eq "ufw_parse_rules：只取目标端口入站规则" \
+  "$(printf '%s\t%s\t%s\t%s\t%s\n' allow 22 tcp 'allow 22/tcp' 'SSH (server-harden)' allow 80 tcp 'allow 80/tcp' 'HTTP (server-harden)' \
+    allow 443 any 'allow 443' '' allow 8443 tcp 'allow 8443/tcp' '' allow 30001 tcp 'allow 30001/tcp' 'Landing proxy (server-harden)' \
+    allow 50000:50100 udp 'allow 50000:50100/udp' '' \
+    allow 7000 tcp 'allow from 203.0.113.0/24 to any port 7000 proto tcp' 'Landing proxy (server-harden)' \
+    allow 3306 tcp 'allow from 198.51.100.1 to any port 3306 proto tcp' '' limit 2222 tcp 'limit 2222/tcp' '' \
+    deny 9999 any 'deny 9999' '' allow 1000,2000 tcp 'allow 1000,2000/tcp' '')" \
+  "$(ufw_parse_rules <<<"$added")"
+ufw_parse_ss "10.144.0.1" <<<"$ss_out" >"$TEST_TMP/listen"
+ufw_parse_rules <<<"$added" >"$TEST_TMP/rules"
+eq "ufw_sync_plan：放行在用端口、删除无服务的放行规则" \
+  "$(printf '%s\t%s\t%s\n' del 'allow 8443/tcp' '' del 'allow 50000:50100/udp' '' \
+    del 'allow from 203.0.113.0/24 to any port 7000 proto tcp' 'Landing proxy (server-harden)' del 'allow 1000,2000/tcp' '' \
+    add 28443/tcp nginx add 2096/tcp x-ui add 30001/udp sing-box add 40004/udp sing-box add 51820/udp '?')" \
+  "$(ufw_sync_plan "$TEST_TMP/listen" "$TEST_TMP/rules" "80 443 22" "40004 51820" 32768 60999 2096)"
+: >"$TEST_TMP/empty"
+eq "ufw_sync_plan：没有规则时只放行" "add	22/tcp	sshd" \
+  "$(ufw_sync_plan <(printf 'tcp\t22\tsshd\n') "$TEST_TMP/empty" "22" "" 32768 60999 "")"
+eq "ufw_sync_plan：没有监听时不删 80 / 443 / SSH" "del	allow 8443/tcp	" \
+  "$(ufw_sync_plan "$TEST_TMP/empty" <(printf 'allow\t80\ttcp\tallow 80/tcp\t\nallow\t443\tany\tallow 443\t\nallow\t22\ttcp\tallow 22/tcp\t\nallow\t8443\ttcp\tallow 8443/tcp\t\n') "80 443 22" "" 32768 60999 "")"
+
 # ---------- 菜单注册表
 nums=() flags=() bad=""
 while IFS='|' read -r num flag fn label help; do

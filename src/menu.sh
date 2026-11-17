@@ -20,6 +20,7 @@ menu_items() {
 9||f2b_manage|Fail2ban 管理|
 10||setup_ufw|UFW 防火墙|
 11||ufw_manage|UFW 规则管理|
+|--ufw-sync|ufw_sync||按监听端口同步 UFW 规则
 12||setup_docker_ufw|Docker 与 UFW|
 13||setup_auto_updates|自动安全更新|
 14||setup_sysctl|内核参数加固|
