@@ -17,6 +17,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 - **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要、3x-ui 代理用户滥用（扫描、BT / 邮件、共享、流量）
 - **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、分流（[规则生成器](https://sh.vauntlek.cc/route)）
 - **3x-ui** — Reality（可带伪装站 + 订阅，也可只填 Reality 目标域名）；拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿），规则库每周自动更新
+- **S-UI** — sing-box 面板，流程同 3x-ui（可带伪装站 + 订阅）；订阅带分流规则（国内直连、广告拦截），拦截 BT、25 端口、内网；和 3x-ui 二选一
 - **EasyTier** — 私有组网 / 中继
 - **其它** — Swap、日志大小上限、IPv6 管理、重装 Debian 13
 

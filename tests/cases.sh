@@ -137,7 +137,7 @@ done < <(menu_items)
 eq "菜单：入口函数都存在" "" "$bad"
 eq "菜单：编号不重复" "" "$(printf '%s\n' "${nums[@]}" | sort | uniq -d)"
 eq "菜单：直达参数不重复" "" "$(printf '%s\n' "${flags[@]}" | sort | uniq -d)"
-eq "菜单：编号 1-28 连续" "$(seq 1 28 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
+eq "菜单：编号 1-29 连续" "$(seq 1 29 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
 eq "menu_lookup 编号" "bbr_menu" "$(menu_lookup 16)"
 eq "menu_lookup 参数" "cli_relay" "$(menu_lookup --relay)"
 menu_lookup 99 >/dev/null && F "menu_lookup 未知编号" "应失败" || T "menu_lookup 未知编号"
@@ -164,7 +164,7 @@ for c in 120 80 60 40; do
   cols_n=1; ((c >= 80)) && cols_n=2
   eq "菜单 ${c} 列：没有超宽的行" "" "$over"
   eq "菜单 ${c} 列：分组线右端对齐（${cols_n} 列）" "$cols_n" "$(printf '%s\n' "${ends[@]}" | sort -u | wc -l)"
-  eq "菜单 ${c} 列：28 项都在" "28" "$(grep -oE '(^| )[0-9]{1,2}  [^ ]' <<<"$out" | wc -l)"
+  eq "菜单 ${c} 列：29 项都在" "29" "$(grep -oE '(^| )[0-9]{1,2}  [^ ]' <<<"$out" | wc -l)"
 done
 
 # ---------- 落地机：sing-box 配置、客户端输出、端口跳跃规则
@@ -581,3 +581,28 @@ eq "ensure_include：镜像把密码选项写在 Include 前，Include 移到顶
 eq "ensure_include：Include 已是第一条指令时不动" $'# c\n\ninclude /etc/ssh/sshd_config.d/*.conf\nPort 22\n.' \
   "$(inc_case '# c\n\ninclude /etc/ssh/sshd_config.d/*.conf\nPort 22\n')"
 eq "ensure_include：没有 Include 时加到顶部" $'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n.' "$(inc_case 'Port 22\n')"
+
+# ---------- S-UI
+cfg='{"log":{"level":"info"},"route":{"rules":[{"action":"sniff"},{"protocol":["dns"],"action":"hijack-dns"},{"domain":["x.com"],"outbound":"direct"}]}}'
+on=$(sui_rules_json "$cfg" on)
+eq "S-UI 拦截规则：插在 sniff / hijack-dns 之后" "sniff hijack-dns reject reject resolve reject reject direct" \
+  "$(jq -r '[.route.rules[] | .action // .outbound] | join(" ")' <<<"$on")"
+eq "S-UI 拦截规则：重复开启不重复添加" "$on" "$(sui_rules_json "$on" on)"
+eq "S-UI 拦截规则：关闭后还原" "$(jq -c . <<<"$cfg")" "$(sui_rules_json "$on" off)"
+sui_rules_has "$on" && ! sui_rules_has "$cfg" && T "S-UI 拦截规则：开启状态识别" || F "S-UI 拦截规则：开启状态识别"
+jq -e . >/dev/null <<<"$(tpl_sui_sub_singbox)" && T "S-UI 订阅模板：sing-box JSON 合法" || F "S-UI 订阅模板：sing-box JSON 合法"
+# 按 S-UI 的 addOthers 拼出客户端配置再 check（订阅要求客户端 ≥ 1.14）
+if [[ -n ${SB:-} && -x $SB ]]; then
+  jq '{log, dns, experimental, http_clients,
+       inbounds: [{type: "mixed", listen: "127.0.0.1", listen_port: 2080}],
+       outbounds: [{type: "selector", tag: "proxy", outbounds: ["direct"]}, {type: "direct", tag: "direct"}],
+       route: {rules, rule_set, final, default_domain_resolver, default_http_client, auto_detect_interface: true}}' \
+    <<<"$(tpl_sui_sub_singbox)" >"$TEST_TMP/sui-sub.json"
+  if out=$("$SB" check -c "$TEST_TMP/sui-sub.json" 2>&1); then T "S-UI 订阅模板：sing-box check"; else F "S-UI 订阅模板：sing-box check" "$out"; fi
+  sb_srv=$(sui_rules_json '{"log":{"level":"info"},"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2081}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[{"action":"sniff"},{"protocol":["dns"],"action":"hijack-dns"}]}}' on)
+  printf '%s' "$sb_srv" >"$TEST_TMP/sui-srv.json"
+  if out=$("$SB" check -c "$TEST_TMP/sui-srv.json" 2>&1); then T "S-UI 拦截规则：sing-box check"; else F "S-UI 拦截规则：sing-box check" "$out"; fi
+else
+  S "S-UI 订阅模板 / 拦截规则：sing-box check（没有 sing-box）"
+fi
+grep -q '^  - MATCH,Proxy$' <<<"$(tpl_sui_sub_clash)" && T "S-UI 订阅模板：Clash 兜底走 Proxy" || F "S-UI 订阅模板：Clash 兜底走 Proxy"

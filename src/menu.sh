@@ -30,6 +30,7 @@ menu_items() {
 17|--ipv6|ipv6_menu|IPv4 / IPv6 管理|IPv4 优先 / IPv6 管理
 18|--easytier|easytier_menu|EasyTier 组网|EasyTier 组网
 19|--xui|xui_menu|3x-ui|3x-ui 面板
+29|--sui|sui_menu|S-UI|S-UI 面板（sing-box）
 20||landing_menu|落地 / 直连 / 中转节点|
 |--landing|cli_landing||节点管理，同 v nat
 |--landing-info|cli_landing_info||打印节点链接，同 v nat --info

@@ -299,7 +299,7 @@ ${XUI_SUB_PUB:+    listen $XUI_SUB_PUB ssl$http2_listen;
     index index.html;
     error_page 404 /404.html;
 
-    # 3x-ui 订阅（通用；Clash / Mihomo 客户端按 User-Agent 自动拿到 YAML）
+    # 订阅
     location ^~ $XUI_SUB_PATH {
         proxy_pass http://127.0.0.1:$XUI_SUB_PORT;
         proxy_set_header Host \$host;
@@ -308,7 +308,7 @@ ${XUI_SUB_PUB:+    listen $XUI_SUB_PUB ssl$http2_listen;
 EOF
   [[ -n $XUI_CLASH_PATH ]] && cat <<EOF
 
-    # 3x-ui Clash / Mihomo 订阅
+    # Clash / Mihomo 订阅
     location ^~ $XUI_CLASH_PATH {
         proxy_pass http://127.0.0.1:$XUI_SUB_PORT;
         proxy_set_header Host \$host;
@@ -341,10 +341,10 @@ EOF
 EOF
 }
 
-# 写配置 → nginx -t → reload，失败还原
+# 写配置 → nginx -t → reload，失败还原；$1 = 站点配置文件（默认 3x-ui 的，S-UI 模块传自己的）
 xui_nginx_apply() {
-  local old=""
-  [[ -f $XUI_NGINX ]] && old=$(cat "$XUI_NGINX")
+  local f=${1:-$XUI_NGINX} old=""
+  [[ -f $f ]] && old=$(cat "$f")
   # Debian 自带的 default 站点也占 80 default_server，删掉（只删符号链接，原文件保留）
   [[ -L /etc/nginx/sites-enabled/default ]] && rm -f /etc/nginx/sites-enabled/default
   # Alpine 自带的 http.d/default.conf 同理，改名停用
@@ -352,11 +352,11 @@ xui_nginx_apply() {
     mv -f /etc/nginx/http.d/default.conf /etc/nginx/http.d/default.conf.server-harden-off
   fi
   mkdir -p "$XUI_ACME" /etc/nginx/server-harden.d
-  xui_nginx_conf >"$XUI_NGINX"
+  xui_nginx_conf >"$f"
   if ! nginx -t &>/dev/null; then
     err "nginx 配置校验失败："
     nginx -t 2>&1 | sed 's/^/    /'
-    if [[ -n $old ]]; then printf '%s\n' "$old" >"$XUI_NGINX"; else rm -f "$XUI_NGINX"; fi
+    if [[ -n $old ]]; then printf '%s\n' "$old" >"$f"; else rm -f "$f"; fi
     return 1
   fi
   svc_enable nginx
@@ -862,6 +862,7 @@ xui_deploy() {
   title "部署 3x-ui"
   has_init || { err "需要 systemd 或 OpenRC"; return 1; }
   xui_ours || { err "已有别的 3x-ui，请先卸载"; return 1; }
+  sui_deployed && { err "已部署 S-UI（菜单 29），两者都要用 443"; return 1; }
   if [[ -f /etc/nginx/sites-enabled/default && ! -L /etc/nginx/sites-enabled/default ]]; then
     warn "sites-enabled/default 若占用 80 default_server，nginx 会报错"
   fi

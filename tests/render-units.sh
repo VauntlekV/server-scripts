@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # 设置的变量由 source 进来的被测函数读取
-# 渲染各服务单元（landing / easytier / x-ui），供 golden 对比。用法：render-units.sh <v-core.sh> <输出目录>
+# 渲染各服务单元（landing / easytier / x-ui / s-ui），供 golden 对比。用法：render-units.sh <v-core.sh> <输出目录>
 # 系统相关的探测（内存、nft 路径）都打桩成固定值，结果与本机无关
 set -uo pipefail
 lib=$1 out=$2
@@ -20,5 +20,6 @@ for alp in 0 1; do
   et_unit >"$out/easytier-alpine$alp"
 done
 xui_initd >"$out/xui-openrc"
+sui_initd >"$out/sui-openrc"
 bbr_cwnd_unit >"$out/initcwnd-service"
 tpl_render initcwnd_sh WIN=32 >"$out/initcwnd-sh"
