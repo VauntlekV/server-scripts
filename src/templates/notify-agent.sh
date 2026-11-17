@@ -339,6 +339,7 @@ chk_certs() {
 readonly XR_COOL=21600      # 同一用户同一类告警 6 小时内只推一次
 readonly XR_MAXREAD=33554432  # 单次最多读 32 MB（定时器停过很久时只看最近的）
 readonly XR_HOUR=3600       # 累计检查的间隔
+readonly XR_STALE=900       # 距上次检查超过这么久算停过
 # sing-box 前置：给不兼容新版 REALITY 的 sing-box 客户端用，解开后从本机转给 Xray，
 # Xray 日志里来源全是 127.0.0.1，真实来源 IP 从这个服务的 journal（info 级）里取
 readonly XR_SB_UNIT=sing-box-xui
@@ -361,6 +362,10 @@ xr_win() {
   printf '⏱ 日志时段　%s ~ %s %s\n' "$(TZ=$z date -d "@$a" +%T)" "$(TZ=$z date -d "@$b" +%T)" "${z##*/}"
 }
 xr_cooling() { ((NOW - ${S[xra_${2}_$(xr_key "$1")]:-0} < XR_COOL)); }
+# xr_due 用户 类型：没在冷却，且本次检查还没报过（5m 和 1h 同时超标只报一次）
+xr_due() { [[ " ${kinds[$1]:-} " != *" $2 "* ]] && ! xr_cooling "$1" "$2"; }
+# xr_hit 值 阈值：阈值 0 表示不查这一项
+xr_hit() { local v=$((10#${1:-0})) t=$((10#${2:-0})); ((t > 0 && v >= t)); }
 
 # xr_range <状态前缀>：算出该前缀上次读到之后新增的日志范围（XR_FROM 起 XR_LEN 字节）；
 # 首次只记下位置，不回看旧日志。必须在当前 shell 里调用（要更新状态），不能放进管道 / 进程替换
@@ -406,7 +411,8 @@ xr_sb_src() {
 #   单目标最多端口数 该目标 单端口最多主机数（不含 80/443） 该端口
 #   单目标连接次数（80/443/53/853 折算成 1/5） 该目标 实际次数 主要来源 首条时间 末条时间
 xr_scan() {
-  awk -v skip=" ${XR_SKIP:-} " -v trust=" ${TG_XR_TRUST:-} " '
+  local trust=${TG_XR_TRUST:-}
+  awk -v skip=" ${XR_SKIP:-} " -v trust=" ${trust,,} " -v mode="${1:-5m}" '
     # 按次数取前 lim 个：键表 kl[e, 1..nk[e]]，次数 cnt[e, 键]
     function top(e, cnt, nk, kl, lim,   p, best, bv, out, n, i, used) {
       out = ""
@@ -432,8 +438,14 @@ xr_scan() {
       if (s == "" || s ~ /^(127\.|::1$)/) return
       if (!((e, s) in SC)) { NS[e]++; SL[e, NS[e]] = s }
       SC[e, s]++
-      k = netof(s); if (!((e, k) in SN)) { SN[e, k] = 1; NN[e]++ }
+      # IPv4、IPv6 网段分开计，取较大者：同一人双栈不会算成两倍
+      k = netof(s)
+      if (!((e, k) in SN)) {
+        SN[e, k] = 1
+        if (index(k, ":")) { if (++N6[e] > NN[e]) NN[e] = N6[e] } else if (++N4[e] > NN[e]) NN[e] = N4[e]
+      }
     }
+    BEGIN { n = split("80 443 53 853 123 3478 5222 5223 5228 19302", a, " "); for (i = 1; i <= n; i++) COMMON[a[i]] = 1 }
     $1 == "@sb" {
       if ($2 == "" || index(skip, " " $2 " ")) next
       user($2); addsrc($2, $3); next
@@ -449,22 +461,28 @@ xr_scan() {
       sub(/^(tcp|udp):/, "", dst)
       port = dst; sub(/^.*:/, "", port)
       host = dst; sub(/:[0-9]+$/, "", host); gsub(/[\[\]]/, "", host)
-      out = ""; b = index($0, " ["); if (b) { d = substr($0, b + 2); c = index(d, "]"); if (c) { d = substr(d, 1, c - 1); n = split(d, a, " "); out = a[n] } }
+      # 出站 tag：目标后面的 [入站 >> 出站]（按字段取，来源是 [IPv6]:端口 时不会认错）
+      out = ""
+      if ($(f + 4) ~ /^\[/) { for (g = f + 4; g < NF && $g !~ /\]$/; g++); out = $g; gsub(/[\[\]]/, "", out) }
       user(e); N[e]++
       addsrc(e, src)
-      if (index(trust, " " host " ")) next   # 信任的目标（如用户自己的落地代理）只计来源
-      if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
-      PC[e, port]++
-      # 单目标高频连接（暴力破解 / 刷接口 / 攻击）；网页、DNS 端口正常也会连很多次，按 1/5 折算
-      k = ++CC[e, host, port]; w = (port == 80 || port == 443 || port == 53 || port == 853) ? 5 : 1
-      if (int(k / w) > BF[e]) { BF[e] = int(k / w); BT[e] = host ":" port; BN[e] = k }
+      if (index(trust, " " tolower(host) " ")) next   # 信任的目标（如用户自己的落地代理）只计来源
+      # 1h 只看个数类指标，次数类的计数省掉
+      if (mode != "1h") {
+        if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
+        PC[e, port]++
+        # 单目标高频连接（暴力破解 / 刷接口 / 攻击）；网页、DNS 端口正常也会连很多次，按 1/5 折算
+        k = ++CC[e, host, port]; w = (port == 80 || port == 443 || port == 53 || port == 853) ? 5 : 1
+        if (int(k / w) > BF[e]) { BF[e] = int(k / w); BT[e] = host ":" port; BN[e] = k }
+      }
       if (host ~ /^[0-9.]+$/ || host ~ /:/) {
         if (!((e, host) in HS)) { HS[e, host] = 1; NH[e]++ }
-        # 单目标多端口（纵向扫描）/ 同一端口扫多台主机（横向扫描，网页端口除外）
+        # 单目标多端口（纵向扫描，不计 49152 以上的临时端口：语音 / TURN 会连一串）
+        # 同一端口扫多台主机（横向扫描，不计网页、DNS、NTP、STUN、推送这类本来就连很多台的端口）
         if (!((e, host, port) in HP)) {
           HP[e, host, port] = 1
-          if (++VP[e, host] > VM[e]) { VM[e] = VP[e, host]; VT[e] = host }
-          if (port != 80 && port != 443 && ++SP[e, port] > SM[e]) { SM[e] = SP[e, port]; ST[e] = port }
+          if (port + 0 < 49152 && ++VP[e, host] > VM[e]) { VM[e] = VP[e, host]; VT[e] = host }
+          if (!(port in COMMON) && ++SP[e, port] > SM[e]) { SM[e] = SP[e, port]; ST[e] = port }
         }
       }
       t = $1 " " substr($2, 1, 8); if (!(e in TF)) TF[e] = t; TL[e] = t
@@ -482,33 +500,39 @@ xr_scan() {
 
 # xr_eval 5m|1h：读 xr_scan 的输出，把告警写进调用方（chk_xray）的 msg / kinds / srcs。
 # 1h 只看「个数」类指标（单目标端口、单端口主机、来源网段），次数类指标按小时累计会误报
+# 告警块里用：本用户第一次需要时才算日志时段
+xr_win_once() { [[ -n $win ]] || { win=$(xr_win "$tf" "$tl"); [[ -n $win ]] && win+=$'\n'; }; }
 xr_eval() {
   local mode=$1 e n ns nn np nh nb tp bp bx vm vt sm sp bf bt bn sx tf tl win tag=""
   [[ $mode == 1h ]] && tag="（1 小时累计）"
   while IFS=$'\037' read -r e n ns nn np nh nb tp bp bx vm vt sm sp bf bt bn sx tf tl; do
     [[ -n $e && $n =~ ^[0-9]+$ ]] || continue
     [[ -n $sx && -z ${srcs[$e]:-} ]] && srcs[$e]=$sx
-    win=$(xr_win "$tf" "$tl"); [[ -n $win ]] && win+=$'\n'
-    if ((${vm:-0} >= ${TG_XR_VPORTS:-20})) && ! xr_cooling "$e" vscan; then
+    win=""   # 日志时段要 fork date，真要告警时才算
+    if xr_hit "$vm" "${TG_XR_VPORTS:-20}" && xr_due "$e" vscan; then
+      xr_win_once
       msg[$e]+="## 🎯 单目标多端口探测$tag
 🖥 目标　\`$vt\` · $vm 个端口
 $win--
 "; kinds[$e]+=" vscan"
     fi
-    if ((${sm:-0} >= ${TG_XR_SWEEP:-50})) && ! xr_cooling "$e" sweep; then
+    if xr_hit "$sm" "${TG_XR_SWEEP:-50}" && xr_due "$e" sweep; then
+      xr_win_once
       msg[$e]+="## 📡 同端口扫多台主机$tag
 🔌 端口　\`$sp\` · $sm 个 IP
 $win--
 "; kinds[$e]+=" sweep"
     fi
-    if ((${nn:-0} >= ${TG_XR_SRC:-4})) && ! xr_cooling "$e" src; then
+    if xr_hit "$nn" "${TG_XR_SRC:-4}" && xr_due "$e" src; then
+      xr_win_once
       msg[$e]+="## 👥 来源 $nn 个网段（$ns 个 IP）$tag
 💬 链接可能被分享 / 转卖
 $win--
 "; kinds[$e]+=" src"
     fi
     [[ $mode == 1h ]] && continue
-    if ((${bf:-0} >= ${TG_XR_BRUTE:-200})) && ! xr_cooling "$e" brute; then
+    if xr_hit "$bf" "${TG_XR_BRUTE:-200}" && xr_due "$e" brute; then
+      xr_win_once
       msg[$e]+="## 🔨 单目标高频连接
 🎯 目标　\`$bt\` · $bn 次
 💬 疑似暴力破解 / 刷接口 / 攻击
@@ -517,14 +541,16 @@ $win--
     fi
     # 已按单目标 / 单端口报过的，不再重复报总量
     if [[ ${kinds[$e]:-} != *scan* && ${kinds[$e]:-} != *sweep* ]] &&
-      ((nh >= ${TG_XR_DST:-300} || np >= ${TG_XR_PORTS:-100})) && ! xr_cooling "$e" scan; then
+      { xr_hit "$nh" "${TG_XR_DST:-300}" || xr_hit "$np" "${TG_XR_PORTS:-100}"; } && xr_due "$e" scan; then
+      xr_win_once
       msg[$e]+="## 🔍 疑似扫描
 🔗 $n 个连接 · $nh 个目标 IP · $np 个端口
 🎯 常见端口　\`$tp\`
 $win--
 "; kinds[$e]+=" scan"
     fi
-    if ((nb >= ${TG_XR_BLOCK:-20})) && ! xr_cooling "$e" block; then
+    if xr_hit "$nb" "${TG_XR_BLOCK:-20}" && xr_due "$e" block; then
+      xr_win_once
       msg[$e]+="## ⛔ 撞到拦截规则 $nb 次
 🧱 BT / 邮件端口 / 内网等
 🎯 端口　\`$bp\`
@@ -553,24 +579,28 @@ chk_xray() {
   local -A msg=() kinds=() srcs=()
   local e used last k t mins head XR_FROM XR_LEN XR_SKIP SB_FROM
   XR_SKIP=$(xr_skip_list)
+  # 停过（监控关过、定时器停过、等锁跳过）：积压的日志 / 流量不能按 5 分钟算，本次只把位置和基准挪到现在
+  local stale=0
+  [[ -n ${S[xr_tts]:-} ]] && ((NOW - S[xr_tts] > XR_STALE)) && stale=1
   xr_range xr; xr_sb_since xr 300
-  xr_eval 5m < <(xr_feed | xr_scan)
-  if ((NOW - ${S[xrh_ts]:-0} >= XR_HOUR)); then
+  ((stale)) || xr_eval 5m < <(xr_feed | xr_scan 5m)
+  if ((stale || NOW - ${S[xrh_ts]:-0} >= XR_HOUR)); then
     S[xrh_ts]=$NOW
     xr_range xrh; xr_sb_since xrh "$XR_HOUR"
-    xr_eval 1h < <(xr_feed | xr_scan)
+    ((stale)) || xr_eval 1h < <(xr_feed | xr_scan 1h)
   fi
 
   # 流量：与上次检查比的增量（3x-ui 重置流量后变小，只更新基准）
   mins=$(((NOW - ${S[xr_tts]:-$((NOW - 300))}) / 60)); ((mins < 1)) && mins=1
   S[xr_tts]=$NOW
-  if ((${TG_XR_GB:-0} > 0)) && [[ -r ${XUI_DB:-} ]]; then
+  if ((10#${TG_XR_GB:-0} > 0)) && [[ -r ${XUI_DB:-} ]]; then
     while IFS=$'\t' read -r e used; do
       [[ -n $e && $used =~ ^[0-9]+$ ]] || continue
-      xr_skip "$e" && continue
       k="xrt_$(xr_key "$e")"; last=${S[$k]:-}
-      S[$k]=$used
-      [[ -n $last ]] && ((used >= last && used - last >= TG_XR_GB * 1000000000)) || continue
+      S[$k]=$used   # 不监控的用户也更新基准，移出名单后不会把期间的流量算成一次
+      ((stale)) && continue
+      xr_skip "$e" && continue
+      [[ -n $last ]] && ((used >= last && used - last >= 10#$TG_XR_GB * 1000000000)) || continue
       xr_cooling "$e" gb && continue
       msg[$e]+="## 📈 流量异常
 📦 $mins 分钟内 $(fmt_gb $((used - last)))
@@ -748,7 +778,12 @@ status() {
   fi
   if [[ ${TG_XR:-0} == 1 ]]; then
     echo "代理用户监控：访问日志 ${TG_XR_LOG:-?}（$( [[ -r ${TG_XR_LOG:-} ]] && du -h "$TG_XR_LOG" | cut -f1 || echo 不存在)）"
-    echo "  阈值（每次检查之间）：单目标端口 ≥${TG_XR_VPORTS:-20}、单端口主机 ≥${TG_XR_SWEEP:-50}、单目标连接 ≥${TG_XR_BRUTE:-200}、目标 IP ≥${TG_XR_DST:-300} 或端口 ≥${TG_XR_PORTS:-100}、拦截 ≥${TG_XR_BLOCK:-20}、来源网段 ≥${TG_XR_SRC:-4}、流量 ≥${TG_XR_GB:-10} GB"
+    local n v
+    echo "  阈值（每次检查之间，0 为不查）："
+    for n in "单目标端口 ${TG_XR_VPORTS:-20}" "单端口主机 ${TG_XR_SWEEP:-50}" "单目标连接 ${TG_XR_BRUTE:-200}" \
+      "目标 IP ${TG_XR_DST:-300}" "目标端口 ${TG_XR_PORTS:-100}" "拦截 ${TG_XR_BLOCK:-20}" "来源网段 ${TG_XR_SRC:-4}" "流量 GB ${TG_XR_GB:-0}"; do
+      v=${n##* }; ((10#$v > 0)) && echo "    ${n% *} ≥$v" || echo "    ${n% *} 关"
+    done
     echo "  每小时另查一次累计：单目标端口、单端口主机、来源网段"
     local XR_SKIP
     XR_SKIP=$(xr_skip_list)

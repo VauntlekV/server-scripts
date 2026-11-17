@@ -346,7 +346,7 @@ notify_ask_num() {  # 变量名 提示：回车保留当前值
   read -rp "$2 [$cur]: " v
   v=${v:-$cur}
   [[ $v =~ ^[0-9]+$ ]] || { err "请输入整数"; return 1; }
-  printf -v "$1" '%s' "$v"
+  printf -v "$1" '%s' "$((10#$v))"
 }
 
 notify_xray_off() {
@@ -378,14 +378,17 @@ EOF
     for u in $v; do [[ $u =~ ^[^[:space:]\'\"]+$ ]] && users+=("$u"); done
     TG_XR_SKIP="${users[*]}"
   fi
-  read -rp "不监控的目标 IP（- 清空）[${TG_XR_TRUST:-无}]: " v
+  read -rp "不监控的目标 IP / 域名（- 清空）[${TG_XR_TRUST:-无}]: " v
   if [[ $v == - ]]; then TG_XR_TRUST=""
   elif [[ -n $v ]]; then
     users=()
-    for u in $v; do [[ $u =~ ^[0-9A-Fa-f.:]+$ ]] && users+=("$u"); done
+    for u in ${v,,}; do
+      if [[ $u =~ ^[0-9a-z.:_-]+$ ]]; then users+=("$u"); else warn "已忽略：$u"; fi
+    done
     TG_XR_TRUST="${users[*]}"
   fi
   if ! confirm "使用默认告警阈值？" Y; then
+    info "填 0 不查该项"
     notify_ask_num TG_XR_VPORTS "单个目标的端口数" || return 1
     notify_ask_num TG_XR_SWEEP "同一端口的主机数" || return 1
     notify_ask_num TG_XR_BRUTE "同一目标的连接次数（网页端口按 5 倍算）" || return 1
@@ -393,7 +396,7 @@ EOF
     notify_ask_num TG_XR_PORTS "不同目标端口数" || return 1
     notify_ask_num TG_XR_BLOCK "撞到拦截规则次数" || return 1
     notify_ask_num TG_XR_SRC "来源网段数（IPv4 /16、IPv6 /32）" || return 1
-    notify_ask_num TG_XR_GB "流量 GB（0 = 不查流量）" || return 1
+    notify_ask_num TG_XR_GB "流量 GB" || return 1
   fi
   cur=$(xui_access_log_get)
   if [[ $cur == /* ]]; then

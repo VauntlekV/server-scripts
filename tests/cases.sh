@@ -352,3 +352,44 @@ eq "bbr_hbytes" "16MB|6.5MB|208KB|不限|?" "$(bbr_hbytes 16777216)|$(bbr_hbytes
 out=$(bbr_diff_show $'方案|未设置\n拥塞控制|bbr' $'方案|自动 553Mbps/95ms\n拥塞控制|bbr' | sed 's/\x1b\[[0-9;]*m//g')
 [[ $out == *"方案"*"未设置"*"→ 自动 553Mbps/95ms"* && $out == *"拥塞控制"*"（不变）"* && $out == *"共 1 项有变化"* ]] &&
   T "bbr_diff_show" || F "bbr_diff_show" "$out"
+
+# ---------- 代理用户滥用监控（notify-agent 的 xr_* 函数，单独从模板取出来测）
+xr_lib=$TEST_TMP/xr-lib.sh
+awk '/^(xr_[a-z_]+|chk_xray)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh >"$xr_lib"
+# xr_run 函数调用...：子 shell 里跑，S（状态数组）与本文件的 S()（SKIP）同名，先去掉函数
+# shellcheck disable=SC1090
+xr_run() ( unset -f S; declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=3600 XR_STALE=900 XR_MAXREAD=33554432 XR_SB_UNIT=none TG_TZ=UTC; . "$xr_lib"; "$@" )
+xr_line() { printf '2026/11/16 18:18:37.1 from %s accepted %s [in >> %s] email: %s\n' "$@"; }
+xr_f() { awk -F'\037' -v f="$1" '{print $f}'; }   # 取 xr_scan 输出的第 f 列
+
+out=$(for i in $(seq 25); do xr_line '[2001:db8::1]:5555' "tcp:9.9.9.9:$((1000 + i))" blocked u; done | xr_run xr_scan | xr_f 7)
+eq "xr_scan：IPv6 来源也能认出拦截出站" 25 "$out"
+out=$(for i in $(seq 250); do xr_line 1.2.3.4:5 tcp:[2001:DB8::9]:38028 direct u; done | TG_XR_TRUST="2001:db8::9" xr_run xr_scan | xr_f 15)
+eq "xr_scan：不监控的目标不分大小写" 0 "$out"
+out=$(for i in $(seq 250); do xr_line 1.2.3.4:5 tcp:Proxy.Example.com:8443 direct u; done | TG_XR_TRUST="proxy.example.com" xr_run xr_scan | xr_f 15)
+eq "xr_scan：不监控的目标可以是域名" 0 "$out"
+out=$({ xr_line 1.2.3.4:5 tcp:9.9.9.9:443 direct u; xr_line 5.6.7.8:5 tcp:9.9.9.9:443 direct u
+  xr_line '[2001:db8::1]:5' tcp:9.9.9.9:443 direct u; xr_line '[2400:cb00::1]:5' tcp:9.9.9.9:443 direct u; } | xr_run xr_scan | xr_f 4)
+eq "xr_scan：双栈的来源网段按 v4 / v6 较大者计" 2 "$out"
+out=$(for i in $(seq 60); do xr_line 1.2.3.4:5 "udp:10.0.$i.1:3478" direct u; xr_line 1.2.3.4:5 "udp:9.9.9.9:$((50000 + i))" direct u; done | xr_run xr_scan | awk -F'\037' '{print $11, $13}')
+eq "xr_scan：STUN 扫多台、临时端口连一串不算扫描" "1 1" "$out"
+xr_dup() {
+  local -A msg=() kinds=() srcs=()
+  for i in $(seq 25); do xr_line 1.2.3.4:5 "tcp:9.9.9.9:$i" direct u; done | xr_scan 5m >"$TEST_TMP/xr5"
+  xr_eval 5m <"$TEST_TMP/xr5"; xr_eval 1h <"$TEST_TMP/xr5"
+  printf '%s' "${msg[u]:-}" | grep -c '单目标多端口'
+}
+eq "xr_eval：5m 和 1h 同时超标只报一次" 1 "$(xr_run xr_dup)"
+eq "xr_eval：阈值 0 不查、前导零不报错" "0 0" "$(TG_XR_VPORTS=0 xr_run xr_dup) $(TG_XR_VPORTS=030 xr_run xr_dup 2>&1)"
+xr_stale() {
+  local log=$TEST_TMP/xr-access.log
+  TG_XR_LOG=$log TG_XR_GB=0; : >"$log"
+  send() { echo SENT; }; host() { echo h; }; fmt_time() { echo t; }
+  local o=$TEST_TMP/xr-sent
+  S[xr_tts]=$((NOW - 300)); chk_xray >"$o"; echo -n "a$(grep -c SENT "$o") "   # 首次：只记位置
+  for i in $(seq 400); do xr_line 1.2.3.4:5 tcp:9.9.9.9:22 direct u; done >>"$log"
+  NOW=$((NOW + 3 * 3600)); chk_xray >"$o"; echo -n "b$(grep -c SENT "$o") "    # 停了 3 小时：不评估
+  for i in $(seq 250); do xr_line 1.2.3.4:5 tcp:9.9.9.9:22 direct u; done >>"$log"
+  NOW=$((NOW + 300)); chk_xray >"$o"; echo -n "c$(grep -c SENT "$o")"          # 恢复正常：新增 250 行照常报
+}
+eq "chk_xray：停过很久后不把积压日志当 5 分钟算" "a0 b0 c1" "$(xr_run xr_stale 2>&1)"
