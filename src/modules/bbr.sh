@@ -21,6 +21,10 @@ readonly BBR_PROBE_FALLBACK="北京 电信 42.81.80.86 443
 北京 联通 221.194.175.109 443
 北京 移动 120.255.0.180 443"
 readonly BBR_UP_URL=https://speed.cloudflare.com/__up
+# 落地机调优：落地机发数据的两段是「到中转机」（下载）和「到网站」（上传），到国内的延迟用不上
+readonly BBR_LANDING_SITES="Google www.google.com 443
+GitHub github.com 443
+YouTube www.youtube.com 443"
 # 初始拥塞窗口：挂在默认路由上，重启 / 网络重配后会丢，由开机服务重新设置
 readonly CWND_SCRIPT=/usr/local/sbin/server-harden-initcwnd
 readonly CWND_UNIT=server-harden-initcwnd
@@ -33,7 +37,8 @@ bbr_profile() { sed -n 's/^# profile: //p' "$BBR_FILE" 2>/dev/null | head -n1; }
 bbr_profile_name() {
   case $1 in
     basic) echo "标准" ;; balanced) echo "均衡优化" ;; longhaul) echo "跨境高延迟" ;;
-    lowlat) echo "低延迟" ;; custom*) echo "定制 ${1#custom }" ;; auto*) echo "自动 ${1#auto }" ;; *) echo "$1" ;;
+    lowlat) echo "低延迟" ;; custom*) echo "定制 ${1#custom }" ;; auto*) echo "自动 ${1#auto }" ;;
+    landing*) echo "落地 ${1#landing }" ;; *) echo "$1" ;;
   esac
 }
 
@@ -64,7 +69,7 @@ bbr_conf() {
     balanced) buf=$(bbr_buf_cap "$mem") ;;
     lowlat) buf=$(bbr_buf_cap "$mem"); lowat=16384 ;;
     longhaul) buf=$(bbr_buf_cap "$mem" big) ;;
-    custom|auto) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
+    custom|auto|landing) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
     *) return 1 ;;
   esac
   printf '# 由 v（server-harden） 生成\n# profile: %s\n' "$tag"
@@ -379,6 +384,12 @@ bbr_auto() {  # bbr_auto v1|v3
     warn "测不到延迟，按 150ms 算"; rtt=150
   fi
   ((loss >= 5)) && warn "丢包约 ${loss}%$([[ $1 == v3 ]] && echo "，这类线路 BBRv1 更好")"
+  bbr_tune_apply auto "$mem" "$rtt" "$loss" "$before"
+}
+
+# 测带宽后应用：bbr_tune_apply 方案 内存MB 延迟ms 丢包% 调优前快照
+bbr_tune_apply() {
+  local p=$1 mem=$2 rtt=$3 loss=$4 before=$5 bw
   info "测上传带宽..."
   bw=$(bbr_upload_mbps)
   if [[ -z $bw ]]; then
@@ -386,11 +397,45 @@ bbr_auto() {  # bbr_auto v1|v3
   fi
   ((bw > 100000)) && bw=100000
   info "带宽 ${bw}Mbps，延迟 ${rtt}ms → 缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB"
-  bbr_apply auto "$mem" "$bw" "$rtt" || return 1
+  bbr_apply "$p" "$mem" "$bw" "$rtt" || return 1
   info "丢包 ${loss}% → 初始窗口 $(bbr_cwnd_pick "$loss")"
   bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始窗口没设上，不影响 BBR"
   bbr_diff_show "$before" "$(bbr_snapshot)"
   return 0
+}
+
+# 落地机探测点：bbr_landing_targets 中转机地址 → 每行「名称 - 地址 端口」。
+# 地址可写 host、host:端口、[IPv6]:端口 或裸 IPv6，默认端口 443
+bbr_landing_targets() {
+  local a=$1 host port=443
+  if [[ -n $a ]]; then
+    if [[ $a =~ ^\[(.+)\]:([0-9]+)$ ]]; then host=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
+    elif [[ $a =~ ^\[(.+)\]$ ]]; then host=${BASH_REMATCH[1]}
+    elif [[ $a == *:*:* ]]; then host=$a
+    elif [[ $a =~ ^([^:]+):([0-9]+)$ ]]; then host=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
+    else host=$a; fi
+    echo "中转机 - $host $port"
+  fi
+  awk '{print $1, "-", $2, $3}' <<<"$BBR_LANDING_SITES"
+}
+
+bbr_landing() {
+  local mem before relay res rtt loss ok
+  mem=$(mem_mb)
+  before=$(bbr_snapshot)
+  read -rp " 中转机地址（可带端口，默认 443；回车跳过）: " relay || relay=
+  relay=${relay//[[:space:]]/}
+  info "测延迟..."
+  res=$(bbr_landing_targets "$relay" | bbr_probe_all)
+  # 只显示名称和延迟，不回显地址
+  awk '{ printf "  %s %s", $1, ($3 == "-" ? "不通" : $3 "ms") } END { print "" }' <<<"$res"
+  [[ -n $relay ]] && ! awk '$1 == "中转机" && $3 != "-" { f = 1 } END { exit !f }' <<<"$res" &&
+    warn "中转机测不到（端口没开？），只按网站延迟算"
+  read -r rtt loss ok <<<"$(bbr_rtt_summary <<<"$res")"
+  if ((ok == 0)); then
+    warn "测不到延迟，按 50ms 算"; rtt=50
+  fi
+  bbr_tune_apply landing "$mem" "$rtt" "$loss" "$before"
 }
 
 # ---- 初始拥塞窗口（initcwnd / initrwnd）
@@ -503,11 +548,12 @@ bbr_menu() {
     ui_item 9 "安装 BBRv3 内核"
   fi
   ui_item 10 "初始拥塞窗口"
+  ui_item 11 "落地机调优（按到中转机的延迟）"
   local c mem bw rtt
   ui_prompt c
   mem=$(mem_mb)
   case $c in
-    [1-7])
+    [1-7]|11)
       grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || modprobe tcp_bbr &>/dev/null
       if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
         if in_container; then err "容器无法开启 BBR，需服务商在宿主机开"
@@ -542,6 +588,7 @@ bbr_menu() {
       if [[ -n $(bbr_xm_pkgs) ]]; then bbr_xanmod_remove; else bbr_xanmod_install; fi
       return ;;
     10) bbr_cwnd_menu; return ;;
+    11) bbr_landing || return ;;
     *) return ;;
   esac
   if [[ $(cc_now) == bbr ]]; then

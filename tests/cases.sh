@@ -407,6 +407,12 @@ eq "bbr_rtt_summary 全不通" "0 100 0" "$(printf '%s\n' '北京 电信 - 3' '�
 out=$(bbr_conf auto 464 560 109)
 [[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((16 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
 eq "bbr_profile_name auto" "自动 560Mbps/109ms" "$(bbr_profile_name "auto 560Mbps/109ms")"
+out=$(bbr_conf landing 1024 448 2)
+[[ $out == *"# profile: landing 448Mbps/2ms"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf landing 短延迟取 8MB 下限" || F "bbr_conf landing" "$out"
+eq "bbr_profile_name landing" "落地 448Mbps/2ms" "$(bbr_profile_name "landing 448Mbps/2ms")"
+eq "bbr_landing_targets 地址解析" "relay.example.com 443|relay.example.com 8443|2001:db8::1 443|2001:db8::1 8443|192.0.2.1 22" \
+  "$(for a in relay.example.com relay.example.com:8443 2001:db8::1 '[2001:db8::1]:8443' 192.0.2.1:22; do bbr_landing_targets "$a" | awk '$1 == "中转机" {print $3, $4}'; done | paste -sd'|')"
+eq "bbr_landing_targets 不填中转机只测网站" "3 0" "$(bbr_landing_targets "" | grep -c ' 443$') $(bbr_landing_targets "" | grep -c '^中转机')"
 eq "bbr_cwnd_pick 低丢包" 32 "$(bbr_cwnd_pick 11)"
 eq "bbr_cwnd_pick 高丢包" 16 "$(bbr_cwnd_pick 29)"
 eq "bbr_rtt_summary 无有效样本的点不参与延迟" "94 50 1" "$(printf '%s\n' '北京 电信 94 0' '北京 移动 - 3' | bbr_rtt_summary)"
