@@ -3063,10 +3063,13 @@ dg_xui() {
       k = (ok ? "成功" : "失败/其它") " 来自 " ip; if (!(k in c)) o[++m] = k; c[k]++ }
     END { for (i = 1; i <= m && i <= 10; i++) print "  面板登录 " o[i] " ×" c[o[i]] }' | dg_clean
   echo "  Xray 启动 $(grep -c 'core: Xray .* started' <<<"$lg") 次，启动失败 $(grep -c 'Failed to start' <<<"$lg") 次"
-  # 告警 / 错误：含数字或很长的词换成 #，避免带出地址、密钥
-  grep -E ' (WARNING|ERROR) - ' <<<"$lg" | cut -d' ' -f3- |
-    awk '{for (i = 1; i <= NF; i++) if ($i ~ /[0-9]/ || length($i) > 40 || $i ~ /[=%]/) $i = "#"; print}' | cut -c1-120 |
-    sort | uniq -c | sort -rn | head -n 8 | awk '{n = $1; $1 = ""; print "  ×" n $0}' | dg_clean
+  # 告警 / 错误：含数字或很长的词换成 #，避免带出地址、密钥；附最近 1 小时次数，看得出是否还在持续
+  grep -E ' (WARNING|ERROR) - ' <<<"$lg" | awk -v s="$(date -d "@$((NOW - 3600))" '+%Y/%m/%d %H:%M:%S')" '
+    { r = (substr($0, 1, 19) >= s); m = ""
+      for (i = 3; i <= NF; i++) m = m (i > 3 ? " " : "") (($i ~ /[0-9]/ || length($i) > 40 || $i ~ /[=%]/) ? "#" : $i)
+      m = substr(m, 1, 120); c[m]++; if (r) h[m]++ }
+    END { for (m in c) printf "%d\t%d\t%s\n", c[m], h[m], m }' | sort -t$'\t' -k1,1nr | head -n 8 |
+    awk -F'\t' '{print "  ×" $1 "（最近 1 小时 " $2 "） " $3}' | dg_clean
   return 0
 }
 
