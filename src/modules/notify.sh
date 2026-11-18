@@ -8,6 +8,51 @@
 # 时间按 TG_TZ 显示，可设多个时区（不同用户看各自的时间）。
 notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]]; }
 
+# AI 巡检：authorized_keys 里备注为 $NOTIFY_DG_KEY 的公钥被限定为只能执行「$NOTIFY_SCRIPT digest」，
+# 拿到的是只读文本摘要（系统、服务、SSH、更新、文件 / 配置变化、3x-ui 与代理用户统计），没有 shell
+readonly NOTIFY_DG_KEY=server-harden-digest
+notify_dg_count() { grep -c " $NOTIFY_DG_KEY\$" "$AUTH_KEYS" 2>/dev/null || true; }
+notify_dg_del() { [[ -f $AUTH_KEYS ]] && sed -i "/ $NOTIFY_DG_KEY\$/d" "$AUTH_KEYS"; }
+
+notify_dg_add() {
+  local line tmp type blob
+  read -rp "巡检用公钥（一行，ssh-ed25519 开头）: " line
+  line=$(sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/\r$//' <<<"$line")
+  [[ $line == *"PRIVATE KEY"* ]] && { err "这是私钥！请重新生成密钥"; return 1; }
+  read -r type blob _ < <(key_strip_opts <<<"$line")
+  tmp=$(mktemp)
+  printf '%s %s\n' "$type" "$blob" >"$tmp"
+  if [[ -z $blob ]] || ! ssh-keygen -lf "$tmp" &>/dev/null; then
+    rm -f "$tmp"; err "无效公钥"; return 1
+  fi
+  rm -f "$tmp"
+  # sshd 按第一条匹配的公钥生效：同一把钥已作普通登录钥时限制无效
+  if grep -qF "$blob" "$AUTH_KEYS" 2>/dev/null; then
+    err "这把公钥已在 authorized_keys 里，请为巡检单独生成一把"; return 1
+  fi
+  fix_ssh_perms
+  [[ -s $AUTH_KEYS && $(tail -c1 "$AUTH_KEYS" | od -An -c | tr -d ' ') != '\n' ]] && echo >>"$AUTH_KEYS"
+  printf 'restrict,command="%s digest" %s %s %s\n' "$NOTIFY_SCRIPT" "$type" "$blob" "$NOTIFY_DG_KEY" >>"$AUTH_KEYS"
+  ok "已添加，这把钥只能取摘要：ssh root@本机 digest [小时]"
+}
+
+notify_dg_menu() {
+  title "AI 巡检"
+  info "巡检公钥 $(notify_dg_count) 把，只能执行 $NOTIFY_SCRIPT digest"
+  echo
+  ui_item 1 "预览摘要"
+  ui_item 2 "添加巡检公钥"
+  ui_item 3 "删除巡检公钥"
+  local c
+  ui_prompt c
+  case $c in
+    1) "$NOTIFY_SCRIPT" digest 24 | ${PAGER:-less -R} ;;
+    2) notify_dg_add ;;
+    3) (($(notify_dg_count))) || { info "没有巡检公钥"; return; }
+       confirm "删除全部 $(notify_dg_count) 把巡检公钥？" N && notify_dg_del && ok "已删除" ;;
+  esac
+}
+
 # 第一个显示时区：每日摘要按它定时（未设置时与推送时间一致，用 UTC）
 notify_tz1() { local t=${TG_TZ:-UTC}; echo "${t%% *}"; }
 
@@ -243,6 +288,7 @@ notify_remove() {
       "/etc/systemd/system/$NOTIFY_BOOT_UNIT.service"
     systemctl daemon-reload
   fi
+  notify_dg_del   # 脚本删了，巡检公钥也用不了了
   rm -rf "$NOTIFY_SCRIPT" "$NOTIFY_SCRIPT_OLD" "$NOTIFY_CONF" "$NOTIFY_STATE"
 }
 
@@ -450,6 +496,7 @@ notify_show() {
   info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
   xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
   [[ $TG_V6 == 1 ]] && info "租用 IPv6：开，$(v6_addrs | grep -c .) 个"
+  (($(notify_dg_count))) && info "AI 巡检公钥：$(notify_dg_count) 把"
 }
 
 notify_menu() {
@@ -492,6 +539,7 @@ notify_menu() {
   ui_item 10 "全部停用"
   ui_item 11 "滥用监控（3x-ui）"
   ui_item 12 "租用 IPv6 监控"
+  ui_item 13 "AI 巡检（只读摘要）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
@@ -518,6 +566,7 @@ notify_menu() {
     10) confirm "停用全部通知并删除配置？" N && { notify_remove; ok "已停用"; }; return ;;
     11) notify_ask_xray || return 1 ;;
     12) notify_ask_v6 || return 1 ;;
+    13) notify_dg_menu; return ;;
     *) return ;;
   esac
   notify_save

@@ -612,3 +612,15 @@ else
   S "S-UI 订阅模板 / 拦截规则：sing-box check（没有 sing-box）"
 fi
 grep -q '^  - MATCH,Proxy$' <<<"$(tpl_sui_sub_clash)" && T "S-UI 订阅模板：Clash 兜底走 Proxy" || F "S-UI 订阅模板：Clash 兜底走 Proxy"
+
+# ---------- 巡检摘要（notify-agent 的 dg_* 函数）
+dg_lib=$TEST_TMP/dg-lib.sh
+awk '/^dg_(diff|clean)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh >"$dg_lib"
+printf '公钥\t/root SHA256:aa me\t无限制\n定时任务\t/etc/crontab\t#111\nSSH 配置\tpasswordauthentication\tno\n开机自启\tfoo.service\t-\n' >"$TEST_TMP/dg-old"
+printf '公钥\t/root SHA256:aa me\t无限制\n公钥\t/root SHA256:bb x\t无限制\n定时任务\t/etc/crontab\t#222\nSSH 配置\tpasswordauthentication\tyes\n' >"$TEST_TMP/dg-new"
+# shellcheck disable=SC1090
+out=$(. "$dg_lib"; dg_diff "$TEST_TMP/dg-old" "$TEST_TMP/dg-new" | paste -sd'|')
+eq "dg_diff：增 / 删 / 改值 / 改内容" "- 删除 开机自启：foo.service|~ 改动 SSH 配置：passwordauthentication（no → yes）|~ 改动 定时任务：/etc/crontab（内容有改动）|+ 新增 公钥：/root SHA256:bb x（无限制）" "$out"
+# shellcheck disable=SC1090
+out=$(. "$dg_lib"; printf '%s\n' "a\`b<c>\$d" "$(printf '中%.0s' {1..200})" | dg_clean | { read -r a; read -r b; echo "$a ${#b}"; })
+eq "dg_clean：去掉反引号 / 尖括号，截断不留半个汉字" "abcd 133" "$out"
