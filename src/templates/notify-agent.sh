@@ -112,8 +112,8 @@ login_bg() {
     *) mtext=$methods ;;
   esac
   [[ ${PAM_TTY:-} == */* ]] && tty=1
-  # 巡检公钥只能取只读摘要，每次拉取都通知会刷屏；拉取记录见摘要本身
-  [[ $name == "$DG_KEY" ]] && return 0
+  # 巡检 / 备份公钥只能取摘要或导出数据库，每次拉取都通知会刷屏；拉取次数见摘要
+  [[ $name == "$DG_KEY" || $name == "$BK_KEY" ]] && return 0
 
   # 并发登录（如脚本一次开多个连接）排队处理，免得合并状态互相覆盖
   if command -v flock >/dev/null; then exec 8>"$STATE/.login-lock"; flock -w 60 8 || return 0; fi
@@ -1013,6 +1013,8 @@ status() {
 # 「变化」一节和上次摘要比：快照存 $STATE/digest.snap，客户端流量基准存 $STATE/digest.traffic。
 # 外来文本（域名、面板日志）只留安全字符并截短；不输出 UUID / 密码 / 密钥。
 readonly DG_KEY=server-harden-digest
+# 备份公钥（备注 $BK_KEY）只能执行 xui-backup：把 3x-ui 数据库的一致性快照写到标准输出
+readonly BK_KEY=server-harden-backup
 readonly DG_LINES=300000   # 访问日志最多看最后这么多行
 readonly XUI_LOG=/var/log/x-ui/3xui.log
 
@@ -1120,16 +1122,18 @@ dg_ssh() {
   for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
     [[ -r $f ]] && ssh-keygen -lf "$f" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp, ($0 == "" ? "无备注" : $0)}'
   done >"$keys"
-  awk -v dk="$DG_KEY" 'FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
+  awk -v dk="$DG_KEY" -v bk="$BK_KEY" 'FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
     /^Accepted (publickey|password|keyboard-interactive)/ {
       for (i = 1; i <= NF; i++) { if ($i == "for") u = $(i + 1); if ($i == "from") ip = $(i + 1) }
       fp = ""; for (i = 1; i <= NF; i++) if ($i ~ /^SHA256:/) fp = $i
       how = ($2 == "publickey") ? "公钥「" ((fp in name) ? name[fp] : "未知") "」" : $2
       if (how ~ dk) { dg++; next }
+      if (how ~ bk) { bkn++; next }
       k = u " " how " 来自 " ip; if (!(k in c)) o[++m] = k; c[k]++
     }
     END {
-      printf "登录成功 %d 种%s\n", m, (dg ? "（另有巡检拉取 " dg " 次）" : "")
+      ex = (dg ? "巡检拉取 " dg " 次" : "") (dg && bkn ? "、" : "") (bkn ? "备份拉取 " bkn " 次" : "")
+      printf "登录成功 %d 种%s\n", m, (ex != "" ? "（另有" ex "）" : "")
       for (i = 1; i <= m && i <= 15; i++) print "  " o[i] " ×" c[o[i]] (o[i] ~ /password/ ? "  注意：密码登录" : "")
     }' "$keys" - <<<"$j"
   rm -f "$keys"
@@ -1413,6 +1417,14 @@ main() {
       exec 7>"$STATE/.digest-lock"
       command -v flock >/dev/null && { flock -w 60 7 || { echo "另一份摘要正在生成"; exit 1; }; }
       digest $((10#$h)) ;;
+    # 3x-ui 数据库快照（含 WAL 里未写回的数据）写到标准输出，给备份公钥用
+    xui-backup)
+      local db=/etc/x-ui/x-ui.db t rc
+      [[ -f $db ]] || { echo "没有 3x-ui 数据库" >&2; exit 1; }
+      command -v sqlite3 >/dev/null || { echo "缺少 sqlite3" >&2; exit 1; }
+      t=$(mktemp) || exit 1
+      sqlite3 "$db" ".backup '$t'" && cat "$t"
+      rc=$?; rm -f "$t"; exit $rc ;;
     # msg loud|silent 标题 正文：给其它 v 组件（如规则库更新）发通知，统一加主机名、分隔线与时间
     msg) send "${3:-通知} · $(host)
 --
@@ -1426,7 +1438,7 @@ ${4:-}
 ✅ Telegram 通知工作正常
 --
 🕐 $(fmt_time)" ;;
-    *) echo "用法：$0 {check|daily|status|digest [小时]|test}"; exit 1 ;;
+    *) echo "用法：$0 {check|daily|status|digest [小时]|xui-backup|test}"; exit 1 ;;
   esac
 }
 

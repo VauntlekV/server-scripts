@@ -1707,15 +1707,20 @@ __TPL__
 # 时间按 TG_TZ 显示，可设多个时区（不同用户看各自的时间）。
 notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]]; }
 
-# AI 巡检：authorized_keys 里备注为 $NOTIFY_DG_KEY 的公钥被限定为只能执行「$NOTIFY_SCRIPT digest」，
-# 拿到的是只读文本摘要（系统、服务、SSH、更新、文件 / 配置变化、3x-ui 与代理用户统计），没有 shell
-readonly NOTIFY_DG_KEY=server-harden-digest
-notify_dg_count() { grep -c " $NOTIFY_DG_KEY\$" "$AUTH_KEYS" 2>/dev/null || true; }
-notify_dg_del() { [[ -f $AUTH_KEYS ]] && sed -i "/ $NOTIFY_DG_KEY\$/d" "$AUTH_KEYS"; }
+# AI 巡检 / 备份：authorized_keys 里按备注识别的受限公钥，没有 shell
+#   $NOTIFY_DG_KEY  只能执行「$NOTIFY_SCRIPT digest」，拿只读文本摘要（系统、服务、SSH、更新、变化、3x-ui 统计）
+#   $NOTIFY_BK_KEY  只能执行「$NOTIFY_SCRIPT xui-backup」，导出 3x-ui 数据库（含密钥，只给自己的备份机）
+readonly NOTIFY_DG_KEY=server-harden-digest NOTIFY_BK_KEY=server-harden-backup
+notify_key_count() { grep -c " $1\$" "$AUTH_KEYS" 2>/dev/null || true; }
+notify_key_del() { [[ -f $AUTH_KEYS ]] && sed -i "/ $1\$/d" "$AUTH_KEYS"; }
+notify_dg_count() { notify_key_count "$NOTIFY_DG_KEY"; }
+notify_bk_count() { notify_key_count "$NOTIFY_BK_KEY"; }
+notify_dg_del() { notify_key_del "$NOTIFY_DG_KEY"; notify_key_del "$NOTIFY_BK_KEY"; }
 
-notify_dg_add() {
-  local line tmp type blob
-  read -rp "巡检用公钥（一行，ssh-ed25519 开头）: " line
+# notify_key_add <备注> <子命令> <用途>
+notify_key_add() {
+  local tag=$1 cmd=$2 what=$3 line tmp type blob
+  read -rp "${what}用公钥（一行，ssh-ed25519 开头）: " line
   line=$(sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/\r$//' <<<"$line")
   [[ $line == *"PRIVATE KEY"* ]] && { err "这是私钥！请重新生成密钥"; return 1; }
   read -r type blob _ < <(key_strip_opts <<<"$line")
@@ -1727,28 +1732,34 @@ notify_dg_add() {
   rm -f "$tmp"
   # sshd 按第一条匹配的公钥生效：同一把钥已作普通登录钥时限制无效
   if grep -qF "$blob" "$AUTH_KEYS" 2>/dev/null; then
-    err "这把公钥已在 authorized_keys 里，请为巡检单独生成一把"; return 1
+    err "这把公钥已在 authorized_keys 里，请为${what}单独生成一把"; return 1
   fi
   fix_ssh_perms
   [[ -s $AUTH_KEYS && $(tail -c1 "$AUTH_KEYS" | od -An -c | tr -d ' ') != '\n' ]] && echo >>"$AUTH_KEYS"
-  printf 'restrict,command="%s digest" %s %s %s\n' "$NOTIFY_SCRIPT" "$type" "$blob" "$NOTIFY_DG_KEY" >>"$AUTH_KEYS"
-  ok "已添加，这把钥只能取摘要：ssh root@本机 digest [小时]"
+  printf 'restrict,command="%s %s" %s %s %s\n' "$NOTIFY_SCRIPT" "$cmd" "$type" "$blob" "$tag" >>"$AUTH_KEYS"
+  ok "已添加，这把钥只能执行：$cmd"
 }
 
 notify_dg_menu() {
-  title "AI 巡检"
-  info "巡检公钥 $(notify_dg_count) 把，只能执行 $NOTIFY_SCRIPT digest"
+  title "AI 巡检 / 备份"
+  info "巡检公钥 $(notify_dg_count) 把：只读摘要"
+  info "备份公钥 $(notify_bk_count) 把：导出 3x-ui 数据库"
   echo
   ui_item 1 "预览摘要"
   ui_item 2 "添加巡检公钥"
   ui_item 3 "删除巡检公钥"
+  ui_item 4 "添加备份公钥"
+  ui_item 5 "删除备份公钥"
   local c
   ui_prompt c
   case $c in
     1) "$NOTIFY_SCRIPT" digest 24 | ${PAGER:-less -R} ;;
-    2) notify_dg_add ;;
+    2) notify_key_add "$NOTIFY_DG_KEY" digest 巡检 ;;
     3) (($(notify_dg_count))) || { info "没有巡检公钥"; return; }
-       confirm "删除全部 $(notify_dg_count) 把巡检公钥？" N && notify_dg_del && ok "已删除" ;;
+       confirm "删除全部 $(notify_dg_count) 把巡检公钥？" N && notify_key_del "$NOTIFY_DG_KEY" && ok "已删除" ;;
+    4) notify_key_add "$NOTIFY_BK_KEY" xui-backup 备份 ;;
+    5) (($(notify_bk_count))) || { info "没有备份公钥"; return; }
+       confirm "删除全部 $(notify_bk_count) 把备份公钥？" N && notify_key_del "$NOTIFY_BK_KEY" && ok "已删除" ;;
   esac
 }
 
@@ -1904,8 +1915,8 @@ login_bg() {
     *) mtext=$methods ;;
   esac
   [[ ${PAM_TTY:-} == */* ]] && tty=1
-  # 巡检公钥只能取只读摘要，每次拉取都通知会刷屏；拉取记录见摘要本身
-  [[ $name == "$DG_KEY" ]] && return 0
+  # 巡检 / 备份公钥只能取摘要或导出数据库，每次拉取都通知会刷屏；拉取次数见摘要
+  [[ $name == "$DG_KEY" || $name == "$BK_KEY" ]] && return 0
 
   # 并发登录（如脚本一次开多个连接）排队处理，免得合并状态互相覆盖
   if command -v flock >/dev/null; then exec 8>"$STATE/.login-lock"; flock -w 60 8 || return 0; fi
@@ -2805,6 +2816,8 @@ status() {
 # 「变化」一节和上次摘要比：快照存 $STATE/digest.snap，客户端流量基准存 $STATE/digest.traffic。
 # 外来文本（域名、面板日志）只留安全字符并截短；不输出 UUID / 密码 / 密钥。
 readonly DG_KEY=server-harden-digest
+# 备份公钥（备注 $BK_KEY）只能执行 xui-backup：把 3x-ui 数据库的一致性快照写到标准输出
+readonly BK_KEY=server-harden-backup
 readonly DG_LINES=300000   # 访问日志最多看最后这么多行
 readonly XUI_LOG=/var/log/x-ui/3xui.log
 
@@ -2912,16 +2925,18 @@ dg_ssh() {
   for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
     [[ -r $f ]] && ssh-keygen -lf "$f" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp, ($0 == "" ? "无备注" : $0)}'
   done >"$keys"
-  awk -v dk="$DG_KEY" 'FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
+  awk -v dk="$DG_KEY" -v bk="$BK_KEY" 'FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
     /^Accepted (publickey|password|keyboard-interactive)/ {
       for (i = 1; i <= NF; i++) { if ($i == "for") u = $(i + 1); if ($i == "from") ip = $(i + 1) }
       fp = ""; for (i = 1; i <= NF; i++) if ($i ~ /^SHA256:/) fp = $i
       how = ($2 == "publickey") ? "公钥「" ((fp in name) ? name[fp] : "未知") "」" : $2
       if (how ~ dk) { dg++; next }
+      if (how ~ bk) { bkn++; next }
       k = u " " how " 来自 " ip; if (!(k in c)) o[++m] = k; c[k]++
     }
     END {
-      printf "登录成功 %d 种%s\n", m, (dg ? "（另有巡检拉取 " dg " 次）" : "")
+      ex = (dg ? "巡检拉取 " dg " 次" : "") (dg && bkn ? "、" : "") (bkn ? "备份拉取 " bkn " 次" : "")
+      printf "登录成功 %d 种%s\n", m, (ex != "" ? "（另有" ex "）" : "")
       for (i = 1; i <= m && i <= 15; i++) print "  " o[i] " ×" c[o[i]] (o[i] ~ /password/ ? "  注意：密码登录" : "")
     }' "$keys" - <<<"$j"
   rm -f "$keys"
@@ -3205,6 +3220,14 @@ main() {
       exec 7>"$STATE/.digest-lock"
       command -v flock >/dev/null && { flock -w 60 7 || { echo "另一份摘要正在生成"; exit 1; }; }
       digest $((10#$h)) ;;
+    # 3x-ui 数据库快照（含 WAL 里未写回的数据）写到标准输出，给备份公钥用
+    xui-backup)
+      local db=/etc/x-ui/x-ui.db t rc
+      [[ -f $db ]] || { echo "没有 3x-ui 数据库" >&2; exit 1; }
+      command -v sqlite3 >/dev/null || { echo "缺少 sqlite3" >&2; exit 1; }
+      t=$(mktemp) || exit 1
+      sqlite3 "$db" ".backup '$t'" && cat "$t"
+      rc=$?; rm -f "$t"; exit $rc ;;
     # msg loud|silent 标题 正文：给其它 v 组件（如规则库更新）发通知，统一加主机名、分隔线与时间
     msg) send "${3:-通知} · $(host)
 --
@@ -3218,7 +3241,7 @@ ${4:-}
 ✅ Telegram 通知工作正常
 --
 🕐 $(fmt_time)" ;;
-    *) echo "用法：$0 {check|daily|status|digest [小时]|test}"; exit 1 ;;
+    *) echo "用法：$0 {check|daily|status|digest [小时]|xui-backup|test}"; exit 1 ;;
   esac
 }
 
@@ -3419,7 +3442,7 @@ notify_remove() {
       "/etc/systemd/system/$NOTIFY_BOOT_UNIT.service"
     systemctl daemon-reload
   fi
-  notify_dg_del   # 脚本删了，巡检公钥也用不了了
+  notify_dg_del   # 脚本删了，巡检 / 备份公钥也用不了了
   rm -rf "$NOTIFY_SCRIPT" "$NOTIFY_SCRIPT_OLD" "$NOTIFY_CONF" "$NOTIFY_STATE"
 }
 
@@ -3628,6 +3651,7 @@ notify_show() {
   xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
   [[ $TG_V6 == 1 ]] && info "租用 IPv6：开，$(v6_addrs | grep -c .) 个"
   (($(notify_dg_count))) && info "AI 巡检公钥：$(notify_dg_count) 把"
+  (($(notify_bk_count))) && info "备份公钥：$(notify_bk_count) 把"
 }
 
 notify_menu() {
@@ -3670,7 +3694,7 @@ notify_menu() {
   ui_item 10 "全部停用"
   ui_item 11 "滥用监控（3x-ui）"
   ui_item 12 "租用 IPv6 监控"
-  ui_item 13 "AI 巡检（只读摘要）"
+  ui_item 13 "AI 巡检 / 备份（受限公钥）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
