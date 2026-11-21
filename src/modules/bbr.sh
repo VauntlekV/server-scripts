@@ -30,6 +30,7 @@ readonly CWND_SCRIPT=/usr/local/sbin/server-harden-initcwnd
 readonly CWND_UNIT=server-harden-initcwnd
 readonly CWND_UNIT_FILE=/etc/systemd/system/server-harden-initcwnd.service
 readonly CWND_LOCALD=/etc/local.d/server-harden-initcwnd.start
+readonly DV6_CONF=/etc/dynamicv6-next/guest.json  # 商家 DynamicV6 程序管理 IPv6 路由时不碰 IPv6 默认路由
 
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
 
@@ -467,7 +468,7 @@ bbr_cwnd_set() {  # 窗口
   ((after == before)) || warn "默认路由数量变了（$before → $after），请检查 ip route"
   # 能改的默认路由都要设上（RA / nhid 路由由内核管理，脚本跳过）：一条都没设上就撤销，部分成功时提示
   local total set
-  total=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -v '^[[:space:]]' | grep -vcE ' proto ra | nhid ')
+  total=$({ ip -4 route show default; [[ -e $DV6_CONF ]] || ip -6 route show default; } 2>/dev/null | grep -v '^[[:space:]]' | grep -vcE ' proto ra | nhid ')
   set=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c "initcwnd $n ")
   if ((total == 0)); then
     err "默认路由由 RA 管理，无法设置"; bbr_cwnd_off quiet; return 1
@@ -479,6 +480,7 @@ bbr_cwnd_set() {  # 窗口
   ((set < total)) && warn "只设置成功 $set / $total 条路由"
   { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -qE ' proto ra | nhid ' &&
     info "IPv6 路由由 RA 管理，已跳过"
+  [[ -e $DV6_CONF ]] && info "IPv6 路由由 DynamicV6 管理，已跳过"
   if has_systemd; then
     tpl_write "$CWND_UNIT_FILE" bbr_cwnd_unit || return 1
     svc_daemon_reload; svc_enable "$CWND_UNIT"

@@ -10,6 +10,10 @@ done
 for f in 4 6; do
   routes=$(ip -$f route show default 2>/dev/null)
   [ -n "$routes" ] || continue
+  # 商家 DynamicV6 程序管理 IPv6 路由：默认路由带了 initcwnd 会被它当成冲突，地址同步全部失败；只设置时跳过，撤销照常
+  if [ "$f" = 6 ] && [ "$W" -gt 0 ] && [ -e /etc/dynamicv6-next/guest.json ]; then
+    echo "IPv6 路由由 DynamicV6 管理，跳过" >&2; continue
+  fi
   # 多路径默认路由（nexthop 分多行）照原样改会丢掉路径，跳过
   case $routes in *nexthop*) echo "IPv$f 默认路由是多路径，跳过" >&2; continue ;; esac
   printf '%s\n' "$routes" | while read -r r; do
