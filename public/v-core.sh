@@ -1767,7 +1767,7 @@ notify_dg_menu() {
 notify_tz1() { local t=${TG_TZ:-UTC}; echo "${t%% *}"; }
 
 notify_load() {
-  TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=1 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
+  TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=0 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=4 TG_XR_GB=10
   TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200 TG_XR_TRUST=""
@@ -2288,7 +2288,7 @@ xr_sb_src() {
 # 每个用户输出一行，\037 分隔（空字段不会像 Tab 那样被 read 合并）：
 #   用户 连接数 来源IP数 来源网段数 目标端口数 目标IP数 被拦次数 常见端口 被拦端口 被拦示例
 #   单目标最多端口数 该目标 单端口最多主机数（不含 80/443） 该端口
-#   单目标连接次数（80/443/53/853 折算成 1/5） 该目标 实际次数 主要来源 首条时间 末条时间
+#   单目标连接次数（80/443/53/853/3478/19302 折算成 1/5） 该目标 实际次数 主要来源 首条时间 末条时间
 xr_scan() {
   local trust=${TG_XR_TRUST:-}
   awk -v skip=" ${XR_SKIP:-} " -v trust=" ${trust,,} " -v mode="${1:-5m}" '
@@ -2350,8 +2350,8 @@ xr_scan() {
       if (mode != "1h") {
         if (!((e, port) in PC)) { NP[e]++; KL[e, NP[e]] = port }
         PC[e, port]++
-        # 单目标高频连接（暴力破解 / 刷接口 / 攻击）；网页、DNS 端口正常也会连很多次，按 1/5 折算
-        k = ++CC[e, host, port]; w = (port == 80 || port == 443 || port == 53 || port == 853) ? 5 : 1
+        # 单目标高频连接（暴力破解 / 刷接口 / 攻击）；网页、DNS、STUN 端口正常也会连很多次，按 1/5 折算
+        k = ++CC[e, host, port]; w = (port == 80 || port == 443 || port == 53 || port == 853 || port == 3478 || port == 19302) ? 5 : 1
         if (int(k / w) > BF[e]) { BF[e] = int(k / w); BT[e] = host ":" port; BN[e] = k }
       }
       if (host ~ /^[0-9.]+$/ || host ~ /:/) {
@@ -2796,7 +2796,7 @@ status() {
         since=${from:-$((NOW - 3600))}
         ((NOW - since > 86400)) && since=$((NOW - 86400))
       fi
-      echo "  最近 2 万行${from:+（$(TZ=${TG_TZ%% *} date -d "@$from" '+%m-%d %H:%M') 起）}按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接，网页端口按 1/5）："
+      echo "  最近 2 万行${from:+（$(TZ=${TG_TZ%% *} date -d "@$from" '+%m-%d %H:%M') 起）}按用户统计（连接 / 来源网段 / 来源 IP / 端口 / 目标 IP / 被拦 / 单目标端口 / 单端口主机 / 单目标连接，网页 / DNS / STUN 端口按 1/5）："
       { tail -n 20000 "$TG_XR_LOG"; [[ -n $since ]] && { echo; xr_sb_src "$since"; }; } | xr_scan |
         awk -F'\037' '{printf "    %-20s %6d %3d %4d %5d %6d %5d %4d %4d %5d  %s\n", $1, $2, $4, $3, $5, $6, $7, $11, $13, $15, $8}'
     fi
@@ -2865,7 +2865,7 @@ dg_sys() {
 dg_self() {
   local age on="" f n
   echo "## 监控脚本"
-  [[ ${TG_LOGIN:-1} == 1 ]] && on+=" 登录"
+  [[ ${TG_LOGIN:-0} == 1 ]] && on+=" 登录"
   [[ ${TG_ALERT:-0} == 1 ]] && on+=" 异常告警"
   [[ ${TG_DAILY:-0} == 1 ]] && on+=" 每日摘要"
   [[ ${TG_XR:-0} == 1 ]] && on+=" 滥用监控"
@@ -3334,7 +3334,7 @@ main() {
     check|daily) if command -v flock >/dev/null; then exec 9>"$STATE/.lock"; flock -w 60 9 || exit 0; fi ;;
   esac
   case ${1:-} in
-    login-bg) [[ ${TG_LOGIN:-1} == 1 ]] && login_bg ;;
+    login-bg) [[ ${TG_LOGIN:-0} == 1 ]] && login_bg ;;
     check) check ;;
     daily) daily ;;
     status) status ;;
@@ -3805,7 +3805,7 @@ notify_menu() {
     read -rp "主机备注名 [$(hostname)]: " v
     TG_ALIAS=${v:-$(hostname)}
     notify_ask_tz || return 1
-    TG_LOGIN=1
+    TG_LOGIN=0
     notify_ask_alert || return 1
     confirm "开启开机通知？" Y && TG_BOOT=1
     notify_ask_daily || return 1
@@ -3840,7 +3840,7 @@ notify_menu() {
       notify_ask_tz || return 1
       info "时间预览："; notify_time_preview ;;
     3)
-      if confirm "开启 SSH 登录通知？" Y; then
+      if confirm "开启 SSH 登录通知？" N; then
         TG_LOGIN=1
         if confirm "常用 IP 登录时静音？" Y; then
           TG_QUIET_KNOWN=1; else TG_QUIET_KNOWN=0; fi

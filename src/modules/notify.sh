@@ -68,7 +68,7 @@ notify_dg_menu() {
 notify_tz1() { local t=${TG_TZ:-UTC}; echo "${t%% *}"; }
 
 notify_load() {
-  TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=1 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
+  TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=0 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=4 TG_XR_GB=10
   TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200 TG_XR_TRUST=""
@@ -526,7 +526,7 @@ notify_menu() {
     read -rp "主机备注名 [$(hostname)]: " v
     TG_ALIAS=${v:-$(hostname)}
     notify_ask_tz || return 1
-    TG_LOGIN=1
+    TG_LOGIN=0
     notify_ask_alert || return 1
     confirm "开启开机通知？" Y && TG_BOOT=1
     notify_ask_daily || return 1
@@ -561,7 +561,7 @@ notify_menu() {
       notify_ask_tz || return 1
       info "时间预览："; notify_time_preview ;;
     3)
-      if confirm "开启 SSH 登录通知？" Y; then
+      if confirm "开启 SSH 登录通知？" N; then
         TG_LOGIN=1
         if confirm "常用 IP 登录时静音？" Y; then
           TG_QUIET_KNOWN=1; else TG_QUIET_KNOWN=0; fi

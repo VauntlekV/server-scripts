@@ -449,6 +449,8 @@ out=$({ xr_line 1.2.3.4:5 tcp:9.9.9.9:443 direct u; xr_line 5.6.7.8:5 tcp:9.9.9.
 eq "xr_scan：双栈的来源网段按 v4 / v6 较大者计" 2 "$out"
 out=$(for i in $(seq 60); do xr_line 1.2.3.4:5 "udp:10.0.$i.1:3478" direct u; xr_line 1.2.3.4:5 "udp:9.9.9.9:$((50000 + i))" direct u; done | xr_run xr_scan | awk -F'\037' '{print $11, $13}')
 eq "xr_scan：STUN 扫多台、临时端口连一串不算扫描" "1 1" "$out"
+out=$(for i in $(seq 250); do xr_line 1.2.3.4:5 udp:162.159.207.0:3478 direct u; done | xr_run xr_scan | xr_f 15)
+eq "xr_scan：STUN 单目标连接按 1/5 折算" 50 "$out"
 xr_dup() {
   local -A msg=() kinds=() srcs=()
   for i in $(seq 25); do xr_line 1.2.3.4:5 "tcp:9.9.9.9:$i" direct u; done | xr_scan 5m >"$TEST_TMP/xr5"
