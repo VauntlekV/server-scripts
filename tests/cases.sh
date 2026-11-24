@@ -354,27 +354,23 @@ eq "规则更新：校验失败恢复旧文件、不重启" "new|" "$(cat "$upd/
 # ---------- BBR 方案
 eq "bbr_buf_cap 小内存" $((16 << 20)) "$(bbr_buf_cap 256)"
 eq "bbr_buf_cap 512M 套餐（实测 464M）" $((32 << 20)) "$(bbr_buf_cap 464)"
-eq "bbr_buf_cap 4G" $((32 << 20)) "$(bbr_buf_cap 4096)"
-eq "bbr_buf_cap big 256M" $((16 << 20)) "$(bbr_buf_cap 256 big)"
-eq "bbr_buf_cap big 512M 套餐（实测 464M）" $((32 << 20)) "$(bbr_buf_cap 464 big)"
-eq "bbr_buf_cap big 2G 套餐（实测 1950M）" $((64 << 20)) "$(bbr_buf_cap 1950 big)"
+eq "bbr_buf_cap 2G 套餐（实测 1950M）" $((64 << 20)) "$(bbr_buf_cap 1950)"
+eq "bbr_buf_cap 4G" $((64 << 20)) "$(bbr_buf_cap 4096)"
 eq "bbr_tcp_mem 464M / 4KB 页" "14254 19005 23756" "$(bbr_tcp_mem 464 4096)"
 eq "bbr_bdp_buf 低 BDP 取下限 8MB" $((8 << 20)) "$(bbr_bdp_buf 100 50 4096)"
 eq "bbr_bdp_buf 1G×180ms → 64MB" $((64 << 20)) "$(bbr_bdp_buf 1000 180 4096)"
 eq "bbr_bdp_buf 受内存限制" $((16 << 20)) "$(bbr_bdp_buf 1000 180 256)"
 eq "bbr_conf basic" $'# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n.' "$(bbr_conf basic 1024; echo .)"
-out=$(bbr_conf custom 2048 500 160)
-[[ $out == *"# profile: custom 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
-  T "bbr_conf custom" || F "bbr_conf custom" "$out"
-out=$(bbr_conf lowlat 1024)
-[[ $out == *"tcp_notsent_lowat = 16384"* && $out == *"rmem_max = $((32 << 20))"* ]] && T "bbr_conf lowlat" || F "bbr_conf lowlat" "$out"
+out=$(bbr_conf auto 2048 500 160)
+[[ $out == *"# profile: auto 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
+  T "bbr_conf auto 2G" || F "bbr_conf auto 2G" "$out"
 bbr_conf nope 1024 >/dev/null && F "bbr_conf 未知方案" "应失败" || T "bbr_conf 未知方案"
-for p in balanced longhaul lowlat "custom 1Mbps/1ms"; do
-  keys=$(bbr_conf "${p%% *}" 1024 1 1 | sed -n 's/^\([a-z0-9._]*\) = .*/\1/p')
+for p in basic auto landing; do
+  keys=$(bbr_conf "$p" 1024 1 1 | sed -n 's/^\([a-z0-9._]*\) = .*/\1/p')
   bad=$(for k in $keys; do [[ " ${BBR_KEYS//$'\n'/ } " == *" $k "* ]] || echo "$k"; done)
   [[ -z $bad ]] && T "bbr_conf $p 的参数都在 BBR_KEYS（可还原）" || F "bbr_conf $p 的参数都在 BBR_KEYS" "$bad"
 done
-eq "bbr_profile_name custom" "定制 500Mbps/160ms" "$(bbr_profile_name "custom 500Mbps/160ms")"
+eq "bbr_profile_name 兼容旧方案" "定制 500Mbps/160ms" "$(bbr_profile_name "custom 500Mbps/160ms")"
 eq "bbr_psabi v1" 1 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm")"
 eq "bbr_psabi v3（EPYC 常见 flags）" 3 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave")"
 eq "bbr_psabi 缺 sse2" 0 "$(bbr_psabi "fpu cx8 cmov lm")"

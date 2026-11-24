@@ -2,7 +2,7 @@
 # 方案写在 $BBR_FILE 里，第二行「# profile: 名称」标记当前方案。
 # 首次应用前把要改的参数原值存到 $BBR_ORIG，「恢复默认」和切换方案时先还原，避免旧方案的参数残留。
 # 缓冲区上限按内存定（留出内核保留内存余量：512M 机实测约 464M、2G 机约 1950M）：
-#   均衡 / 低延迟：<400M 16MB，其余 32MB；跨境 / 定制 / 自动上限：<400M 16MB，<1800M 32MB，≥1800M 64MB
+#   <400M 16MB，<1800M 32MB，≥1800M 64MB
 #   同时按总内存 12%/16%/20% 设置 tcp_mem，避免小内存机默认 tcp_mem 过小在多并发高 BDP 下压扁发送缓冲。
 # rmem_max ≥ 8MB 同时满足 Hysteria2（quic-go 需要约 7MB 的 UDP 接收缓冲）。
 readonly BBR_ORIG=$STATE_DIR/bbr.orig
@@ -68,14 +68,10 @@ bbr_profile_name() {
   esac
 }
 
-# 单连接缓冲区上限（字节）：bbr_buf_cap 内存MB [big]
+# 单连接缓冲区上限（字节）：bbr_buf_cap 内存MB
 bbr_buf_cap() {
   local mem=$1 mb
-  if [[ ${2:-} == big ]]; then
-    if ((mem < 400)); then mb=16; elif ((mem < 1800)); then mb=32; else mb=64; fi
-  else
-    if ((mem < 400)); then mb=16; else mb=32; fi
-  fi
+  if ((mem < 400)); then mb=16; elif ((mem < 1800)); then mb=32; else mb=64; fi
   echo $((mb << 20))
 }
 
@@ -90,20 +86,17 @@ bbr_tcp_mem() {
 # 按 BDP 算缓冲区：bbr_bdp_buf 带宽Mbps 延迟ms 内存MB → 2×BDP 向上取 2 的幂（MB），限制在 8MB 到上限之间
 bbr_bdp_buf() {
   local bdp=$(($1 * $2 * 125)) cap buf=$((8 << 20))
-  cap=$(bbr_buf_cap "$3" big)
+  cap=$(bbr_buf_cap "$3")
   while ((buf < bdp * 2 && buf < cap)); do buf=$((buf * 2)); done
   echo "$buf"
 }
 
 # 生成配置：bbr_conf 方案 内存MB [带宽Mbps 延迟ms]
 bbr_conf() {
-  local p=$1 mem=$2 buf lowat=131072 tag=$1
+  local p=$1 mem=$2 buf tag=$1
   case $p in
     basic) ;;
-    balanced) buf=$(bbr_buf_cap "$mem") ;;
-    lowlat) buf=$(bbr_buf_cap "$mem"); lowat=16384 ;;
-    longhaul) buf=$(bbr_buf_cap "$mem" big) ;;
-    custom|auto|landing) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
+    auto|landing) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
     *) return 1 ;;
   esac
   printf '# 由 v（server-harden） 生成\n# profile: %s\n' "$tag"
@@ -115,7 +108,7 @@ net.core.wmem_max = $buf
 net.ipv4.tcp_rmem = 4096 131072 $buf
 net.ipv4.tcp_wmem = 4096 16384 $buf
 net.ipv4.tcp_mem = $(bbr_tcp_mem "$mem")
-net.ipv4.tcp_notsent_lowat = $lowat
+net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_fastopen = 3
@@ -443,7 +436,7 @@ bbr_auto() {  # bbr_auto v1|v3
       return 0
     fi
   elif bbr_is_xanmod; then
-    err "当前是 BBRv3 内核，要用 v1 请先卸载（选 9）"; return 1
+    err "当前是 BBRv3 内核，要用 v1 请先卸载（选 5）"; return 1
   fi
   mem=$(mem_mb)
   before=$(bbr_snapshot)
@@ -590,57 +583,23 @@ bbr_cwnd_off() {  # [quiet]
   [[ ${1:-} == quiet ]] || ok "初始窗口已恢复默认（10）"
 }
 
-bbr_cwnd_menu() {
-  title "初始拥塞窗口"
-  cat <<'EOF'
-  新连接一开始能连发的包数（内核默认 10 个，约 14KB）。调大后网页、API 这类短连接起步更快；
-  对代理的大流量下载影响很小。丢包严重的线路不宜过大。同时设置 initrwnd（初始接收窗口）。
-EOF
-  info "当前：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "默认 10")"
-  echo
-  ui_item 1 "16（丢包多）"
-  ui_item 2 "32（推荐）"
-  ui_item 3 "64（干净大带宽）"
-  ui_item 4 "恢复默认（10）"
-  local c
-  ui_prompt c
-  case $c in
-    1) bbr_cwnd_set 16 ;; 2) bbr_cwnd_set 32 ;; 3) bbr_cwnd_set 64 ;;
-    4) bbr_cwnd_off ;;
-  esac
-}
-
-bbr_read_num() {  # bbr_read_num 变量 提示 最小 最大
-  local v
-  read -rp "$2: " v || return 1
-  [[ $v =~ ^[0-9]+$ ]] && ((10#$v >= $3 && 10#$v <= $4)) || { err "请输入 $3-$4 的整数"; return 1; }
-  printf -v "$1" '%d' "$((10#$v))"
-}
-
 bbr_menu() {
   title "BBR 拥塞控制"
   bbr_show
   echo
   ui_item 1 "自动调优（推荐）"
   ui_item 2 "自动调优 BBRv3"
-  ui_item 3 "标准 BBR"
-  ui_item 4 "均衡优化"
-  ui_item 5 "跨境高延迟"
-  ui_item 6 "低延迟"
-  ui_item 7 "按带宽定制"
-  ui_item 8 "恢复默认"
+  ui_item 3 "落地机调优（按到中转机的延迟）"
+  ui_item 4 "恢复默认"
   if [[ -n $(bbr_xm_pkgs) ]]; then
-    ui_item 9 "卸载 BBRv3 内核"
+    ui_item 5 "卸载 BBRv3 内核"
   else
-    ui_item 9 "安装 BBRv3 内核"
+    ui_item 5 "安装 BBRv3 内核"
   fi
-  ui_item 10 "初始拥塞窗口"
-  ui_item 11 "落地机调优（按到中转机的延迟）"
-  local c mem bw rtt
+  local c
   ui_prompt c
-  mem=$(mem_mb)
   case $c in
-    [1-7]|11)
+    1|2|3)
       grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || modprobe tcp_bbr &>/dev/null
       if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
         if in_container; then err "容器无法开启 BBR，需服务商在宿主机开"
@@ -651,19 +610,8 @@ bbr_menu() {
       ;;&
     1) bbr_auto v1 || return ;;
     2) bbr_auto v3 || return; bbr_is_xanmod || return ;;
-    3) bbr_apply basic "$mem" ;;
-    4) bbr_apply balanced "$mem" ;;
-    5) bbr_apply longhaul "$mem" ;;
-    6) bbr_apply lowlat "$mem" ;;
-    7)
-      bbr_read_num bw "带宽（Mbps）" 1 100000 || return
-      bbr_read_num rtt "延迟（ms）" 1 1000 || return
-      local buf cap
-      buf=$(bbr_bdp_buf "$bw" "$rtt" "$mem") cap=$(bbr_buf_cap "$mem" big)
-      info "缓冲区 $((buf >> 20)) MB"
-      ((buf >= cap && bw * rtt * 250 > cap)) && warn "受内存限制只能 $((cap >> 20)) MB，跑不满该带宽"
-      bbr_apply custom "$mem" "$bw" "$rtt" ;;
-    8)
+    3) bbr_landing || return ;;
+    4)
       bbr_restore_orig
       rm -f "$BBR_FILE" "$BBR_ORIG"
       bbr_cwnd_off quiet
@@ -671,11 +619,9 @@ bbr_menu() {
       sed -i -E 's/^# server-harden: (net\.(core|ipv4)\.)/\1/' /etc/sysctl.conf 2>/dev/null
       ok "已恢复为 $(cc_now)，队列 $(bbr_qdisc_now)"
       return ;;
-    9)
+    5)
       if [[ -n $(bbr_xm_pkgs) ]]; then bbr_xanmod_remove; else bbr_xanmod_install; fi
       return ;;
-    10) bbr_cwnd_menu; return ;;
-    11) bbr_landing || return ;;
     *) return ;;
   esac
   if [[ $(cc_now) == bbr ]]; then
