@@ -1,25 +1,25 @@
 # ---------- 16. BBR ----------
 # 方案写在 $BBR_FILE 里，第二行「# profile: 名称」标记当前方案。
 # 首次应用前把要改的参数原值存到 $BBR_ORIG，「恢复默认」和切换方案时先还原，避免旧方案的参数残留。
-# 缓冲区上限按内存定（tcp_mem 由内核按内存自动限制总量，这里只放开单连接上限）：
-#   均衡 / 低延迟：<512M 16MB，其余 32MB；跨境 / 定制上限：<512M 16MB，<2G 32MB，≥2G 64MB
-#   （实测干净线路单连接速度≈缓冲区 / RTT：8MB 在 135ms 下只能跑约 500Mbps，所以均衡档不再给 8MB）
+# 缓冲区上限按内存定（留出内核保留内存余量：512M 机实测约 464M、2G 机约 1950M）：
+#   均衡 / 低延迟：<400M 16MB，其余 32MB；跨境 / 定制 / 自动上限：<400M 16MB，<1800M 32MB，≥1800M 64MB
+#   同时按总内存 12%/16%/20% 设置 tcp_mem，避免小内存机默认 tcp_mem 过小在多并发高 BDP 下压扁发送缓冲。
 # rmem_max ≥ 8MB 同时满足 Hysteria2（quic-go 需要约 7MB 的 UDP 接收缓冲）。
 readonly BBR_ORIG=$STATE_DIR/bbr.orig
 readonly BBR_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max
-net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.tcp_notsent_lowat net.ipv4.tcp_slow_start_after_idle
+net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.tcp_mem net.ipv4.tcp_notsent_lowat net.ipv4.tcp_slow_start_after_idle
 net.ipv4.tcp_mtu_probing net.ipv4.tcp_fastopen net.core.netdev_max_backlog net.core.somaxconn net.ipv4.tcp_max_syn_backlog"
 # BBRv3：装 XanMod LTS 内核（自带 BBRv3，名字仍是 bbr）。仓库按系统代号分 suite（旧的 releases suite 已停用）
 readonly XM_LIST=/etc/apt/sources.list.d/xanmod-server-harden.list
 readonly XM_KEY=/etc/apt/keyrings/xanmod-server-harden.asc
 readonly XM_REPO=http://deb.xanmod.org
 # 自动调优：到国内的延迟用 TcpQuality 作者维护的三网节点（getNodes），拉不到时用北京三网兜底；
-# 本机带宽用 Cloudflare 测速上传（最多 5 秒 / 50MB）。缓冲区 = 2 × 带宽 × 最远节点延迟。
+# 本机带宽用 Cloudflare 测速上传（最多 6 秒 / 50MB，扣除握手耗时）。缓冲区 = 2 × 带宽 × 最远节点延迟。
 readonly BBR_NODES_URL='https://tcpquality.ibsgss.uk/getNodes?format=tsv&scope=v4'
 readonly BBR_PROBE_PROV="北京 上海 广东"
-readonly BBR_PROBE_FALLBACK="北京 电信 42.81.80.86 443
-北京 联通 221.194.175.109 443
-北京 移动 120.255.0.180 443"
+readonly BBR_PROBE_FALLBACK="北京 电信 106.37.68.13 80
+北京 联通 221.222.185.232 80
+北京 移动 211.136.25.153 80"
 readonly BBR_UP_URL=https://speed.cloudflare.com/__up
 # 落地机调优：落地机发数据的两段是「到中转机」（下载）和「到网站」（上传），到国内的延迟用不上
 readonly BBR_LANDING_SITES="Google www.google.com 443
@@ -34,6 +34,31 @@ readonly DV6_CONF=/etc/dynamicv6-next/guest.json  # 商家 DynamicV6 程序管�
 
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
 
+# 默认路由网卡（去重）
+bbr_default_devs() {
+  { ip -4 route show default; ip -6 route show default; } 2>/dev/null |
+    awk '{for (i = 1; i < NF; i++) if ($i == "dev") { if (!seen[$(i+1)]++) print $(i+1); break }}'
+}
+
+# 默认网卡实际生效的队列（拿不到时回退到 default_qdisc）
+bbr_qdisc_now() {
+  local dev q=""
+  if command -v tc >/dev/null; then
+    dev=$(bbr_default_devs | head -n1)
+    [[ -n $dev ]] && q=$(tc qdisc show dev "$dev" 2>/dev/null | awk 'NR == 1 {print $2}')
+  fi
+  [[ -n $q ]] && echo "$q" || sysctl -n net.core.default_qdisc 2>/dev/null
+}
+
+# 立即切换默认网卡的实时队列（无需重启；容器或无 tc 时跳过）
+bbr_qdisc_apply() {
+  local q=${1:-} dev
+  [[ -n $q ]] && command -v tc >/dev/null || return 0
+  while read -r dev; do
+    [[ -n $dev ]] && tc qdisc replace dev "$dev" root "$q" 2>/dev/null || true
+  done < <(bbr_default_devs)
+}
+
 bbr_profile() { sed -n 's/^# profile: //p' "$BBR_FILE" 2>/dev/null | head -n1; }
 bbr_profile_name() {
   case $1 in
@@ -47,11 +72,19 @@ bbr_profile_name() {
 bbr_buf_cap() {
   local mem=$1 mb
   if [[ ${2:-} == big ]]; then
-    if ((mem < 512)); then mb=16; elif ((mem < 2048)); then mb=32; else mb=64; fi
+    if ((mem < 400)); then mb=16; elif ((mem < 1800)); then mb=32; else mb=64; fi
   else
-    if ((mem < 512)); then mb=16; else mb=32; fi
+    if ((mem < 400)); then mb=16; else mb=32; fi
   fi
   echo $((mb << 20))
+}
+
+# TCP 全局内存阈值（页数，总内存 12% / 16% / 20%）：bbr_tcp_mem 内存MB [页大小字节]
+bbr_tcp_mem() {
+  local ps=${2:-$(getconf PAGESIZE 2>/dev/null || echo 4096)} total
+  ((ps > 0)) || ps=4096
+  total=$(($1 * 1048576 / ps))
+  echo "$((total * 12 / 100)) $((total * 16 / 100)) $((total * 20 / 100))"
 }
 
 # 按 BDP 算缓冲区：bbr_bdp_buf 带宽Mbps 延迟ms 内存MB → 2×BDP 向上取 2 的幂（MB），限制在 8MB 到上限之间
@@ -81,6 +114,7 @@ net.core.rmem_max = $buf
 net.core.wmem_max = $buf
 net.ipv4.tcp_rmem = 4096 131072 $buf
 net.ipv4.tcp_wmem = 4096 16384 $buf
+net.ipv4.tcp_mem = $(bbr_tcp_mem "$mem")
 net.ipv4.tcp_notsent_lowat = $lowat
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_mtu_probing = 1
@@ -92,28 +126,31 @@ EOF
 }
 
 bbr_save_orig() {
-  [[ -s $BBR_ORIG ]] && return 0
   mkdir -p "$STATE_DIR"
   local k v
   for k in $BBR_KEYS; do
+    [[ -s $BBR_ORIG ]] && grep -q "^${k} =" "$BBR_ORIG" && continue
     v=$(sysctl -n "$k" 2>/dev/null) || continue
     # 旧版本已开过 BBR（有 $BBR_FILE 但没存原值）：当前值是我们改的，记为内核默认
-    if [[ -f $BBR_FILE ]]; then
+    if [[ -f $BBR_FILE ]] && grep -q "^[[:space:]]*${k}[[:space:]]*=" "$BBR_FILE"; then
       case $k in
         net.ipv4.tcp_congestion_control) v=cubic ;;
         net.core.default_qdisc) v=fq_codel ;;
       esac
     fi
-    printf '%s = %s\n' "$k" "${v//$'\t'/ }"
-  done >"$BBR_ORIG"
+    printf '%s = %s\n' "$k" "${v//$'\t'/ }" >>"$BBR_ORIG"
+  done
 }
 
 bbr_restore_orig() {
+  local orig_q=fq_codel
   if [[ -s $BBR_ORIG ]]; then
     sysctl -p "$BBR_ORIG" &>/dev/null
+    orig_q=$(sed -n 's/^net\.core\.default_qdisc = //p' "$BBR_ORIG" 2>/dev/null | head -n1)
   else  # 旧版本开启的 BBR 没有存原值
     sysctl -qw net.ipv4.tcp_congestion_control=cubic net.core.default_qdisc=fq_codel &>/dev/null
   fi
+  bbr_qdisc_apply "${orig_q:-fq_codel}"
   # 原值里的缓冲可能比 Hysteria2 需要的小：重新套用节点的 UDP 缓冲设置
   [[ -f $LD_SYSCTL ]] && sysctl -p "$LD_SYSCTL" &>/dev/null
   return 0
@@ -147,6 +184,7 @@ bbr_apply() {
     warn "部分参数未生效（容器常见）："
     sed 's/^/    /' <<<"$out"
   fi
+  bbr_qdisc_apply fq
   sysctl_persist
   out=$(bbr_conflicts)
   if [[ -n $out ]]; then
@@ -161,7 +199,7 @@ bbr_show() {
   local p
   p=$(bbr_profile)
   info "内核 $(uname -r)$(bbr_is_xanmod && echo "（BBRv3）")，内存 $(mem_mb) MB"
-  info "当前 $(cc_now) + $(sysctl -n net.core.default_qdisc 2>/dev/null)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
+  info "当前 $(cc_now) + $(bbr_qdisc_now)，方案：$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
   info "单连接缓冲上限 读 $(($(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) >> 10)) KB / 写 $(($(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) >> 10)) KB"
   info "初始拥塞窗口：$(bbr_cwnd_now || true)$([[ -z $(bbr_cwnd_now) ]] && echo "默认 10")"
 }
@@ -249,60 +287,93 @@ bbr_xanmod_remove() {
 }
 
 # ---- 自动调优
-# TCP 握手耗时（ms），连不上返回 1
+# TCP 握手耗时（ms），计时放在子进程内去掉 fork 开销；连不上返回 1
 bbr_tcp_ms() {
-  local t0 t1
-  t0=$(date +%s%N)
-  timeout 2 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null || return 1
-  t1=$(date +%s%N)
-  echo $(((t1 - t0) / 1000000))
+  timeout 2 bash -c 't0=$(date +%s%N); exec 3<>/dev/tcp/"$1"/"$2" 2>/dev/null || exit 1; t1=$(date +%s%N); echo $(((t1 - t0) / 1000000))' _ "$1" "$2" 2>/dev/null
 }
 
-# 探测点：每行「省份 运营商 IP 端口」
+# 探测点：每行「省份 运营商 IP 端口 [备用IP 备用端口]」
 bbr_probe_targets() {
   local r
-  r=$(curl -fsS --max-time 10 "$BBR_NODES_URL" 2>/dev/null) &&
+  r=$(curl -fsS --retry 1 --connect-timeout 5 --max-time 10 "$BBR_NODES_URL" 2>/dev/null) &&
     awk -F'\t' -v want=" $BBR_PROBE_PROV " '$1 == "cdn" && $2 == 4 && $6 != "" && index(want, " " $3 " ") {
-      print $3, $4, $6, ($7 ? $7 : 80) }' <<<"$r" | grep . && return 0
+      p = ($7 ? $7 : 80); bp = ($11 ? $11 : 80)
+      if ($10 != "" && ($10 != $6 || bp != p)) print $3, $4, $6, p, $10, bp
+      else print $3, $4, $6, p }' <<<"$r" | grep . && return 0
   echo "$BBR_PROBE_FALLBACK"
 }
 
-# 并行探测，每个点 3 次：stdin 探测点 → stdout「省份 运营商 最小ms 丢包次数」（没有有效样本时最小值为 -）。
-# 握手 ≥1 秒说明 SYN 丢了靠重传才连上：记一次丢包，耗时含 1 秒重传等待，不算进延迟
+# 单个探测点 3 次握手：bbr_probe_host 主机/IP 端口 → 「最小ms 丢包次数」（无有效样本时最小值为 -）
+# 域名先解析一次去掉 DNS 耗时；握手 ≥1 秒说明 SYN 丢了靠重传才连上，记为丢包、不算进延迟
+bbr_probe_host() {
+  local host=$1 port=$2 min="" lost=0 v _ r
+  if [[ $host != *:* && ! $host =~ ^[0-9.]+$ ]] && command -v getent >/dev/null; then
+    r=$(getent ahosts "$host" 2>/dev/null | awk 'NR == 1 {print $1}')
+    [[ -n $r ]] && host=$r
+  fi
+  for _ in 1 2 3; do
+    if v=$(bbr_tcp_ms "$host" "$port"); then
+      if ((v >= 1000)); then lost=$((lost + 1)); continue; fi
+      [[ -z $min ]] || ((v < min)) && min=$v
+    else
+      lost=$((lost + 1))
+    fi
+  done
+  echo "${min:--} $lost"
+}
+
+# 并行探测：stdin 探测点 → stdout「省份 运营商 最小ms 丢包次数」；主节点全不通且有备用点时自动回退备用点
 bbr_probe_all() {
-  local prov isp ip port d i=0
+  local prov isp ip port bip bport d i=0
   d=$(mktemp -d)
-  while read -r prov isp ip port; do
+  while read -r prov isp ip port bip bport; do
+    [[ -n $ip && -n $port ]] || continue
     i=$((i + 1))
     (
-      local min="" lost=0 v _
-      for _ in 1 2 3; do
-        if v=$(bbr_tcp_ms "$ip" "$port"); then
-          if ((v >= 1000)); then lost=$((lost + 1)); continue; fi
-          [[ -z $min ]] || ((v < min)) && min=$v
-        else
-          lost=$((lost + 1))
-        fi
-      done
-      echo "$prov $isp ${min:--} $lost" >"$d/$i"
+      local min lost
+      read -r min lost <<<"$(bbr_probe_host "$ip" "$port")"
+      if [[ $min == - && -n ${bip:-} && -n ${bport:-} ]]; then
+        read -r min lost <<<"$(bbr_probe_host "$bip" "$bport")"
+      fi
+      echo "$prov $isp $min $lost" >"$d/$i"
     ) &
   done
   wait
   cat "$d"/* 2>/dev/null
-  rm -rf "$d"
+  rm -r -f "$d"
 }
 
-# 汇总：stdin 为 bbr_probe_all 的输出 → 「延迟ms 丢包% 成功点数」，延迟取各点最小值里最大的（最远的也要跑满）
+# 汇总：stdin 为 bbr_probe_all 的输出 → 「延迟ms 丢包% 成功点数」
+# 延迟取各点最小值里最大的（最远的也要跑满）；丢包率只按有响应的点算，避免个别死节点误拉高丢包
 bbr_rtt_summary() {
-  awk '{ n++; lost += $4; if ($3 != "-") { ok++; if ($3 > rtt) rtt = $3 } }
-    END { printf "%d %d %d\n", rtt, n ? lost * 100 / (n * 3) : 0, ok }'
+  awk '{ n++; if ($3 != "-") { ok++; lost += $4; if ($3 > rtt) rtt = $3 } }
+    END { printf "%d %d %d\n", rtt, ok ? lost * 100 / (ok * 3) : (n ? 100 : 0), ok }'
 }
 
-# 本机上传带宽（Mbps），失败输出空
+# 根据 curl 计时与上传字节算纯传输带宽（Mbps，扣除 DNS/TCP/TLS 握手耗时）
+bbr_upload_calc() {  # pretransfer秒 total秒 bytes
+  awk -v pre="${1:-0}" -v tot="${2:-0}" -v sz="${3:-0}" 'BEGIN {
+    t = tot - pre; if (t <= 0.01) t = tot
+    if (t > 0 && sz > 0) { m = int(sz * 8 / t / 1000000); if (m >= 1) print m }
+  }'
+}
+
+# 本机上传带宽（Mbps），失败输出空；遇 CF 偶发 100-continue / 尾部卡死时重试一次取较高值
 bbr_upload_mbps() {
-  local v
-  v=$(head -c 50000000 /dev/zero | curl -s -o /dev/null --max-time 6 -w '%{speed_upload}' -T - -X POST "$BBR_UP_URL" 2>/dev/null)
-  awk -v v="${v:-0}" 'BEGIN { m = int(v * 8 / 1000000); if (m >= 1) print m }'
+  local attempt out rc code pre tot sz m best=0
+  for attempt in 1 2; do
+    out=$(head -c 50000000 /dev/zero | curl -s -o /dev/null --max-time 6 \
+      -w '%{http_code} %{time_pretransfer} %{time_total} %{size_upload}' \
+      -T - -X POST "$BBR_UP_URL" 2>/dev/null)
+    rc=$?
+    read -r code pre tot sz <<<"$out"
+    m=$(bbr_upload_calc "${pre:-0}" "${tot:-0}" "${sz:-0}")
+    [[ -n $m ]] && ((m > best)) && best=$m
+    # 正常完成（200），或慢速线路正常跑满 6 秒（≤25MB 且非 100 卡死）无需重试
+    if ((rc == 0)) && [[ ${code:-} == 200 ]]; then break; fi
+    if ((rc == 28)) && [[ ${code:-} != 100 && ${sz:-0} -gt 0 && ${sz:-0} -le 25000000 ]]; then break; fi
+  done
+  ((best >= 1)) && echo "$best"
 }
 
 # ---- 调优前后对比
@@ -317,14 +388,17 @@ bbr_hbytes() {
 
 # 当前设置快照：每行「项目|值」
 bbr_snapshot() {
-  local p v
+  local p v ps
   p=$(bbr_profile)
   echo "方案|$([[ -n $p ]] && bbr_profile_name "$p" || echo 未设置)"
   echo "拥塞控制|$(cc_now)"
-  echo "队列|$(sysctl -n net.core.default_qdisc 2>/dev/null)"
+  echo "队列|$(bbr_qdisc_now)"
   echo "单连接读缓冲上限|$(bbr_hbytes "$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null | awk '{print $3}')")"
   echo "单连接写缓冲上限|$(bbr_hbytes "$(sysctl -n net.ipv4.tcp_wmem 2>/dev/null | awk '{print $3}')")"
   echo "rmem_max / wmem_max|$(bbr_hbytes "$(sysctl -n net.core.rmem_max 2>/dev/null)") / $(bbr_hbytes "$(sysctl -n net.core.wmem_max 2>/dev/null)")"
+  v=$(sysctl -n net.ipv4.tcp_mem 2>/dev/null | awk '{print $3}')
+  ps=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+  echo "TCP 全局内存上限|$([[ $v =~ ^[0-9]+$ ]] && bbr_hbytes $((v * ps)) || echo "?")"
   v=$(sysctl -n net.ipv4.tcp_notsent_lowat 2>/dev/null)
   echo "发送队列阈值|$([[ $v == 4294967295 ]] && echo 不限 || bbr_hbytes "$v")"
   v=$(sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null)
@@ -390,7 +464,16 @@ bbr_auto() {  # bbr_auto v1|v3
 
 # 测带宽后应用：bbr_tune_apply 方案 内存MB 延迟ms 丢包% 调优前快照
 bbr_tune_apply() {
-  local p=$1 mem=$2 rtt=$3 loss=$4 before=$5 bw
+  local p=$1 mem=$2 rtt=$3 loss=$4 before=$5 bw cur_wmem
+  # 全新机器若仍是 cubic 或默认小缓冲，先保存原值再临时开 BBR + 16MB 写缓冲测速，避免旧参数压低带宽
+  bbr_save_orig
+  cur_wmem=$(sysctl -n net.core.wmem_max 2>/dev/null || echo 0)
+  if [[ $(cc_now) != bbr ]] || ((cur_wmem < (16 << 20))); then
+    modprobe tcp_bbr &>/dev/null
+    sysctl -qw net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr \
+      net.core.wmem_max=$((16 << 20)) net.ipv4.tcp_wmem="4096 16384 $((16 << 20))" 2>/dev/null
+    bbr_qdisc_apply fq
+  fi
   info "测上传带宽..."
   bw=$(bbr_upload_mbps)
   if [[ -z $bw ]]; then
@@ -398,7 +481,7 @@ bbr_tune_apply() {
   fi
   ((bw > 100000)) && bw=100000
   info "带宽 ${bw}Mbps，延迟 ${rtt}ms → 缓冲 $(($(bbr_bdp_buf "$bw" "$rtt" "$mem") >> 20)) MB"
-  bbr_apply "$p" "$mem" "$bw" "$rtt" || return 1
+  bbr_apply "$p" "$mem" "$bw" "$rtt" || { bbr_restore_orig; return 1; }
   info "丢包 ${loss}% → 初始窗口 $(bbr_cwnd_pick "$loss")"
   bbr_cwnd_set "$(bbr_cwnd_pick "$loss")" || warn "初始窗口没设上，不影响 BBR"
   bbr_diff_show "$before" "$(bbr_snapshot)"
@@ -469,7 +552,7 @@ bbr_cwnd_set() {  # 窗口
   # 能改的默认路由都要设上（RA / nhid 路由由内核管理，脚本跳过）：一条都没设上就撤销，部分成功时提示
   local total set
   total=$({ ip -4 route show default; [[ -e $DV6_CONF ]] || ip -6 route show default; } 2>/dev/null | grep -v '^[[:space:]]' | grep -vcE ' proto ra | nhid ')
-  set=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c "initcwnd $n ")
+  set=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -cE "initcwnd $n( |$)")
   if ((total == 0)); then
     err "默认路由由 RA 管理，无法设置"; bbr_cwnd_off quiet; return 1
   fi
@@ -483,7 +566,9 @@ bbr_cwnd_set() {  # 窗口
   [[ -e $DV6_CONF ]] && info "IPv6 路由由 DynamicV6 管理，已跳过"
   if has_systemd; then
     tpl_write "$CWND_UNIT_FILE" bbr_cwnd_unit || return 1
-    svc_daemon_reload; svc_enable "$CWND_UNIT"
+    svc_daemon_reload
+    systemctl reenable "$CWND_UNIT" &>/dev/null || svc_enable "$CWND_UNIT"
+    svc_restart "$CWND_UNIT" &>/dev/null || true
   else
     mkdir -p "${CWND_LOCALD%/*}"
     printf '#!/bin/sh
@@ -571,7 +656,7 @@ bbr_menu() {
     5) bbr_apply longhaul "$mem" ;;
     6) bbr_apply lowlat "$mem" ;;
     7)
-            bbr_read_num bw "带宽（Mbps）" 1 100000 || return
+      bbr_read_num bw "带宽（Mbps）" 1 100000 || return
       bbr_read_num rtt "延迟（ms）" 1 1000 || return
       local buf cap
       buf=$(bbr_bdp_buf "$bw" "$rtt" "$mem") cap=$(bbr_buf_cap "$mem" big)
@@ -584,7 +669,7 @@ bbr_menu() {
       bbr_cwnd_off quiet
       # 应用方案时注释掉的 sysctl.conf 同名设置，恢复回来（重启后生效）
       sed -i -E 's/^# server-harden: (net\.(core|ipv4)\.)/\1/' /etc/sysctl.conf 2>/dev/null
-      ok "已恢复为 $(cc_now)，队列 $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+      ok "已恢复为 $(cc_now)，队列 $(bbr_qdisc_now)"
       return ;;
     9)
       if [[ -n $(bbr_xm_pkgs) ]]; then bbr_xanmod_remove; else bbr_xanmod_install; fi

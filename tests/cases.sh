@@ -353,16 +353,18 @@ eq "规则更新：校验失败恢复旧文件、不重启" "new|" "$(cat "$upd/
 
 # ---------- BBR 方案
 eq "bbr_buf_cap 小内存" $((16 << 20)) "$(bbr_buf_cap 256)"
-eq "bbr_buf_cap 512M" $((32 << 20)) "$(bbr_buf_cap 512)"
+eq "bbr_buf_cap 512M 套餐（实测 464M）" $((32 << 20)) "$(bbr_buf_cap 464)"
 eq "bbr_buf_cap 4G" $((32 << 20)) "$(bbr_buf_cap 4096)"
 eq "bbr_buf_cap big 256M" $((16 << 20)) "$(bbr_buf_cap 256 big)"
-eq "bbr_buf_cap big 2G" $((64 << 20)) "$(bbr_buf_cap 2048 big)"
+eq "bbr_buf_cap big 512M 套餐（实测 464M）" $((32 << 20)) "$(bbr_buf_cap 464 big)"
+eq "bbr_buf_cap big 2G 套餐（实测 1950M）" $((64 << 20)) "$(bbr_buf_cap 1950 big)"
+eq "bbr_tcp_mem 464M / 4KB 页" "14254 19005 23756" "$(bbr_tcp_mem 464 4096)"
 eq "bbr_bdp_buf 低 BDP 取下限 8MB" $((8 << 20)) "$(bbr_bdp_buf 100 50 4096)"
 eq "bbr_bdp_buf 1G×180ms → 64MB" $((64 << 20)) "$(bbr_bdp_buf 1000 180 4096)"
 eq "bbr_bdp_buf 受内存限制" $((16 << 20)) "$(bbr_bdp_buf 1000 180 256)"
 eq "bbr_conf basic" $'# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n.' "$(bbr_conf basic 1024; echo .)"
 out=$(bbr_conf custom 2048 500 160)
-[[ $out == *"# profile: custom 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
+[[ $out == *"# profile: custom 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
   T "bbr_conf custom" || F "bbr_conf custom" "$out"
 out=$(bbr_conf lowlat 1024)
 [[ $out == *"tcp_notsent_lowat = 16384"* && $out == *"rmem_max = $((32 << 20))"* ]] && T "bbr_conf lowlat" || F "bbr_conf lowlat" "$out"
@@ -415,7 +417,10 @@ eq "bbr_landing_targets 地址解析" "relay.example.com 443|relay.example.com 8
 eq "bbr_landing_targets 不填中转机只测网站" "3 0" "$(bbr_landing_targets "" | grep -c ' 443$') $(bbr_landing_targets "" | grep -c '^中转机')"
 eq "bbr_cwnd_pick 低丢包" 32 "$(bbr_cwnd_pick 11)"
 eq "bbr_cwnd_pick 高丢包" 16 "$(bbr_cwnd_pick 29)"
-eq "bbr_rtt_summary 无有效样本的点不参与延迟" "94 50 1" "$(printf '%s\n' '北京 电信 94 0' '北京 移动 - 3' | bbr_rtt_summary)"
+eq "bbr_rtt_summary 无有效样本的点不参与延迟和丢包" "94 0 1" "$(printf '%s\n' '北京 电信 94 0' '北京 移动 - 3' | bbr_rtt_summary)"
+eq "bbr_upload_calc 扣除握手耗时" "800" "$(bbr_upload_calc 0.25 0.75 50000000)"
+eq "bbr_upload_calc 极短总时间回退 total" "800" "$(bbr_upload_calc 0.50 0.50 50000000)"
+eq "bbr_upload_calc 0 字节输出空" "" "$(bbr_upload_calc 0.1 1.0 0)"
 for v in 4.13.0 5.10.0-30-amd64 6.12.117+deb13-amd64 6.18.63-x64v3-xanmod1; do bbr_kernel_ge 4 13 "$v" && T "bbr_kernel_ge 4.13：$v" || F "bbr_kernel_ge 4.13：$v" "应为真"; done
 for v in 4.9.0-19-amd64 4.12.14 3.10.0-1160.el7.x86_64; do bbr_kernel_ge 4 13 "$v" && F "bbr_kernel_ge 4.13：$v" "应为假" || T "bbr_kernel_ge 4.13：$v 拒绝"; done
 eq "bbr_hbytes" "16MB|6.5MB|208KB|不限|?" "$(bbr_hbytes 16777216)|$(bbr_hbytes 6815744)|$(bbr_hbytes 212992)|$(bbr_hbytes 不限)|$(bbr_hbytes "")"
