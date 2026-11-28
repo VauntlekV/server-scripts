@@ -233,6 +233,25 @@ done
 eq "微软系 Reality 目标被拒" "" "$bad"
 eq "非微软域名不误伤" "" "$good"
 
+# Reality 预设库：域名格式对、不含微软系、不重复
+bad="" seen=" "
+for d in "${LD_SNI_US_WEST[@]}" "${LD_SNI_JP[@]}" "${LD_SNI_HK[@]}" "${LD_SNI_SG[@]}"; do
+  { valid_domain "$d" && ! ld_sni_banned "$d" && [[ $seen != *" $d "* ]]; } || bad+=" $d"
+  seen+="$d "
+done
+eq "Reality 预设库：域名有效、无微软系、无重复" "" "$bad"
+# 地区判断：假的 Cloudflare trace
+sni_region() { (L=$1 C=$2; curl() { printf 'fl=1\nloc=%s\ncolo=%s\n' "$L" "$C"; }; ld_sni_region); }
+eq "Reality 地区：美西 / 美东 / 日本 / 韩国 / 香港 / 台湾 / 新加坡 / 马来西亚 / 德国" \
+  "us-west||jp|jp|hk|hk|sg|sg|" \
+  "$(sni_region US LAX)|$(sni_region US IAD)|$(sni_region JP NRT)|$(sni_region KR ICN)|$(sni_region HK HKG)|$(sni_region TW TPE)|$(sni_region SG SIN)|$(sni_region MY KUL)|$(sni_region DE FRA)"
+eq "Reality 地区：trace 取不到时为空" "" "$( (curl() { return 7; }; ld_sni_region) )"
+# 并发测速：只留可用的（H2 时要求协商到 HTTP/2），按延迟排序，同延迟按传入顺序
+eq "Reality 测速排序" $'5 b.com\n5 e.com\n30 a.com' "$(
+  ld_curl_h2() { return 0; }
+  ld_sni_probe() { case $1 in a.com) echo "2 30" ;; b.com) echo "2 5" ;; d.com) echo "1.1 3" ;; e.com) echo "2 5" ;; *) return 1 ;; esac; }
+  ld_sni_rank a.com b.com c.com d.com e.com)"
+
 # 客户端输出（不依赖 sing-box：证书用假的）
 ld_fill "ss vl atr hop"
 LD_AT_REALITY=1

@@ -6194,7 +6194,7 @@ xui_deploy() {
     XUI_DOMAIN=$v
     xui_check_dns "$XUI_DOMAIN" || return 1
   else
-    xui_ask_target "${def_domain:-$LD_SNI_DEFAULT}" || return 1
+    xui_ask_target "$def_domain" || return 1
   fi
 
   if ((XUI_SITE)); then
@@ -6326,11 +6326,12 @@ xui_deploy() {
   xui_info
 }
 
-# 不要伪装站时的 Reality 目标网站：TLS1.3 + H2 检查与候选测速沿用节点模块的 ld_sni_*
+# 不要伪装站时的 Reality 目标网站：默认值（按地区自动挑）、TLS1.3 + H2 检查与候选测速沿用节点模块的 ld_sni_*
 xui_ask_target() {
-  local v d=$1
-  ld_sni_banned "$d" && d=$LD_SNI_DEFAULT
+  local v d
   command -v curl &>/dev/null || pkg_install curl || return 1
+  ld_sni_pick_default "$1"
+  d=$LD_SNI_DEF
   while :; do
     read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
     v=${v:-$d}
@@ -7190,7 +7191,7 @@ sui_deploy() {
     SUI_TLS_PORT=$v
   else
     local XUI_DOMAIN=""
-    xui_ask_target "${def_domain:-$LD_SNI_DEFAULT}" || return 1
+    xui_ask_target "$def_domain" || return 1
     SUI_DOMAIN=$XUI_DOMAIN
   fi
 
@@ -7976,10 +7977,35 @@ ld_port_conflict() {
 }
 
 # Reality 目标网站检查：TLS1.3（+ HTTP/2，curl 支持时），顺带测本机到它的 TCP 连接耗时
-# 默认 Sony 日本官网（相机）；微软系域名用的人太多、特征明显，不允许用；走 Cloudflare 的网站不推荐
-# （Reality 握手转发到 CF 节点，与本机 IP 段对不上）。最好挑本机附近、不走 CDN 的网站（如当地大学官网）。
+# 微软系域名用的人太多、特征明显，不允许用；走 Cloudflare 的网站不推荐（Reality 握手转发到 CF 节点，与本机 IP 段对不上）。
+# 本机在美西 / 日本 / 香港 / 新加坡（及周边）时，从对应预设库并发测速，挑延迟最低的作默认值；其它地区默认 Sony 日本官网。
 readonly LD_SNI_DEFAULT=www.sony.jp
 readonly LD_SNI_CANDS=(www.sony.jp www.apple.com addons.mozilla.org www.amazon.com dl.google.com www.nvidia.com)
+# 预设库：大学 / 研究机构 / 当地企业官网，不走 CDN（Cloudflare、Akamai、Fastly、CloudFront、Imperva、EdgeOne 等都排除），
+# 服务器在当地机房或当地云区域，TLS1.3 + H2，不含微软 / 谷歌 / 苹果这类跨国大厂。2026-11 在当地实测；延迟相同时排前面的优先。
+readonly LD_SNI_US_WEST=(
+  www.sdsc.edu www.ics.uci.edu www.sandiego.edu www.washington.edu www.reed.edu www.up.edu
+  www.unr.edu foothill.edu www.hmc.edu www.library.ucla.edu www.cpp.edu www.lmu.edu
+  www.csueastbay.edu www.calacademy.org www.sonic.com www.quadranet.com
+)
+readonly LD_SNI_JP=(
+  www.tmu.ac.jp www.toyo.ac.jp www.tufs.ac.jp www.saitama-u.ac.jp www.u-toyama.ac.jp www.ynu.ac.jp
+  www.kanazawa-u.ac.jp www.aoyama.ac.jp www.chuo-u.ac.jp www.konan-u.ac.jp www.ritsumei.ac.jp
+  www.ryukoku.ac.jp www.hit-u.ac.jp www.nig.ac.jp www.seinan-gu.ac.jp www.kindai.ac.jp
+  www.yamada-denki.jp www.nojima.co.jp
+)
+readonly LD_SNI_HK=(
+  hkust.edu.hk lib.hku.hk www.hkapa.edu www.chuhai.edu.hk www.hsu.edu.hk www.um.edu.mo
+  www.hkah.org.hk www.hktvmall.com www.hkisp.org.hk www.citybus.com.hk www.sogo.com.hk
+)
+readonly LD_SNI_SG=(
+  www.tll.org.sg www.oldchangkee.com www.stengg.com www.mustafa.com.sg www.transcab.com.sg
+  www.sunteccity.com.sg www.bestdenki.com.sg www.aztech.com www.sea.com www.shopee.sg
+  www.astons.com.sg www.tanglinclub.org.sg www.paragon.com.sg www.guocoland.com.sg www.yakun.com www.tunglok.com
+)
+# 地区判断：Cloudflare trace 的 loc（IP 所在国家）；美国 / 加拿大再看 colo（就近机房），落在这些机房才算美西
+readonly LD_SNI_TRACE=https://www.cloudflare.com/cdn-cgi/trace
+readonly LD_SNI_WEST_COLOS="LAX SJC SFO SEA PDX PHX LAS SAN SMF SLC DEN FAT OAK BUR ONT YVR"
 # 微软系域名：含 microsoft 的，以及 msn / bing / live / office / azure / windows / xbox 等的 .com / .net
 ld_sni_banned() {
   local d=${1,,}
@@ -7991,17 +8017,17 @@ ld_sni_cf() {
   curl -sI --max-time 5 "https://$1/" 2>/dev/null | grep -qiE '^(cf-ray:|server: *cloudflare)'
 }
 ld_curl_h2() { curl -V 2>/dev/null | grep -qw HTTP2; }
-# ld_sni_probe 域名 h2(0/1) → "HTTP版本 毫秒"
+# ld_sni_probe 域名 h2(0/1) → "HTTP版本 毫秒"（毫秒是 TCP 握手耗时，不含 DNS 解析）
 ld_sni_probe() {
   local out
   local h2=()
   (($2)) && h2=(--http2)
   # 只要握手结果：HEAD 不下正文；curl 失败（超时等）时再试一次（不用 --retry：遇到 503 会复用连接，耗时变 0）
   out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
-    -w '%{http_version} %{time_connect}' "https://$1/" 2>/dev/null) ||
+    -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) ||
     out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
-      -w '%{http_version} %{time_connect}' "https://$1/" 2>/dev/null) || return 1
-  awk '{printf "%s %d\n", $1, $2 * 1000}' <<<"$out"
+      -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) || return 1
+  awk '{ms = ($3 - $2) * 1000; printf "%s %d\n", $1, (ms > 0 ? ms + 0.5 : 0)}' <<<"$out"
 }
 ld_sni_check() {
   local h2=0 r
@@ -8011,8 +8037,85 @@ ld_sni_check() {
   ld_sni_cf "$1" && { warn "$1 走 Cloudflare，不适合做 Reality 目标"; return 1; }
   ok "$1 可用，延迟 ${r#* }ms"
 }
+# ld_sni_region → us-west / jp / hk / sg，不在预设地区时输出空（韩国归日本，台湾、澳门归香港，东南亚归新加坡）
+ld_sni_region() {
+  local t loc colo
+  t=$(curl -4 -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null || curl -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null) || return 0
+  loc=$(sed -n 's/^loc=//p' <<<"$t")
+  colo=$(sed -n 's/^colo=//p' <<<"$t")
+  case $loc in
+    JP|KR) echo jp ;;
+    HK|MO|TW) echo hk ;;
+    SG|MY|ID|TH|VN|PH) echo sg ;;
+    US|CA) [[ -n $colo && " $LD_SNI_WEST_COLOS " == *" $colo "* ]] && echo us-west ;;
+  esac
+  return 0
+}
+# ld_sni_rank 域名… → 测速（每批并发 4 个，太多会互相拖慢），输出可用的「毫秒 域名」，按延迟排序（同延迟按传入顺序）
+ld_sni_rank() {
+  local h2=0 d i=0 dir r
+  local -a pids=()
+  ld_curl_h2 && h2=1
+  dir=$(mktemp -d) || return 1
+  for d in "$@"; do
+    {
+      r=$(ld_sni_probe "$d" "$h2") && { ((!h2)) || [[ ${r%% *} == 2 ]]; } && echo "${r#* } $i $d" >"$dir/$i"
+    } &
+    pids+=($!)
+    i=$((i + 1))
+    ((${#pids[@]} < 4)) && continue
+    wait "${pids[@]}" 2>/dev/null
+    pids=()
+  done
+  ((${#pids[@]})) && wait "${pids[@]}" 2>/dev/null
+  cat "$dir"/* 2>/dev/null | sort -n -k1,1 -k2,2 | awk '{print $1, $3}'
+  rm -f "$dir"/*
+  rmdir "$dir"
+}
+# 按本机地区从预设库测速：LD_SNI_RANK 是可用的「毫秒 域名」（按延迟排序），LD_SNI_BEST 是最快且不走 Cloudflare 的
+LD_SNI_RANK="" LD_SNI_BEST=""
+ld_sni_auto() {
+  local region name ms d
+  local -a pool=()
+  LD_SNI_RANK="" LD_SNI_BEST=""
+  region=$(ld_sni_region)
+  case $region in
+    us-west) name=美西; pool=("${LD_SNI_US_WEST[@]}") ;;
+    jp) name=日本; pool=("${LD_SNI_JP[@]}") ;;
+    hk) name=香港; pool=("${LD_SNI_HK[@]}") ;;
+    sg) name=新加坡; pool=("${LD_SNI_SG[@]}") ;;
+    *) info "本机不在预设地区，默认 $LD_SNI_DEFAULT"; return 1 ;;
+  esac
+  info "本机在${name}，从预设库测速 ${#pool[@]} 个网站 ..."
+  LD_SNI_RANK=$(ld_sni_rank "${pool[@]}")
+  [[ -n $LD_SNI_RANK ]] || { warn "预设库网站都连不上，默认 $LD_SNI_DEFAULT"; return 1; }
+  while read -r ms d; do
+    ld_sni_cf "$d" && continue
+    LD_SNI_BEST=$d
+    ok "推荐 $d，延迟 ${ms}ms"
+    return 0
+  done <<<"$LD_SNI_RANK"
+  return 1
+}
+# Reality 目标默认值放 LD_SNI_DEF（设全局变量，不能在 $(...) 里调）：
+# 已有的沿用（换了已导入的客户端就连不上），没有就用按地区挑出的，都没有用 Sony
+ld_sni_pick_default() {
+  local cur=$1
+  ld_sni_banned "$cur" && { warn "$cur 是微软系域名，已禁用"; cur=""; }
+  ld_sni_auto
+  LD_SNI_DEF=${cur:-${LD_SNI_BEST:-$LD_SNI_DEFAULT}}
+  if [[ -n $cur && -n $LD_SNI_BEST && $cur != "$LD_SNI_BEST" ]]; then
+    info "回车沿用 $cur，换推荐的就输入 $LD_SNI_BEST"
+  fi
+  return 0
+}
 ld_sni_suggest() {
-  local h2=0 d r
+  local h2=0 d r ms
+  if [[ -n $LD_SNI_RANK ]]; then
+    info "预设库延迟最低的："
+    while read -r ms d; do echo "    $d  ${ms}ms"; done < <(head -n 5 <<<"$LD_SNI_RANK")
+    return 0
+  fi
   ld_curl_h2 && h2=1
   info "备选网站延迟："
   for d in "${LD_SNI_CANDS[@]}"; do
@@ -8025,8 +8128,9 @@ ld_sni_suggest() {
 }
 # Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
 ld_ask_reality() {
-  local v d=${LD_VL_SNI:-$LD_SNI_DEFAULT}
-  ld_sni_banned "$d" && { warn "$d 是微软系域名，已禁用"; d=$LD_SNI_DEFAULT; }
+  local v d
+  ld_sni_pick_default "$LD_VL_SNI"
+  d=$LD_SNI_DEF
   while :; do
     read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
     v=${v:-$d}

@@ -891,7 +891,7 @@ xui_deploy() {
     XUI_DOMAIN=$v
     xui_check_dns "$XUI_DOMAIN" || return 1
   else
-    xui_ask_target "${def_domain:-$LD_SNI_DEFAULT}" || return 1
+    xui_ask_target "$def_domain" || return 1
   fi
 
   if ((XUI_SITE)); then
@@ -1023,11 +1023,12 @@ xui_deploy() {
   xui_info
 }
 
-# 不要伪装站时的 Reality 目标网站：TLS1.3 + H2 检查与候选测速沿用节点模块的 ld_sni_*
+# 不要伪装站时的 Reality 目标网站：默认值（按地区自动挑）、TLS1.3 + H2 检查与候选测速沿用节点模块的 ld_sni_*
 xui_ask_target() {
-  local v d=$1
-  ld_sni_banned "$d" && d=$LD_SNI_DEFAULT
+  local v d
   command -v curl &>/dev/null || pkg_install curl || return 1
+  ld_sni_pick_default "$1"
+  d=$LD_SNI_DEF
   while :; do
     read -rp "Reality 目标网站（就近、不走 CDN）[$d]: " v || return 1
     v=${v:-$d}

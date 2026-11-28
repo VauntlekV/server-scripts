@@ -486,7 +486,7 @@ sui_deploy() {
     SUI_TLS_PORT=$v
   else
     local XUI_DOMAIN=""
-    xui_ask_target "${def_domain:-$LD_SNI_DEFAULT}" || return 1
+    xui_ask_target "$def_domain" || return 1
     SUI_DOMAIN=$XUI_DOMAIN
   fi
 
