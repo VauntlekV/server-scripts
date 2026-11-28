@@ -1772,6 +1772,7 @@ notify_load() {
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=4 TG_XR_GB=10
   TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200 TG_XR_TRUST=""
   TG_V6=0 TG_V6_FAIL=3
+  TG_GEO=0
   # shellcheck disable=SC1090
   [[ -s $NOTIFY_CONF ]] && . "$NOTIFY_CONF"
 }
@@ -1783,7 +1784,7 @@ notify_save() {
    printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\nTG_XR_TRUST=%q\n' \
     "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
     "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF"
-   printf 'TG_V6=%q\nTG_V6_FAIL=%q\n' "$TG_V6" "$TG_V6_FAIL" >>"$NOTIFY_CONF")
+   printf 'TG_V6=%q\nTG_V6_FAIL=%q\nTG_GEO=%q\n' "$TG_V6" "$TG_V6_FAIL" "$TG_GEO" >>"$NOTIFY_CONF")
   chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
 }
 
@@ -2612,6 +2613,72 @@ ${lines%$'\n'}
   fi
 }
 
+# ---------- 每周 Google IP 送中检测 ----------
+# 每 7 天检查默认 IPv4、全部租用 IPv6（v6_addrs）与原生公网 IPv6；仅两次复测均判定送中时告警，没送中不通知
+readonly GEO_INT=604800
+
+geo_probe_once() {  # geo_probe_once <-4|-6> [源地址]：输出 ok:<GL> | cn:<GL> | err
+  local fam=$1 iface=${2:-} body gl
+  body=$(curl "$fam" -fsSL --connect-timeout 8 -m 15 ${iface:+--interface "$iface"} "https://www.youtube.com/premium" 2>/dev/null) || { echo err; return 0; }
+  gl=$(grep -oE '"INNERTUBE_CONTEXT_GL":"[A-Z]{2}"' <<<"$body" | head -n 1 | sed -E 's/.*"([A-Z]{2})"/\1/')
+  if [[ $gl == CN ]] || grep -qi "not available in your country" <<<"$body"; then
+    echo "cn:${gl:-CN}"
+  elif [[ -n $gl ]]; then
+    echo "ok:$gl"
+  else
+    echo err
+  fi
+}
+
+geo_targets() {  # 每行：标签<TAB>-4|-6<TAB>源地址(可空)
+  local v4 leased native a
+  v4=$(ip -4 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+  [[ -n $v4 ]] && printf 'IPv4 (%s)\t-4\t\n' "$v4"
+  leased=$(v6_addrs)
+  if [[ -n $leased ]]; then
+    while IFS= read -r a; do
+      [[ -n $a ]] && printf '租用 IPv6 (%s)\t-6\t%s\n' "$a" "$a"
+    done <<<"$leased"
+    native=$(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | grep -vxF "$leased" | head -n 1)
+    [[ -n $native ]] && printf '原生 IPv6 (%s)\t-6\t%s\n' "$native" "$native"
+  else
+    native=$(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+    [[ -n $native ]] && printf 'IPv6 (%s)\t-6\t\n' "$native"
+  fi
+}
+
+chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检测结果
+  local force=${1:-0} label fam iface res bad="" summary=""
+  ((force)) || ((NOW - ${S[geo_ts]:-0} >= GEO_INT)) || return 0
+  while IFS=$'\t' read -r label fam iface; do
+    [[ -n $label ]] || continue
+    res=$(geo_probe_once "$fam" "$iface")
+    if [[ $res == cn:* ]]; then
+      sleep 3
+      res=$(geo_probe_once "$fam" "$iface")
+    fi
+    if [[ $res == cn:* ]]; then
+      bad+="🚫 \`$label\` → ${res#cn:}（疑似送中）"$'\n'
+      summary+="${summary:+; }$label=CN"
+    elif [[ $res == ok:* ]]; then
+      summary+="${summary:+; }$label=${res#ok:}"
+    else
+      summary+="${summary:+; }$label=ERR"
+    fi
+    ((force)) && echo "  $label => $res"
+  done < <(geo_targets)
+  [[ -n $summary ]] || return 0
+  S[geo_ts]=$NOW
+  S[geo_last]=$summary
+  if [[ -n $bad ]]; then
+    send "🚨 IP 疑似被 Google 送中 · $(host)
+--
+${bad%$'\n'}
+--
+🕐 $(fmt_time "$NOW")"
+  fi
+}
+
 # 定时器入口：开了告警就全查；只开每日摘要时只累计流量
 check() {
   NOW=$(date +%s)
@@ -2627,6 +2694,7 @@ check() {
   fi
   [[ ${TG_XR:-0} == 1 ]] && chk_xray
   [[ ${TG_V6:-0} == 1 ]] && chk_v6
+  [[ ${TG_GEO:-0} == 1 ]] && chk_geo
   st_save
 }
 
@@ -2810,6 +2878,14 @@ status() {
     done
     [[ -n ${S[v6_miss]:-} ]] && echo "  x-ui 出站绑定失效：${S[v6_miss]}"
   fi
+  if [[ ${TG_GEO:-0} == 1 ]]; then
+    if [[ -n ${S[geo_ts]:-} ]]; then
+      echo "IP 送中检测（每周，上次 $(dg_t "${S[geo_ts]}")）："
+      echo "  ${S[geo_last]:-无}"
+    else
+      echo "IP 送中检测（每周）：尚未运行"
+    fi
+  fi
 }
 
 # ---------- 巡检摘要（给 AI agent 读：只输出，不推送） ----------
@@ -2870,6 +2946,7 @@ dg_self() {
   [[ ${TG_DAILY:-0} == 1 ]] && on+=" 每日摘要"
   [[ ${TG_XR:-0} == 1 ]] && on+=" 滥用监控"
   [[ ${TG_V6:-0} == 1 ]] && on+=" 租用IPv6"
+  [[ ${TG_GEO:-0} == 1 ]] && on+=" IP送中"
   echo "开启：${on:- 无}"
   if [[ -f $STATE/monitor.state ]]; then
     age=$(((NOW - $(stat -c %Y "$STATE/monitor.state")) / 60))
@@ -3329,14 +3406,15 @@ main() {
   done
   : "${TG_TZ:=}"
   mkdir -p "$STATE"
-  # check / daily 都读改写状态文件，同一分钟触发时互相覆盖：串行执行
+  # check / daily / geo 都读改写状态文件，同一分钟触发时互相覆盖：串行执行
   case ${1:-} in
-    check|daily) if command -v flock >/dev/null; then exec 9>"$STATE/.lock"; flock -w 60 9 || exit 0; fi ;;
+    check|daily|geo) if command -v flock >/dev/null; then exec 9>"$STATE/.lock"; flock -w 60 9 || exit 0; fi ;;
   esac
   case ${1:-} in
     login-bg) [[ ${TG_LOGIN:-0} == 1 ]] && login_bg ;;
     check) check ;;
     daily) daily ;;
+    geo) NOW=$(date +%s); st_load; chk_geo 1; st_save ;;
     status) status ;;
     # 巡检公钥经 SSH 调用时，小时数取 SSH_ORIGINAL_COMMAND 的最后一个词（如 "digest 6"）
     digest)
@@ -3377,7 +3455,7 @@ ${4:-}
 ✅ Telegram 通知工作正常
 --
 🕐 $(fmt_time)" ;;
-    *) echo "用法：$0 {check|daily|status|digest [小时]|alerts [起]|inspect 用户 起 止|xui-backup|test}"; exit 1 ;;
+    *) echo "用法：$0 {check|daily|geo|status|digest [小时]|alerts [起]|inspect 用户 起 止|xui-backup|test}"; exit 1 ;;
   esac
 }
 
@@ -3514,7 +3592,7 @@ notify_apply() {
   if ! has_systemd; then
     has_openrc || return 0
     # 只开每日摘要时，5 分钟任务只负责累计流量
-    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 ]]; then
+    if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 || $TG_GEO == 1 ]]; then
       cron_set notify-check "*/5 * * * * nice -n 19 $NOTIFY_SCRIPT check >/dev/null 2>&1"
     else
       cron_set notify-check ""
@@ -3540,7 +3618,7 @@ notify_apply() {
   notify_units
   systemctl daemon-reload
   # 只开每日摘要时，5 分钟定时器只负责累计流量
-  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 ]]; then
+  if [[ $TG_ALERT == 1 || $TG_DAILY == 1 || $TG_XR == 1 || $TG_V6 == 1 || $TG_GEO == 1 ]]; then
     systemctl enable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
   else
     systemctl disable --now "$NOTIFY_MON_UNIT.timer" &>/dev/null
@@ -3776,6 +3854,16 @@ notify_ask_v6() {
   TG_V6=1
 }
 
+notify_ask_geo() {
+  echo "  每周检查一次出站 IP 是否被 Google 送中，仅送中时通知"
+  echo "  有租用 IPv6 时逐条检测每条出口"
+  if confirm "开启每周 IP 送中检测？" "$([[ $TG_GEO == 1 ]] && echo Y || echo N)"; then
+    TG_GEO=1
+  else
+    TG_GEO=0
+  fi
+}
+
 notify_show() {
   notify_load
   if ! notify_enabled; then info "未启用"; return; fi
@@ -3786,6 +3874,7 @@ notify_show() {
   info "每日摘要：$([[ $TG_DAILY == 1 ]] && echo "$TG_DAILY_AT" || echo 关)"
   xui_installed && info "滥用监控：$([[ $TG_XR == 1 ]] && echo 开 || echo 关)"
   [[ $TG_V6 == 1 ]] && info "租用 IPv6：开，$(v6_addrs | grep -c .) 个"
+  [[ $TG_GEO == 1 ]] && info "IP 送中检测：开（每周）"
   (($(notify_dg_count))) && info "AI 巡检公钥：$(notify_dg_count) 把"
   (($(notify_bk_count))) && info "备份公钥：$(notify_bk_count) 把"
 }
@@ -3831,6 +3920,7 @@ notify_menu() {
   ui_item 11 "滥用监控（3x-ui）"
   ui_item 12 "租用 IPv6 监控"
   ui_item 13 "AI 巡检 / 备份（受限公钥）"
+  ui_item 14 "IP 送中检测（每周）"
   ui_prompt c
   case $c in
     1) notify_ask_bot || return 1 ;;
@@ -3858,6 +3948,7 @@ notify_menu() {
     11) notify_ask_xray || return 1 ;;
     12) notify_ask_v6 || return 1 ;;
     13) notify_dg_menu; return ;;
+    14) notify_ask_geo || return 1 ;;
     *) return ;;
   esac
   notify_save

@@ -550,6 +550,30 @@ eq "chk_v6：x-ui 出站绑的地址不在本机报一次，回来报恢复" \
   $'🟠 x-ui 出站绑定失效 · h ❌ att-2 → '"$C"$' 不在本机\n-\n✅ x-ui 出站绑定恢复 · h' \
   "$(v6_sim "$A||$A|att-1@$A att-2@$C" "$A||$A|att-1@$A att-2@$C" "$A||$A $C|att-1@$A att-2@$C")"
 
+# ---------- 每周 IP 送中检测（notify-agent 的 chk_geo）
+geo_lib=$TEST_TMP/geo-lib.sh
+{ grep '^readonly GEO_INT=' src/templates/notify-agent.sh
+  awk '/^(geo_[a-z_]+|chk_geo)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh; } >"$geo_lib"
+# shellcheck disable=SC1090,SC2329
+geo_sim() (
+  unset -f S; declare -A S=(); NOW=1700000000 TG_TZ=UTC
+  . "$geo_lib"
+  host() { echo h; }; fmt_time() { echo t; }; sleep() { :; }
+  geo_targets() { printf 'IPv4 (1.2.3.4)\t-4\t\n租用 IPv6 (%s)\t-6\t%s\n' "$A" "$A"; }
+  local seq=("$@") out="" idxf=$TEST_TMP/geo-idx
+  echo 0 >"$idxf"
+  geo_probe_once() { local i; i=$(<"$idxf"); echo $((i + 1)) >"$idxf"; echo "${seq[i]:-ok:US}"; }
+  send() { out+="${1%%$'\n'*}"; }
+  chk_geo; echo "${out:--}"
+  out=""; NOW=$((NOW + 300)); chk_geo; echo "${out:--}"          # 未满 7 天跳过
+  out=""; NOW=$((NOW + 604800)); chk_geo; echo "${out:--}"       # 满 7 天再查
+)
+eq "chk_geo：正常时完全静默不通知" $'-\n-\n-' "$(geo_sim ok:US ok:US ok:US ok:US)"
+eq "chk_geo：偶发一次 CN 二次复测恢复不误报" $'-\n-\n-' "$(geo_sim cn:CN ok:US ok:US ok:US ok:US)"
+eq "chk_geo：连续两次确认送中才报，7 天内不重复报" \
+  $'🚨 IP 疑似被 Google 送中 · h\n-\n-' \
+  "$(geo_sim ok:US cn:CN cn:CN ok:US ok:US)"
+
 # ---------- SSH 登录合并（notify-agent 的 login_push，单独从模板取出来测）
 login_lib=$TEST_TMP/login-lib.sh
 { grep '^readonly LOGIN_' src/templates/notify-agent.sh

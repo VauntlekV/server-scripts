@@ -809,6 +809,72 @@ ${lines%$'\n'}
   fi
 }
 
+# ---------- 每周 Google IP 送中检测 ----------
+# 每 7 天检查默认 IPv4、全部租用 IPv6（v6_addrs）与原生公网 IPv6；仅两次复测均判定送中时告警，没送中不通知
+readonly GEO_INT=604800
+
+geo_probe_once() {  # geo_probe_once <-4|-6> [源地址]：输出 ok:<GL> | cn:<GL> | err
+  local fam=$1 iface=${2:-} body gl
+  body=$(curl "$fam" -fsSL --connect-timeout 8 -m 15 ${iface:+--interface "$iface"} "https://www.youtube.com/premium" 2>/dev/null) || { echo err; return 0; }
+  gl=$(grep -oE '"INNERTUBE_CONTEXT_GL":"[A-Z]{2}"' <<<"$body" | head -n 1 | sed -E 's/.*"([A-Z]{2})"/\1/')
+  if [[ $gl == CN ]] || grep -qi "not available in your country" <<<"$body"; then
+    echo "cn:${gl:-CN}"
+  elif [[ -n $gl ]]; then
+    echo "ok:$gl"
+  else
+    echo err
+  fi
+}
+
+geo_targets() {  # 每行：标签<TAB>-4|-6<TAB>源地址(可空)
+  local v4 leased native a
+  v4=$(ip -4 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+  [[ -n $v4 ]] && printf 'IPv4 (%s)\t-4\t\n' "$v4"
+  leased=$(v6_addrs)
+  if [[ -n $leased ]]; then
+    while IFS= read -r a; do
+      [[ -n $a ]] && printf '租用 IPv6 (%s)\t-6\t%s\n' "$a" "$a"
+    done <<<"$leased"
+    native=$(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | grep -vxF "$leased" | head -n 1)
+    [[ -n $native ]] && printf '原生 IPv6 (%s)\t-6\t%s\n' "$native" "$native"
+  else
+    native=$(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+    [[ -n $native ]] && printf 'IPv6 (%s)\t-6\t\n' "$native"
+  fi
+}
+
+chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检测结果
+  local force=${1:-0} label fam iface res bad="" summary=""
+  ((force)) || ((NOW - ${S[geo_ts]:-0} >= GEO_INT)) || return 0
+  while IFS=$'\t' read -r label fam iface; do
+    [[ -n $label ]] || continue
+    res=$(geo_probe_once "$fam" "$iface")
+    if [[ $res == cn:* ]]; then
+      sleep 3
+      res=$(geo_probe_once "$fam" "$iface")
+    fi
+    if [[ $res == cn:* ]]; then
+      bad+="🚫 \`$label\` → ${res#cn:}（疑似送中）"$'\n'
+      summary+="${summary:+; }$label=CN"
+    elif [[ $res == ok:* ]]; then
+      summary+="${summary:+; }$label=${res#ok:}"
+    else
+      summary+="${summary:+; }$label=ERR"
+    fi
+    ((force)) && echo "  $label => $res"
+  done < <(geo_targets)
+  [[ -n $summary ]] || return 0
+  S[geo_ts]=$NOW
+  S[geo_last]=$summary
+  if [[ -n $bad ]]; then
+    send "🚨 IP 疑似被 Google 送中 · $(host)
+--
+${bad%$'\n'}
+--
+🕐 $(fmt_time "$NOW")"
+  fi
+}
+
 # 定时器入口：开了告警就全查；只开每日摘要时只累计流量
 check() {
   NOW=$(date +%s)
@@ -824,6 +890,7 @@ check() {
   fi
   [[ ${TG_XR:-0} == 1 ]] && chk_xray
   [[ ${TG_V6:-0} == 1 ]] && chk_v6
+  [[ ${TG_GEO:-0} == 1 ]] && chk_geo
   st_save
 }
 
@@ -1007,6 +1074,14 @@ status() {
     done
     [[ -n ${S[v6_miss]:-} ]] && echo "  x-ui 出站绑定失效：${S[v6_miss]}"
   fi
+  if [[ ${TG_GEO:-0} == 1 ]]; then
+    if [[ -n ${S[geo_ts]:-} ]]; then
+      echo "IP 送中检测（每周，上次 $(dg_t "${S[geo_ts]}")）："
+      echo "  ${S[geo_last]:-无}"
+    else
+      echo "IP 送中检测（每周）：尚未运行"
+    fi
+  fi
 }
 
 # ---------- 巡检摘要（给 AI agent 读：只输出，不推送） ----------
@@ -1067,6 +1142,7 @@ dg_self() {
   [[ ${TG_DAILY:-0} == 1 ]] && on+=" 每日摘要"
   [[ ${TG_XR:-0} == 1 ]] && on+=" 滥用监控"
   [[ ${TG_V6:-0} == 1 ]] && on+=" 租用IPv6"
+  [[ ${TG_GEO:-0} == 1 ]] && on+=" IP送中"
   echo "开启：${on:- 无}"
   if [[ -f $STATE/monitor.state ]]; then
     age=$(((NOW - $(stat -c %Y "$STATE/monitor.state")) / 60))
@@ -1526,14 +1602,15 @@ main() {
   done
   : "${TG_TZ:=}"
   mkdir -p "$STATE"
-  # check / daily 都读改写状态文件，同一分钟触发时互相覆盖：串行执行
+  # check / daily / geo 都读改写状态文件，同一分钟触发时互相覆盖：串行执行
   case ${1:-} in
-    check|daily) if command -v flock >/dev/null; then exec 9>"$STATE/.lock"; flock -w 60 9 || exit 0; fi ;;
+    check|daily|geo) if command -v flock >/dev/null; then exec 9>"$STATE/.lock"; flock -w 60 9 || exit 0; fi ;;
   esac
   case ${1:-} in
     login-bg) [[ ${TG_LOGIN:-0} == 1 ]] && login_bg ;;
     check) check ;;
     daily) daily ;;
+    geo) NOW=$(date +%s); st_load; chk_geo 1; st_save ;;
     status) status ;;
     # 巡检公钥经 SSH 调用时，小时数取 SSH_ORIGINAL_COMMAND 的最后一个词（如 "digest 6"）
     digest)
@@ -1574,7 +1651,7 @@ ${4:-}
 ✅ Telegram 通知工作正常
 --
 🕐 $(fmt_time)" ;;
-    *) echo "用法：$0 {check|daily|status|digest [小时]|alerts [起]|inspect 用户 起 止|xui-backup|test}"; exit 1 ;;
+    *) echo "用法：$0 {check|daily|geo|status|digest [小时]|alerts [起]|inspect 用户 起 止|xui-backup|test}"; exit 1 ;;
   esac
 }
 
