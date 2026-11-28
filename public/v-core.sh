@@ -2619,9 +2619,9 @@ readonly GEO_INT=604800
 
 geo_probe_once() {  # geo_probe_once <-4|-6> [源地址]：输出 ok:<GL> | cn:<GL> | err
   local fam=$1 iface=${2:-} body gl
-  body=$(curl "$fam" -fsSL --connect-timeout 8 -m 15 ${iface:+--interface "$iface"} "https://www.youtube.com/premium" 2>/dev/null) || { echo err; return 0; }
+  body=$(curl "$fam" -fsSL --connect-timeout 8 -m 15 -H "Accept-Language: en-US,en;q=0.9" ${iface:+--interface "$iface"} "https://www.youtube.com/premium" 2>/dev/null) || { echo err; return 0; }
   gl=$(grep -oE '"INNERTUBE_CONTEXT_GL":"[A-Z]{2}"' <<<"$body" | head -n 1 | sed -E 's/.*"([A-Z]{2})"/\1/')
-  if [[ $gl == CN ]] || grep -qi "not available in your country" <<<"$body"; then
+  if [[ $gl == CN ]] || grep -qiE "not available in your country|www\.google\.cn" <<<"$body"; then
     echo "cn:${gl:-CN}"
   elif [[ -n $gl ]]; then
     echo "ok:$gl"
