@@ -341,9 +341,9 @@ EOF
 EOF
 }
 
-# 写配置 → nginx -t → reload，失败还原；$1 = 站点配置文件（默认 3x-ui 的）
+# 写配置 → nginx -t → reload，失败还原
 xui_nginx_apply() {
-  local f=${1:-$XUI_NGINX} old=""
+  local f=$XUI_NGINX old=""
   [[ -f $f ]] && old=$(cat "$f")
   # Debian 自带的 default 站点也占 80 default_server，删掉（只删符号链接，原文件保留）
   [[ -L /etc/nginx/sites-enabled/default ]] && rm -f /etc/nginx/sites-enabled/default

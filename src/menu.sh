@@ -54,7 +54,7 @@ readonly MENU_FEATURED=22
 # 直达参数的入口：落地机相关的都顺带装好快捷命令 v
 cli_landing() { ensure_shortcut; landing_menu cli; }
 cli_landing_info() { ensure_shortcut; ld_ready && ld_show_info; }
-cli_relay() { ensure_shortcut; ld_relay_setup; }
+cli_relay() { ensure_shortcut; ld_relay_setup "$@"; }
 cli_route() { ensure_shortcut; if (($#)); then ld_route_add "$*"; else ld_route_menu; fi; }
 
 # menu_rule 宽度：一条暗色分隔线

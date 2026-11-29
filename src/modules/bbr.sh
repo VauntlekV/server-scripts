@@ -198,6 +198,7 @@ bbr_show() {
 }
 
 # x86-64 psABI 等级（同 XanMod 的 check_x86-64_psabi.sh）：bbr_psabi [CPU flags]，不支持 x86-64 输出 0
+# shellcheck disable=SC2120  # CPU flags 参数只在测试里传，平时读 /proc/cpuinfo
 bbr_psabi() {
   local f l=0 lv x
   f=" ${1:-$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | cut -d: -f2)} "
@@ -353,8 +354,8 @@ bbr_upload_calc() {  # pretransfer秒 total秒 bytes
 
 # 本机上传带宽（Mbps），失败输出空；遇 CF 偶发 100-continue / 尾部卡死时重试一次取较高值
 bbr_upload_mbps() {
-  local attempt out rc code pre tot sz m best=0
-  for attempt in 1 2; do
+  local _ out rc code pre tot sz m best=0
+  for _ in 1 2; do
     out=$(head -c 50000000 /dev/zero | curl -s -o /dev/null --max-time 6 \
       -w '%{http_code} %{time_pretransfer} %{time_total} %{size_upload}' \
       -T - -X POST "$BBR_UP_URL" 2>/dev/null)

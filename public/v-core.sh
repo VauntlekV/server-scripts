@@ -15,7 +15,7 @@
 #   bash <(curl -fsSL <脚本地址>) --easytier           EasyTier 私有组网 / 中继
 #   bash <(curl -fsSL <脚本地址>) --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
 #   bash <(curl -fsSL <脚本地址>) --landing            落地机 / 直连节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
-#   bash <(curl -fsSL <脚本地址>) --relay              本机作中转（粘贴上游落地机 ss:// 链接）
+#   bash <(curl -fsSL <脚本地址>) --relay [ss://…]     本机作中转（上游落地机的 ss:// 链接，不带就交互粘贴）
 #   bash <(curl -fsSL <脚本地址>) --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
 #
 # 设计要点：
@@ -4171,6 +4171,7 @@ bbr_show() {
 }
 
 # x86-64 psABI 等级（同 XanMod 的 check_x86-64_psabi.sh）：bbr_psabi [CPU flags]，不支持 x86-64 输出 0
+# shellcheck disable=SC2120  # CPU flags 参数只在测试里传，平时读 /proc/cpuinfo
 bbr_psabi() {
   local f l=0 lv x
   f=" ${1:-$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | cut -d: -f2)} "
@@ -4326,8 +4327,8 @@ bbr_upload_calc() {  # pretransfer秒 total秒 bytes
 
 # 本机上传带宽（Mbps），失败输出空；遇 CF 偶发 100-continue / 尾部卡死时重试一次取较高值
 bbr_upload_mbps() {
-  local attempt out rc code pre tot sz m best=0
-  for attempt in 1 2; do
+  local _ out rc code pre tot sz m best=0
+  for _ in 1 2; do
     out=$(head -c 50000000 /dev/zero | curl -s -o /dev/null --max-time 6 \
       -w '%{http_code} %{time_pretransfer} %{time_total} %{size_upload}' \
       -T - -X POST "$BBR_UP_URL" 2>/dev/null)
@@ -5573,9 +5574,9 @@ EOF
 EOF
 }
 
-# 写配置 → nginx -t → reload，失败还原；$1 = 站点配置文件（默认 3x-ui 的）
+# 写配置 → nginx -t → reload，失败还原
 xui_nginx_apply() {
-  local f=${1:-$XUI_NGINX} old=""
+  local f=$XUI_NGINX old=""
   [[ -f $f ]] && old=$(cat "$f")
   # Debian 自带的 default 站点也占 80 default_server，删掉（只删符号链接，原文件保留）
   [[ -L /etc/nginx/sites-enabled/default ]] && rm -f /etc/nginx/sites-enabled/default
@@ -6539,7 +6540,7 @@ readonly LD_VARS=(LD_SS LD_PORT LD_SS_PUB LD_KEY LD_ALLOW LD_V6
   LD_WARP LD_WARP_PRIV LD_WARP_PEER LD_WARP_EP LD_WARP_PORT LD_WARP_V4 LD_WARP_V6 LD_WARP_RES LD_WARP_ID LD_WARP_TOKEN)
 
 ld_installed() { [[ -x $LD_BIN ]]; }
-ld_version() { "${1:-$LD_BIN}" version 2>/dev/null | awk 'NR==1{print $3}'; }
+ld_version() { "$LD_BIN" version 2>/dev/null | awk 'NR==1{print $3}'; }
 ld_active() { svc_active "$LD_UNIT"; }
 ld_test() { "$1" check -c "$2" &>/dev/null; }
 ld_any() { ((LD_SS + LD_VL + LD_AT + LD_HY > 0)); }
@@ -9333,7 +9334,7 @@ readonly MENU_FEATURED=22
 # 直达参数的入口：落地机相关的都顺带装好快捷命令 v
 cli_landing() { ensure_shortcut; landing_menu cli; }
 cli_landing_info() { ensure_shortcut; ld_ready && ld_show_info; }
-cli_relay() { ensure_shortcut; ld_relay_setup; }
+cli_relay() { ensure_shortcut; ld_relay_setup "$@"; }
 cli_route() { ensure_shortcut; if (($#)); then ld_route_add "$*"; else ld_route_menu; fi; }
 
 # menu_rule 宽度：一条暗色分隔线

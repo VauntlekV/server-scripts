@@ -45,7 +45,7 @@ readonly LD_VARS=(LD_SS LD_PORT LD_SS_PUB LD_KEY LD_ALLOW LD_V6
   LD_WARP LD_WARP_PRIV LD_WARP_PEER LD_WARP_EP LD_WARP_PORT LD_WARP_V4 LD_WARP_V6 LD_WARP_RES LD_WARP_ID LD_WARP_TOKEN)
 
 ld_installed() { [[ -x $LD_BIN ]]; }
-ld_version() { "${1:-$LD_BIN}" version 2>/dev/null | awk 'NR==1{print $3}'; }
+ld_version() { "$LD_BIN" version 2>/dev/null | awk 'NR==1{print $3}'; }
 ld_active() { svc_active "$LD_UNIT"; }
 ld_test() { "$1" check -c "$2" &>/dev/null; }
 ld_any() { ((LD_SS + LD_VL + LD_AT + LD_HY > 0)); }
