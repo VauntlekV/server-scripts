@@ -79,6 +79,7 @@ pkg_install() {
         sqlite3) p=sqlite ;;
         systemd-timesyncd) p=chrony ;;
         qrencode) p=libqrencode-tools ;;
+        libnginx-mod-stream) p=nginx-mod-stream ;;
       esac
       apk info -e "$p" &>/dev/null || pkgs+=("$p")
     done

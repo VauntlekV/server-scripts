@@ -418,6 +418,49 @@ xn() { (XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=$1 XUI_TLS_PORT=8443 XUI
   xui_nginx_conf | grep -c 'listen 127.0.0.1:8443'); }
 eq "3x-ui nginx 模式 1：听本机回落端口和订阅端口" "4 2" "$(xn "")"
 eq "3x-ui nginx 模式 3：本机回落端口保留（给手动加的入站）" "4 2" "$(xn www.sony.jp)"
+eq "3x-ui 模式 4：SNI 分流，入站只听本机" "4|www.sony.jp:443|www.sony.jp|127.0.0.1:24443" \
+  "$(XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=www.sony.jp XUI_SPLIT=1 XUI_XRAY_PORT=24443
+     echo "$(xui_mode)|$(xui_target)|$(xui_sni)|$(xui_in_listen):$(xui_in_port)")"
+eq "3x-ui 模式 4 缺目标时按模式 1 处理" "1|443|" \
+  "$(XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET="" XUI_SPLIT=1 XUI_XRAY_PORT=24443 XUI_TLS_PORT=8443
+     echo "$(xui_mode)|$(xui_in_port)|$(xui_in_listen)")"
+xs() { (XUI_SITE=1 XUI_SPLIT=1 XUI_DOMAIN=my.example.com XUI_TARGET=www.sony.jp XUI_TLS_PORT=8443 XUI_SUB_PUB="" \
+  XUI_XRAY_PORT=24443 XUI_PP_PORT=25443 XUI_SUB_PATH=/s/ XUI_SUB_PORT=2096
+  xui_cert() { echo "$TEST_TMP/cert"; }; nginx() { echo "nginx version: nginx/1.26.0" >&2; }; et_ipv6_ok() { return 1; }
+  mkdir -p "$TEST_TMP/cert"; echo x >"$TEST_TMP/cert/fullchain.pem"; "$@"); }
+eq "3x-ui nginx 模式 4：伪装站另听带 PROXY 协议的本机端口，不开公网订阅端口" "2 2 0" \
+  "$(xs xui_nginx_conf | grep -c 'listen 127.0.0.1:25443 ssl proxy_protocol' | tr '\n' ' '
+     xs xui_nginx_conf | grep -c 'listen 127.0.0.1:8443 ssl' | tr '\n' ' '
+     xs xui_nginx_conf | grep -cE 'listen ([0-9]+|\[::\]:[0-9]+) ssl')"
+eq "3x-ui 模式 4 stream：按 SNI 分给伪装站 / Xray，带 PROXY 协议" \
+  "my.example.com 127.0.0.1:25443;|www.sony.jp 127.0.0.1:24443;|default 127.0.0.1:25443;|listen 443;|proxy_protocol on;" \
+  "$(xs xui_stream_conf | grep -E '127\.0\.0\.1:|listen|proxy_protocol' | sed 's/^ *//' | paste -sd'|')"
+eq "3x-ui 模式 4：订阅地址走 443，externalProxy 写自己的域名" "https://my.example.com|my.example.com:443:same" \
+  "$(xs xui_sub_base)|$(xs xui_ext_proxy | jq -r '.[0] | "\(.dest):\(.port):\(.forceTls)"')"
+eq "3x-ui 非模式 4：externalProxy 为空" "[]" "$(XUI_SITE=1 XUI_SPLIT=0 XUI_TARGET=www.sony.jp xui_ext_proxy)"
+if command -v sqlite3 >/dev/null; then
+  # 进出模式 4：主入站在 443 ↔ 127.0.0.1:24443 之间挪，手动加的 1443 入站不动
+  sdb=$TEST_TMP/sync.db
+  sqlite3 "$sdb" "CREATE TABLE inbounds (id integer PRIMARY KEY, port integer, listen text, tag text, stream_settings text);
+    INSERT INTO inbounds VALUES (1, 443, '', 'in-443-tcp', '{\"security\":\"reality\",\"externalProxy\":[],\"realitySettings\":{\"target\":\"www.sony.jp:443\",\"serverNames\":[\"www.sony.jp\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false}}');
+    INSERT INTO inbounds VALUES (2, 1443, '', 'in-1443-tcp', '{\"security\":\"reality\",\"realitySettings\":{\"target\":\"127.0.0.1:8443\",\"serverNames\":[\"my.example.com\"]}}');"
+  ys() { (xui_sql() { sqlite3 -separator $'\t' "$sdb" "$1"; }; warn() { :; }
+    XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=www.sony.jp XUI_XRAY_PORT=24443 XUI_TLS_PORT=8443 XUI_SPLIT=$1
+    XUI_OLD_TARGET=www.sony.jp:443; xui_sync_inbound
+    sqlite3 "$sdb" "SELECT id, port, listen, tag, json_extract(stream_settings, '\$.tcpSettings.acceptProxyProtocol'),
+      json_extract(stream_settings, '\$.externalProxy[0].dest') || ':' || json_extract(stream_settings, '\$.externalProxy[0].port'),
+      json_extract(stream_settings, '\$.realitySettings.target') FROM inbounds ORDER BY id;" | paste -sd' '); }
+  eq "3x-ui 同步：进模式 4，入站挪到本机端口" \
+    "1|24443|127.0.0.1|in-24443-tcp|1|my.example.com:443|www.sony.jp:443 2|1443||in-1443-tcp|||127.0.0.1:8443" "$(ys 1)"
+  eq "3x-ui 同步：模式 4 重复部署不变" "0" \
+    "$(xui_sql() { sqlite3 "$sdb" "$1"; }; warn() { echo changed; }
+       XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=www.sony.jp XUI_XRAY_PORT=24443 XUI_SPLIT=1 XUI_OLD_TARGET=www.sony.jp:443
+       xui_sync_inbound | grep -c changed)"
+  eq "3x-ui 同步：回到模式 3，入站回 443，去掉 PROXY 协议和 externalProxy" \
+    "1|443||in-443-tcp|0||www.sony.jp:443 2|1443||in-1443-tcp|||127.0.0.1:8443" "$(ys 0)"
+else
+  S "3x-ui 同步进出模式 4（没有 sqlite3）"
+fi
 
 # ---------- 3x-ui 拦截规则 + Geodata Auto-Update（XUI_RULES_JQ）
 xr_geo=$(xui_geodata_sources)
