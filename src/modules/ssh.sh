@@ -129,20 +129,24 @@ manage_keys() {
   rm -f "$tmp"
   read -rp "删除编号（空格分隔，回车返回）: " n
   [[ -n $n ]] || return
-  local del=() k
+  local del=() k script
+  local -A seen=()
   for k in $n; do
-    [[ $k =~ ^[0-9]+$ ]] && ((k >= 1 && k <= ${#lines[@]})) || { err "忽略无效编号 $k"; continue; }
+    [[ $k =~ ^[0-9]{1,6}$ ]] && k=$((10#$k)) && ((k >= 1 && k <= ${#lines[@]})) || { err "忽略无效编号 $k"; continue; }
+    [[ -n ${seen[$k]:-} ]] && continue   # 重复输入的编号只算一次
+    seen[$k]=1
     del+=("${lines[$((k - 1))]%%:*}d")
   done
   ((${#del[@]})) || return
-  local remain=$(( ${#lines[@]} - ${#del[@]} ))
-  if ((remain < 1)) && [[ $(sshd_get passwordauthentication) == no ]]; then
-    err "密码登录已关闭，不能删光公钥"; return 1
+  script=$(IFS=';'; echo "${del[*]}")
+  # 按删完后的内容数可登录的公钥（受限公钥不算），免得只剩 cloud-init / 巡检这类公钥时把自己锁在外面
+  if (($(keys_count_text "$(sed "$script" "$AUTH_KEYS")") < 1)) && [[ $(sshd_get passwordauthentication) == no ]]; then
+    err "密码登录已关闭，删完就没有能登录的公钥了"; return 1
   fi
   confirm "确认删除 ${#del[@]} 个公钥？" N || return
   cp -p "$AUTH_KEYS" "$STATE_DIR/authorized_keys.$(date +%Y%m%d-%H%M%S)"
-  sed -i "$(IFS=';'; echo "${del[*]}")" "$AUTH_KEYS"
-  ok "已删除，剩余 $(key_count) 个"
+  sed -i "$script" "$AUTH_KEYS"
+  ok "已删除，剩余 $(key_count) 个可登录公钥"
 }
 
 # ---------- 4/5. 密码登录 ----------

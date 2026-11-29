@@ -418,6 +418,18 @@ if command -v ssh-keygen >/dev/null; then
   eq "keys_count_text 受限公钥不算" 0 "$(keys_count_text "$restricted")"
   eq "key_strip_opts 去掉选项" "$pub" "$(key_strip_opts <<<"$restricted")"
   eq "key_strip_opts 普通公钥不变" "$pub" "$(key_strip_opts <<<"$pub")"
+  # manage_keys：密码登录关闭时，删完只剩受限公钥 / 重复输入编号都要拦住
+  ssh-keygen -q -t ed25519 -N '' -C t2@x -f "$TEST_TMP/k2" </dev/null >/dev/null
+  # AUTH_KEYS / STATE_DIR 是 readonly：另起 bash，载入改了路径的副本
+  sed -e "s|^readonly AUTH_KEYS=.*|readonly AUTH_KEYS=$TEST_TMP/ak|" -e "s|^readonly STATE_DIR=.*|readonly STATE_DIR=$TEST_TMP|" "$1" >"$TEST_TMP/lib-keys.sh"
+  mk_case() {
+    printf '%s\n' "$pub" "$restricted" "$(<"$TEST_TMP/k2.pub")" >"$TEST_TMP/ak"
+    V_CORE_NO_MAIN=1 bash -c '. "$1"; sshd_get() { echo no; }; confirm() { return 0; }
+      manage_keys <<<"$2" >/dev/null 2>&1; echo "$?:$(key_count)"' _ "$TEST_TMP/lib-keys.sh" "$1"
+  }
+  eq "manage_keys：删光可登录公钥（只剩受限公钥）被拒" "1:2" "$(mk_case "1 3")"
+  eq "manage_keys：重复编号只算一次，留一把可以删" "0:1" "$(mk_case "1 1")"
+  eq "manage_keys：删受限公钥不受影响" "0:2" "$(mk_case "2")"
 else
   S "公钥计数（没有 ssh-keygen）"
 fi
