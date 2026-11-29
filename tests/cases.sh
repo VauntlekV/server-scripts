@@ -407,6 +407,18 @@ eq "bbr_psabi v1" 1 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm")"
 eq "bbr_psabi v3（EPYC 常见 flags）" 3 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave")"
 eq "bbr_psabi 缺 sse2" 0 "$(bbr_psabi "fpu cx8 cmov lm")"
 
+# ---------- 3x-ui 三种部署模式：Reality 目标 / SNI / nginx 监听
+xm() { (XUI_SITE=$1 XUI_DOMAIN=$2 XUI_TARGET=$3 XUI_TLS_PORT=8443; echo "$(xui_mode)|$(xui_target)|$(xui_sni)"); }
+eq "3x-ui 模式 1：回落本机 nginx，SNI 是自己的域名" "1|127.0.0.1:8443|my.example.com" "$(xm 1 my.example.com "")"
+eq "3x-ui 模式 2：目标是别人的网站" "2|www.sony.jp:443|www.sony.jp" "$(xm 0 www.sony.jp "")"
+eq "3x-ui 模式 3：目标借别人的，订阅用自己的域名" "3|www.sony.jp:443|www.sony.jp" "$(xm 1 my.example.com www.sony.jp)"
+xn() { (XUI_SITE=1 XUI_DOMAIN=my.example.com XUI_TARGET=$1 XUI_TLS_PORT=8443 XUI_SUB_PUB=34567 XUI_SUB_PATH=/s/ XUI_SUB_PORT=2096
+  xui_cert() { echo "$TEST_TMP/cert"; }; nginx() { echo "nginx version: nginx/1.26.0" >&2; }; et_ipv6_ok() { return 1; }
+  mkdir -p "$TEST_TMP/cert"; echo x >"$TEST_TMP/cert/fullchain.pem"; xui_nginx_conf | grep -cE 'listen (127\.0\.0\.1:8443|34567) ssl' | tr '\n' ' '
+  xui_nginx_conf | grep -c 'listen 127.0.0.1:8443'); }
+eq "3x-ui nginx 模式 1：听本机回落端口和订阅端口" "4 2" "$(xn "")"
+eq "3x-ui nginx 模式 3：本机回落端口保留（给手动加的入站）" "4 2" "$(xn www.sony.jp)"
+
 # ---------- 3x-ui 拦截规则 + Geodata Auto-Update（XUI_RULES_JQ）
 xr_geo=$(xui_geodata_sources)
 xr_jq() { jq -c --argjson new "$1" --argjson geo "$xr_geo" --arg cron "$XUI_GEO_CRON" "$XUI_RULES_JQ" <<<"$2"; }

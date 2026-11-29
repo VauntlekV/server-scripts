@@ -5232,10 +5232,13 @@ easytier_menu() {
 }
 
 # ---------- 19. 3x-ui（可选 Nginx 伪装站） ----------
-# 两种模式（XUI_SITE）：
-#   1 = 带伪装站：需要自己的域名，下面说的 nginx / certbot / 订阅都只在这个模式
-#   0 = 不要伪装站：只填 Reality 目标域名（借用别人的网站，如 www.sony.jp），Target 直接是 域名:443，
-#       不装 nginx、不申请证书、不开 80；订阅服务关闭，部署完直接给 vless:// 分享链接
+# 三种模式（XUI_SITE + XUI_TARGET）：
+#   1 = 带伪装站（XUI_SITE=1，XUI_TARGET 空）：需要自己的域名，Reality 回落到本机 nginx 伪装站
+#   3 = 借别人的网站 + 自己的域名发订阅（XUI_SITE=1，XUI_TARGET=别人的网站）：节点 Target / SNI 是 XUI_TARGET:443，
+#       XUI_DOMAIN 只用来签证书、在公网订阅端口上发订阅（nginx 仍听本机回落端口，给手动加的入站用）
+#   2 = 不要伪装站（XUI_SITE=0）：只填 Reality 目标域名（借用别人的网站，如 www.sony.jp，存在 XUI_DOMAIN），
+#       Target 直接是 域名:443，不装 nginx、不申请证书、不开 80；订阅服务关闭，部署完直接给 vless:// 分享链接
+# 下面说的 nginx / certbot / 订阅只在 XUI_SITE=1（模式 1、3）
 # 443 留给 Xray（脚本经面板 API 自动建 VLESS + Reality 入站和客户端），nginx 只听 127.0.0.1:$XUI_TLS_PORT 作为 Reality
 # 的回落目标：未通过 Reality 认证的连接被原样转给 nginx，看到的是一个普通静态站。
 # 证书由 certbot webroot 签发（80 端口 /.well-known/acme-challenge/），不用 3x-ui 自带的申请。
@@ -5267,8 +5270,12 @@ xui_cert() { echo "/etc/letsencrypt/live/$XUI_DOMAIN"; }
 xui_site() { echo "/var/www/$XUI_DOMAIN"; }
 # 订阅地址前缀（不含路径）：走公网订阅端口，不经过 443
 xui_sub_base() { echo "https://$XUI_DOMAIN${XUI_SUB_PUB:+:$XUI_SUB_PUB}"; }
-# Reality 回落目标：带伪装站时是本机 nginx，否则是目标网站本身
-xui_target() { if ((XUI_SITE)); then echo "127.0.0.1:$XUI_TLS_PORT"; else echo "$XUI_DOMAIN:443"; fi; }
+# 是否借用别人的网站当 Reality 目标（模式 2、3）；模式 3 的目标在 XUI_TARGET，模式 2 的在 XUI_DOMAIN
+xui_borrow() { ! ((XUI_SITE)) || [[ -n $XUI_TARGET ]]; }
+xui_mode() { if ! ((XUI_SITE)); then echo 2; elif [[ -n $XUI_TARGET ]]; then echo 3; else echo 1; fi; }
+# Reality 的 SNI，和回落目标：带伪装站时是本机 nginx，否则是目标网站本身
+xui_sni() { if ((XUI_SITE)) && [[ -n $XUI_TARGET ]]; then echo "$XUI_TARGET"; else echo "$XUI_DOMAIN"; fi; }
+xui_target() { if xui_borrow; then echo "$(xui_sni):443"; else echo "127.0.0.1:$XUI_TLS_PORT"; fi; }
 
 xui_arch() {
   case $(uname -m) in
@@ -5284,15 +5291,15 @@ xui_arch() {
 
 xui_load() {
   XUI_SITE=1 XUI_DOMAIN="" XUI_TLS_PORT=8443 XUI_PANEL_PORT="" XUI_SUB_PORT="" XUI_SUB_PATH=""
-  XUI_REMARK="" XUI_CLIENT="" XUI_TRAFFIC_GB=0 XUI_RESET_DAY=0 XUI_CLASH_PATH="" XUI_SUB_PUB=""
+  XUI_REMARK="" XUI_CLIENT="" XUI_TRAFFIC_GB=0 XUI_RESET_DAY=0 XUI_CLASH_PATH="" XUI_SUB_PUB="" XUI_TARGET=""
   # shellcheck disable=SC1090
   [[ -s $XUI_CONF ]] && . "$XUI_CONF"
 }
 
 xui_save() {
-  (umask 077; printf 'XUI_SITE=%q\nXUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\nXUI_REMARK=%q\nXUI_CLIENT=%q\nXUI_TRAFFIC_GB=%q\nXUI_RESET_DAY=%q\nXUI_CLASH_PATH=%q\nXUI_SUB_PUB=%q\n' \
+  (umask 077; printf 'XUI_SITE=%q\nXUI_DOMAIN=%q\nXUI_TLS_PORT=%q\nXUI_PANEL_PORT=%q\nXUI_SUB_PORT=%q\nXUI_SUB_PATH=%q\nXUI_REMARK=%q\nXUI_CLIENT=%q\nXUI_TRAFFIC_GB=%q\nXUI_RESET_DAY=%q\nXUI_CLASH_PATH=%q\nXUI_SUB_PUB=%q\nXUI_TARGET=%q\n' \
     "$XUI_SITE" "$XUI_DOMAIN" "$XUI_TLS_PORT" "$XUI_PANEL_PORT" "$XUI_SUB_PORT" "$XUI_SUB_PATH" \
-    "$XUI_REMARK" "$XUI_CLIENT" "$XUI_TRAFFIC_GB" "$XUI_RESET_DAY" "$XUI_CLASH_PATH" "$XUI_SUB_PUB" >"$XUI_CONF")
+    "$XUI_REMARK" "$XUI_CLIENT" "$XUI_TRAFFIC_GB" "$XUI_RESET_DAY" "$XUI_CLASH_PATH" "$XUI_SUB_PUB" "$XUI_TARGET" >"$XUI_CONF")
 }
 
 xui_ready() {
@@ -5504,7 +5511,7 @@ EOF
   fi
   cat <<EOF
 
-# 127.0.0.1:$XUI_TLS_PORT 是 Reality 回落目标${XUI_SUB_PUB:+；$XUI_SUB_PUB 是公网订阅端口（同一个站，不经过 443）}
+# 127.0.0.1:$XUI_TLS_PORT 是 Reality 回落目标（借别人的网站时 443 不用它，留给手动加的入站）${XUI_SUB_PUB:+；$XUI_SUB_PUB 是公网订阅端口（同一个站，不经过 443）}
 # SNI 不是本站域名的握手直接拒绝
 server {
     listen 127.0.0.1:$XUI_TLS_PORT ssl$http2_listen default_server;
@@ -6084,17 +6091,17 @@ xui_inbound_443() { xui_sql "SELECT id FROM inbounds WHERE port=443 LIMIT 1;"; }
 # 只改本脚本创建形式的入站：Target 指向本机，或等于上次部署的目标（XUI_OLD_TARGET）；手工改成别的目标的不动。
 XUI_OLD_TARGET=""
 xui_sync_inbound() {
-  local t n
-  t=$(xui_target)
+  local t n sni
+  t=$(xui_target) sni=$(xui_sni)
   n=$(xui_sql "UPDATE inbounds SET stream_settings = json_set(stream_settings,
-      '\$.realitySettings.target', '$t', '\$.realitySettings.serverNames', json_array('$XUI_DOMAIN'))
+      '\$.realitySettings.target', '$t', '\$.realitySettings.serverNames', json_array('$sni'))
     WHERE port=443 AND json_valid(stream_settings)
       AND (json_extract(stream_settings, '\$.realitySettings.target') LIKE '127.0.0.1:%'
         OR json_extract(stream_settings, '\$.realitySettings.target') = '$XUI_OLD_TARGET')
       AND (json_extract(stream_settings, '\$.realitySettings.target') != '$t'
-        OR json_extract(stream_settings, '\$.realitySettings.serverNames') != json_array('$XUI_DOMAIN'));
+        OR json_extract(stream_settings, '\$.realitySettings.serverNames') != json_array('$sni'));
     SELECT changes();")
-  ((${n:-0} > 0)) && warn "443 入站目标已改为 $XUI_DOMAIN，客户端需重新$( ((XUI_SITE)) && echo 更新订阅 || echo 导入链接)"
+  ((${n:-0} > 0)) && warn "443 入站目标已改为 $sni，客户端需重新$( ((XUI_SITE)) && echo 更新订阅 || echo 导入链接)"
   return 0
 }
 
@@ -6118,7 +6125,7 @@ xui_provision() {
   total=$((XUI_TRAFFIC_GB * 1024 * 1024 * 1024))
   body=$(jq -n --arg remark "$XUI_REMARK" --arg email "$XUI_CLIENT" --arg uuid "$uuid" --arg subid "$subid" \
     --argjson total "$total" --argjson day "$XUI_RESET_DAY" \
-    --arg target "$(xui_target)" --arg sni "$XUI_DOMAIN" --arg priv "$priv" --arg pub "$pub" \
+    --arg target "$(xui_target)" --arg sni "$(xui_sni)" --arg priv "$priv" --arg pub "$pub" \
     --arg s1 "$sid1" --arg s2 "$sid2" --arg s3 "$sid3" '{
       remark: $remark, enable: true, listen: "", port: 443, protocol: "vless",
       up: 0, down: 0, total: 0, expiryTime: 0,
@@ -6209,34 +6216,47 @@ xui_deploy() {
     warn "sites-enabled/default 若占用 80 default_server，nginx 会报错"
   fi
   xui_load
-  local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE old_pub=$XUI_SUB_PUB v
+  local first=1 old_domain=$XUI_DOMAIN old_site=$XUI_SITE old_pub=$XUI_SUB_PUB old_mode v
+  old_mode=$(xui_mode)
   [[ -s $XUI_CONF ]] && { first=0; XUI_OLD_TARGET=$(xui_target); }
   ui_item 1 "带伪装站（需自己的域名，有订阅）"
   ui_item 2 "不要伪装站（借用别人的网站，只给链接）"
-  local cur_mode=2
-  ((XUI_SITE)) && cur_mode=1
-  read -rp "选择 [$cur_mode]: " v
-  case ${v:-$cur_mode} in
-    1) XUI_SITE=1 ;;
-    2) XUI_SITE=0 ;;
-    *) err "无效选择"; return 1 ;;
-  esac
-  # 换了模式就不沿用旧域名（自己的域名 ≠ 别人的网站）
-  local def_domain=$XUI_DOMAIN
-  [[ $first == 0 && $old_site != "$XUI_SITE" ]] && def_domain=""
+  ui_item 3 "借用别人的网站 + 自己的域名发订阅"
+  local mode
+  read -rp "选择 [$old_mode]: " mode
+  mode=${mode:-$old_mode}
+  [[ $mode == [123] ]] || { err "无效选择"; return 1; }
+  # 自己的域名（模式 1、3 的 XUI_DOMAIN）和别人的网站（模式 2 的 XUI_DOMAIN、模式 3 的 XUI_TARGET）分开沿用
+  local own="" borrow=""
+  if ((first == 0)); then
+    case $old_mode in
+      1) own=$XUI_DOMAIN ;;
+      2) borrow=$XUI_DOMAIN ;;
+      3) own=$XUI_DOMAIN borrow=$XUI_TARGET ;;
+    esac
+  fi
+  XUI_TARGET=""
+  if [[ $mode == 2 ]]; then XUI_SITE=0; else XUI_SITE=1; fi
 
   if ((XUI_SITE)); then
-    read -rp "伪装站域名 [${def_domain:-无}]: " v
-    v=${v:-$def_domain}
+    read -rp "$([[ $mode == 3 ]] && echo 订阅域名 || echo 伪装站域名) [${own:-无}]: " v
+    v=${v:-$own}
     v=${v,,}
     valid_domain "$v" || { err "域名格式不对"; return 1; }
     XUI_DOMAIN=$v
     xui_check_dns "$XUI_DOMAIN" || return 1
-  else
-    xui_ask_target "$def_domain" || return 1
+  fi
+  if [[ $mode != 1 ]]; then
+    xui_ask_target "$borrow" || return 1
+    if [[ $mode == 3 ]]; then
+      [[ $XUI_PICKED != "$XUI_DOMAIN" ]] || { err "节点要借别人的网站，不能和订阅域名相同"; return 1; }
+      XUI_TARGET=$XUI_PICKED
+    else
+      XUI_DOMAIN=$XUI_PICKED
+    fi
   fi
 
-  if ((XUI_SITE)); then
+  if [[ $mode == 1 ]]; then
   read -rp "nginx 本地端口 [$XUI_TLS_PORT]: " v
   v=${v:-$XUI_TLS_PORT}
   [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，不能是 443）"; return 1; }
@@ -6245,6 +6265,9 @@ xui_deploy() {
     err "端口 $v 已被占用"; return 1
   fi
   XUI_TLS_PORT=$v
+  elif ((XUI_SITE)) && [[ $first == 1 ]] && [[ -n $(ss -Htln "sport = :$XUI_TLS_PORT" 2>/dev/null) ]] &&
+       ! ss -Htlnp "sport = :$XUI_TLS_PORT" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
+    XUI_TLS_PORT=$(rand_free_port)   # 模式 3 不问本机端口，默认的被占了就换一个
   fi
 
   [[ -n $XUI_PANEL_PORT ]] || XUI_PANEL_PORT=$(rand_free_port)
@@ -6310,6 +6333,7 @@ xui_deploy() {
   echo
   if ((XUI_SITE)); then
     info "域名 $XUI_DOMAIN，订阅端口 $XUI_SUB_PUB，面板端口 $XUI_PANEL_PORT"
+    [[ -n $XUI_TARGET ]] && info "Reality 目标 $XUI_TARGET（节点借用它，订阅走自己的域名）"
   else
     info "Reality 目标 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
   fi
@@ -6323,6 +6347,7 @@ xui_deploy() {
     fw_allow_port "$XUI_SUB_PUB" 3x-ui-sub
     [[ -n $old_pub && $old_pub != "$XUI_SUB_PUB" ]] && fw_remove_port "$old_pub"
     warn "安全组记得放行 TCP 80、443、$XUI_SUB_PUB"
+    [[ -n $XUI_TARGET ]] && info "$XUI_DOMAIN 只用来发订阅，节点 SNI 是 $XUI_TARGET"
 
     if [[ ! -d $(xui_site) ]] || confirm "伪装站已存在，重新生成？" N; then
       xui_gen_site "$(xui_site)"
@@ -6365,7 +6390,9 @@ xui_deploy() {
   xui_info
 }
 
-# 不要伪装站时的 Reality 目标网站：默认值（按地区自动挑）、TLS1.3 + H2 检查与候选测速沿用节点模块的 ld_sni_*
+# 借用别人网站时的 Reality 目标：默认值（按地区自动挑）、TLS1.3 + H2 检查与候选测速沿用节点模块的 ld_sni_*
+# 结果放 XUI_PICKED（交互输入，不能在 $(...) 里调）
+XUI_PICKED=""
 xui_ask_target() {
   local v d
   command -v curl &>/dev/null || pkg_install curl || return 1
@@ -6384,7 +6411,7 @@ xui_ask_target() {
     ld_sni_suggest
     confirm "仍然使用 $v？" N && break
   done
-  XUI_DOMAIN=$v
+  XUI_PICKED=$v
 }
 
 xui_info() {
@@ -6401,7 +6428,7 @@ EOF
   if ((XUI_SITE)); then
     cat <<EOF
   伪装站：$(xui_sub_base)/
-  节点：VLESS-Reality 443，流量 $(xui_traffic_desc)
+  节点：VLESS-Reality 443${XUI_TARGET:+，目标 $XUI_TARGET}，流量 $(xui_traffic_desc)
 EOF
     title "订阅链接"
     xui_sub_links
@@ -6427,6 +6454,7 @@ xui_status() {
     local end
     end=$(openssl x509 -enddate -noout -in "$(xui_cert)/fullchain.pem" 2>/dev/null | cut -d= -f2)
     printf "  %-10s %s\n" 证书到期 "${end:-无}"
+    [[ -n $XUI_TARGET ]] && printf "  %-10s %s\n" 目标网站 "$XUI_TARGET:443（订阅走 $XUI_DOMAIN）"
   else
     printf "  %-10s %s\n" 目标网站 "$XUI_DOMAIN:443（不要伪装站）"
   fi
@@ -6474,7 +6502,9 @@ xui_menu() {
   xui_load
   if xui_installed; then
     info "3x-ui $(xui_version)，服务$(xui_active && echo 运行中 || echo 未运行)$( ((XUI_SITE)) && echo "；nginx $(svc_state nginx)")"
-    if [[ -n $XUI_DOMAIN ]] && ((XUI_SITE)); then
+    if [[ -n $XUI_TARGET ]] && ((XUI_SITE)); then
+      info "Reality 目标 $XUI_TARGET，订阅域名 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
+    elif [[ -n $XUI_DOMAIN ]] && ((XUI_SITE)); then
       info "伪装站 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
     elif [[ -n $XUI_DOMAIN ]]; then
       info "Reality 目标 $XUI_DOMAIN，面板端口 $XUI_PANEL_PORT"
