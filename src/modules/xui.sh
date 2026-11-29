@@ -341,7 +341,7 @@ EOF
 EOF
 }
 
-# 写配置 → nginx -t → reload，失败还原；$1 = 站点配置文件（默认 3x-ui 的，S-UI 模块传自己的）
+# 写配置 → nginx -t → reload，失败还原；$1 = 站点配置文件（默认 3x-ui 的）
 xui_nginx_apply() {
   local f=${1:-$XUI_NGINX} old=""
   [[ -f $f ]] && old=$(cat "$f")
@@ -865,7 +865,6 @@ xui_deploy() {
   title "部署 3x-ui"
   has_init || { err "需要 systemd 或 OpenRC"; return 1; }
   xui_ours || { err "已有别的 3x-ui，请先卸载"; return 1; }
-  sui_deployed && { err "已部署 S-UI（菜单 29），两者都要用 443"; return 1; }
   if [[ -f /etc/nginx/sites-enabled/default && ! -L /etc/nginx/sites-enabled/default ]]; then
     warn "sites-enabled/default 若占用 80 default_server，nginx 会报错"
   fi

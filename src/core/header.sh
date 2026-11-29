@@ -14,7 +14,6 @@
 #   bash <(curl -fsSL <脚本地址>) --ipv6               IPv4 优先 / IPv6 管理
 #   bash <(curl -fsSL <脚本地址>) --easytier           EasyTier 私有组网 / 中继
 #   bash <(curl -fsSL <脚本地址>) --xui                Nginx + 3x-ui（Reality 伪装站 + 订阅）
-#   bash <(curl -fsSL <脚本地址>) --sui                Nginx + S-UI（sing-box 面板，Reality 伪装站 + 订阅）
 #   bash <(curl -fsSL <脚本地址>) --landing            落地机 / 直连节点（sing-box：SS-2022 / VLESS-Reality / AnyTLS / Hysteria2）
 #   bash <(curl -fsSL <脚本地址>) --relay              本机作中转（粘贴上游落地机 ss:// 链接）
 #   bash <(curl -fsSL <脚本地址>) --swap               Swap 虚拟内存（按内存与硬盘自动定大小）
