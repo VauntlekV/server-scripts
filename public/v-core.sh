@@ -6692,14 +6692,20 @@ ld_cert_sha256() { sed '/-----/d' "$LD_CERT" | base64 -d 2>/dev/null | sha256sum
 # 本机有 IPv6 才监听 ::（IPv6 整个关掉时绑定 :: 会失败）
 ld_listen() { if [[ -s /proc/net/if_inet6 ]]; then echo "::"; else echo "0.0.0.0"; fi; }
 
+# 拦内网的规则（只对已是 IP 的目标生效）。ip_is_private 不含的保留段另列：
+#   0.0.0.0/8（Linux 上连的是本机）、100.64.0.0/10（CGNAT，含阿里云元数据 100.100.100.200）、240.0.0.0/4
+ld_private_guard() {
+  echo '[{"ip_is_private":true,"action":"reject"},{"ip_cidr":["0.0.0.0/8","100.64.0.0/10","169.254.0.0/16","240.0.0.0/4"],"action":"reject"}]'
+}
+
 ld_config() {
   local cert="" key="" warp=null wfinal=0 routes
   if ld_tls; then cert=$(<"$LD_CERT") && key=$(<"$LD_CERT_KEY") || return 1; fi
   # WARP 端点：作默认出站，或有分流规则组用到它
   ld_warp && wfinal=1
   if [[ -n $LD_WARP_PRIV ]] && { ((wfinal)) || ld_routes_use_warp; }; then warp=$(ld_warp_json) || return 1; fi
-  routes=$(ld_route_json "$( ((LD_V6)) && echo prefer_ipv4 || echo ipv4_only)") || return 1
-  jq -n --argjson warp "$warp" --argjson wfinal "$wfinal" --argjson routes "$routes" --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
+  routes=$(ld_route_json "$( ((LD_V6)) && echo prefer_ipv4 || echo ipv4_only)" "$(ld_private_guard)") || return 1
+  jq -n --argjson guard "$(ld_private_guard)" --argjson warp "$warp" --argjson wfinal "$wfinal" --argjson routes "$routes" --argjson v6 "$LD_V6" --arg l "$(ld_listen)" --arg loglevel "$(ld_loglevel)" \
     --argjson ss "$LD_SS" --arg port "$LD_PORT" --arg key "$LD_KEY" --arg method "$LD_METHOD" \
     --argjson vl "$LD_VL" --arg vlp "$LD_VL_PORT" --arg uuid "$LD_VL_UUID" --arg sni "$LD_VL_SNI" \
     --arg priv "$LD_VL_PRIV" --arg sid "$LD_VL_SID" \
@@ -6729,12 +6735,15 @@ ld_config() {
                            method: $upm, password: $upk}] else [] end) + $routes.outbounds),
     route: {
       default_domain_resolver: {server: "local", strategy: $strategy},
+      # 目标是域名时 IP 规则不生效，127-0-0-1.nip.io 之类会绕过内网拦截：直连出去之前先解析再拦一次
+      # （分流规则里的直连见 ld_route_json；走中转 / 链式出口的不在本机解析，由对端处理）
       rules: ([
         {action: "sniff"},
         {protocol: ["bittorrent"], action: "reject"},
         {port: [25, 465, 587], action: "reject"},
-        {ip_is_private: true, action: "reject"}
-      ] + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end) + $routes.rules),
+        {domain_suffix: ["localhost"], action: "reject"}
+      ] + $guard + (if $v6 == 1 then [] else [{ip_cidr: ["::/0"], action: "reject"}] end) + $routes.rules
+        + (if $up == "" and $wfinal != 1 then [{action: "resolve", strategy: $strategy}] + $guard else [] end)),
       rule_set: $routes.rule_set,
       final: (if $up != "" then "upstream" elif $wfinal == 1 then "warp" else "direct" end)
     }
@@ -7942,9 +7951,9 @@ ld_rules_sync() {
   return 0
 }
 
-# sing-box 配置片段：分流用到的出站、规则、规则集（ld_config 调用）
+# sing-box 配置片段：分流用到的出站、规则、规则集（ld_config 调用）。$1 解析策略，$2 拦内网规则
 ld_route_json() {
-  ld_routes | jq --arg dir "$LD_RULES" --arg strategy "$1" '
+  ld_routes | jq --arg dir "$LD_RULES" --arg strategy "$1" --argjson guard "${2:-[]}" '
     to_entries as $g |
     def act($i; $e): if ($e | type) == "object" then {outbound: ("route-" + ($i | tostring))}
                      elif $e == "block" then {action: "reject"}
@@ -7962,8 +7971,10 @@ ld_route_json() {
       ((.geoip // []) | map("geoip-" + .) | if length > 0 then {rule_set: .} + $a else empty end)]) as $ip |
     {
       outbounds: [$g[] | select(.value.exit | type == "object") | .value.exit + {tag: ("route-" + (.key | tostring))}],
-      # IP 规则要先把域名解析成 IP 才能匹配；只在有 IP 规则时解析
-      rules: ($dom + (if ($ip | length) > 0 then [{action: "resolve", strategy: $strategy}] + $ip else [] end)),
+      # IP 规则要先把域名解析成 IP 才能匹配；只在有 IP 规则时解析，解析后再拦一次内网。
+      # 直连的域名规则同理：同样的匹配条件先解析、拦内网，再直连
+      rules: ([$dom[] | if .outbound == "direct" then (del(.outbound) + {action: "resolve", strategy: $strategy}), $guard[], . else . end]
+              + (if ($ip | length) > 0 then [{action: "resolve", strategy: $strategy}] + $guard + $ip else [] end)),
       rule_set: ([$tp[] | {type: "local", tag: ("template-" + .), format: "source", path: ($dir + "/template-" + . + ".json")}] +
                  [$gs[] | {type: "local", tag: ("geosite-" + .), format: "binary", path: ($dir + "/geosite-" + . + ".srs")}] +
                  [$gi[] | {type: "local", tag: ("geoip-" + .), format: "binary", path: ($dir + "/geoip-" + . + ".srs")}])

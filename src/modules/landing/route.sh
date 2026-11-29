@@ -226,9 +226,9 @@ ld_rules_sync() {
   return 0
 }
 
-# sing-box 配置片段：分流用到的出站、规则、规则集（ld_config 调用）
+# sing-box 配置片段：分流用到的出站、规则、规则集（ld_config 调用）。$1 解析策略，$2 拦内网规则
 ld_route_json() {
-  ld_routes | jq --arg dir "$LD_RULES" --arg strategy "$1" '
+  ld_routes | jq --arg dir "$LD_RULES" --arg strategy "$1" --argjson guard "${2:-[]}" '
     to_entries as $g |
     def act($i; $e): if ($e | type) == "object" then {outbound: ("route-" + ($i | tostring))}
                      elif $e == "block" then {action: "reject"}
@@ -246,8 +246,10 @@ ld_route_json() {
       ((.geoip // []) | map("geoip-" + .) | if length > 0 then {rule_set: .} + $a else empty end)]) as $ip |
     {
       outbounds: [$g[] | select(.value.exit | type == "object") | .value.exit + {tag: ("route-" + (.key | tostring))}],
-      # IP 规则要先把域名解析成 IP 才能匹配；只在有 IP 规则时解析
-      rules: ($dom + (if ($ip | length) > 0 then [{action: "resolve", strategy: $strategy}] + $ip else [] end)),
+      # IP 规则要先把域名解析成 IP 才能匹配；只在有 IP 规则时解析，解析后再拦一次内网。
+      # 直连的域名规则同理：同样的匹配条件先解析、拦内网，再直连
+      rules: ([$dom[] | if .outbound == "direct" then (del(.outbound) + {action: "resolve", strategy: $strategy}), $guard[], . else . end]
+              + (if ($ip | length) > 0 then [{action: "resolve", strategy: $strategy}] + $guard + $ip else [] end)),
       rule_set: ([$tp[] | {type: "local", tag: ("template-" + .), format: "source", path: ($dir + "/template-" + . + ".json")}] +
                  [$gs[] | {type: "local", tag: ("geosite-" + .), format: "binary", path: ($dir + "/geosite-" + . + ".srs")}] +
                  [$gi[] | {type: "local", tag: ("geoip-" + .), format: "binary", path: ($dir + "/geoip-" + . + ".srs")}])

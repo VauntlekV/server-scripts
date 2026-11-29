@@ -208,6 +208,12 @@ if [[ -n ${SB:-} && -x $SB ]]; then
   eq "WARP + 中转：中转优先，不生成 WARP 端点" "upstream|0" "$(jq -r '"\(.route.final)|\(.endpoints | length)"' "$TEST_TMP/srv.json")"
   ld_fill "vl"; ld_config >"$TEST_TMP/srv.json"
   eq "未开 WARP：final 走 direct，无端点" "direct|0" "$(jq -r '"\(.route.final)|\(.endpoints | length)"' "$TEST_TMP/srv.json")"
+  eq "直连：localhost 拦截、末尾解析后再拦内网" "reject|resolve,reject,reject" \
+    "$(jq -r '.route.rules | "\((.[] | select(.domain_suffix == ["localhost"]) | .action))|\(.[-3:] | map(.action) | join(","))"' "$TEST_TMP/srv.json")"
+  ld_fill "vl up"; ld_config >"$TEST_TMP/srv.json"
+  eq "中转：不在本机解析（交给上游）" "0" "$(jq '[.route.rules[] | select(.action == "resolve")] | length' "$TEST_TMP/srv.json")"
+  ld_fill "vl warp"; ld_config >"$TEST_TMP/srv.json"
+  eq "WARP 默认出站：末尾不解析" "0" "$(jq '[.route.rules[] | select(.action == "resolve")] | length' "$TEST_TMP/srv.json")"
   ld_fill "vl atr"; ld_config >"$TEST_TMP/srv.json"
   eq "AnyTLS-Reality 与 VLESS 共用 Reality 配置" "true" \
     "$(jq '[.inbounds[] | .tls.reality] | (.[0] == .[1]) and (.[0].enabled == true)' "$TEST_TMP/srv.json")"
@@ -329,6 +335,13 @@ eq "规则组：出站数（每个链接出口一个）" "7" "$(jq '.outbounds |
 eq "规则组：IP 规则前先 resolve" "resolve" "$(jq -r '[.rules[] | select(.action == "resolve")][0].action' <<<"$rj")"
 eq "规则组：规则集 template / geosite / geoip" "template-stream,geosite-netflix,geoip-jp" "$(jq -r '[.rule_set[].tag] | join(",")' <<<"$rj")"
 eq "规则组：block 用 reject" "reject" "$(jq -r '.rules[] | select(.domain == ["ads.example.com"]) | .action' <<<"$rj")"
+# 内网拦截不能被域名绕过：直连的域名规则前先解析再拦，链式出口的不在本机解析
+rj=$(ld_route_json ipv4_only "$(ld_private_guard)")
+eq "规则组：直连域名规则前先解析、拦内网" "resolve|reject|reject|direct" \
+  "$(jq -r '.rules as $r | ($r | map(.rule_set != null and .outbound == "direct") | index(true)) as $i
+            | [$r[$i-3:$i+1][] | .action // .outbound] | join("|")' <<<"$rj")"
+eq "规则组：链式出口规则前不解析" "route-0" \
+  "$(jq -r '.rules as $r | ($r | map(.domain_suffix == ["e0.com"]) | index(true)) as $i | if $i > 0 and $r[$i-1].action == "resolve" then "resolve" else $r[$i].outbound end' <<<"$rj")"
 if [[ -n ${SB:-} && -x $SB ]]; then
   for t in geosite-netflix geoip-jp; do
     printf '%s\n' '{"version": 2, "rules": [{"domain_suffix": ["x.com"]}]}' >"$TEST_TMP/$t.json"
