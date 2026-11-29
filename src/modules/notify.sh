@@ -219,6 +219,17 @@ notify_sshrc_set() {
 # sshd 是否经 PAM 认证（Alpine 默认的 openssh 不带 PAM）
 sshd_uses_pam() { [[ -f $PAM_SSHD && $(sshd_get usepam) == yes ]]; }
 
+# 每次运行 v 时：已装的通知脚本跟着换成新版（只换脚本本身，配置不动；旧版留下的 TG_TZ 顺手删掉）
+notify_sync() {
+  notify_enabled || return 0
+  if notify_helper >"$NOTIFY_SCRIPT.new" 2>/dev/null && [[ -s $NOTIFY_SCRIPT.new ]] && ! cmp -s "$NOTIFY_SCRIPT.new" "$NOTIFY_SCRIPT"; then
+    chmod 700 "$NOTIFY_SCRIPT.new" && mv -f "$NOTIFY_SCRIPT.new" "$NOTIFY_SCRIPT" && info "Telegram 通知脚本已更新到新版"
+  fi
+  rm -f "$NOTIFY_SCRIPT.new"
+  grep -q '^TG_TZ=' "$NOTIFY_CONF" 2>/dev/null && sed -i '/^TG_TZ=/d' "$NOTIFY_CONF"
+  return 0
+}
+
 # 按配置写入脚本、PAM / sshrc、systemd 单元 / OpenRC 服务 + cron
 notify_apply() {
   mkdir -p "$NOTIFY_STATE" && chmod 700 "$NOTIFY_STATE"

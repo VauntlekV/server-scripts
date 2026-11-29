@@ -131,6 +131,10 @@ tz_ensure() {
   ok "系统时区已设为 $SYS_TZ（UTC$(date +%:z)）"
   # 这些服务启动时读一次时区：重启后日志时间、cron 触发时间、fail2ban 解析日志才按新时区
   for s in cron crond rsyslog fail2ban; do svc_active "$s" && svc_restart "$s" &>/dev/null; done
+  # Xray 按进程启动时的时区写访问日志、跑规则库更新：不重启的话滥用监控按新时区解析会差几个小时
+  if svc_active x-ui; then
+    svc_restart x-ui &>/dev/null && info "x-ui 已重启（按新时区记日志，代理连接断开几秒）"
+  fi
   return 0
 }
 

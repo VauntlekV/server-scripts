@@ -302,6 +302,10 @@ tz_ensure() {
   ok "系统时区已设为 $SYS_TZ（UTC$(date +%:z)）"
   # 这些服务启动时读一次时区：重启后日志时间、cron 触发时间、fail2ban 解析日志才按新时区
   for s in cron crond rsyslog fail2ban; do svc_active "$s" && svc_restart "$s" &>/dev/null; done
+  # Xray 按进程启动时的时区写访问日志、跑规则库更新：不重启的话滥用监控按新时区解析会差几个小时
+  if svc_active x-ui; then
+    svc_restart x-ui &>/dev/null && info "x-ui 已重启（按新时区记日志，代理连接断开几秒）"
+  fi
   return 0
 }
 
@@ -3628,6 +3632,17 @@ notify_sshrc_set() {
 
 # sshd 是否经 PAM 认证（Alpine 默认的 openssh 不带 PAM）
 sshd_uses_pam() { [[ -f $PAM_SSHD && $(sshd_get usepam) == yes ]]; }
+
+# 每次运行 v 时：已装的通知脚本跟着换成新版（只换脚本本身，配置不动；旧版留下的 TG_TZ 顺手删掉）
+notify_sync() {
+  notify_enabled || return 0
+  if notify_helper >"$NOTIFY_SCRIPT.new" 2>/dev/null && [[ -s $NOTIFY_SCRIPT.new ]] && ! cmp -s "$NOTIFY_SCRIPT.new" "$NOTIFY_SCRIPT"; then
+    chmod 700 "$NOTIFY_SCRIPT.new" && mv -f "$NOTIFY_SCRIPT.new" "$NOTIFY_SCRIPT" && info "Telegram 通知脚本已更新到新版"
+  fi
+  rm -f "$NOTIFY_SCRIPT.new"
+  grep -q '^TG_TZ=' "$NOTIFY_CONF" 2>/dev/null && sed -i '/^TG_TZ=/d' "$NOTIFY_CONF"
+  return 0
+}
 
 # 按配置写入脚本、PAM / sshrc、systemd 单元 / OpenRC 服务 + cron
 notify_apply() {
@@ -9640,6 +9655,7 @@ main() {
   check_os
   tz_ensure
   tz_migrate_timers
+  notify_sync
   local fn
   case ${1:-} in
     "") menu ;;

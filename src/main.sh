@@ -3,6 +3,7 @@ main() {
   check_os
   tz_ensure
   tz_migrate_timers
+  notify_sync
   local fn
   case ${1:-} in
     "") menu ;;
