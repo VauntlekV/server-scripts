@@ -5800,7 +5800,8 @@ xui_block_rules() {
 EOF
 }
 
-# jq：去掉旧的 server-harden- 规则，再把 $new 中还没有等价规则的插到 api 规则之后；没有 blocked 出站时补一个
+# jq：去掉旧的 server-harden- 规则，再把 $new 中还没有等价规则的插到 api 规则之后；没有 blocked 出站时补一个。
+# 开启时把 domainStrategy 从 AsIs 改成 IPIfNonMatch，否则解析到内网的域名（如 127-0-0-1.nip.io）不走 IP 规则，绕过内网拦截
 readonly XUI_RULES_JQ='
   def core: del(.ruleTag, .type, .enabled);
   [(.routing.rules // [])[] | select((.ruleTag // "") | startswith("server-harden-") | not)] as $rest
@@ -5808,7 +5809,9 @@ readonly XUI_RULES_JQ='
       | select(any($rest[]; .outboundTag == "blocked" and .enabled != false and core == ($n | core)) | not)] as $add
   | .routing.rules = [$rest[] | select(.outboundTag == "api")] + $add + [$rest[] | select(.outboundTag != "api")]
   | if ($add | length) == 0 or any(.outbounds[]?; .tag == "blocked") then .
-    else .outbounds += [{"tag": "blocked", "protocol": "blackhole", "settings": {}}] end'
+    else .outbounds += [{"tag": "blocked", "protocol": "blackhole", "settings": {}}] end
+  | if ($new | length) > 0 and (.routing.domainStrategy // "AsIs") == "AsIs"
+    then .routing.domainStrategy = "IPIfNonMatch" else . end'
 
 xui_xray() { echo "$XUI_DIR/bin/xray-linux-$(xui_arch)"; }
 
