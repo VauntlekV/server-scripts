@@ -407,6 +407,39 @@ eq "bbr_psabi v1" 1 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm")"
 eq "bbr_psabi v3（EPYC 常见 flags）" 3 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave")"
 eq "bbr_psabi 缺 sse2" 0 "$(bbr_psabi "fpu cx8 cmov lm")"
 
+# ---------- 3x-ui 拦截规则 + Geodata Auto-Update（XUI_RULES_JQ）
+xr_geo=$(xui_geodata_sources)
+xr_jq() { jq -c --argjson new "$1" --argjson geo "$xr_geo" --arg cron "$XUI_GEO_CRON" "$XUI_RULES_JQ" <<<"$2"; }
+tpl0='{"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"outbounds":[{"tag":"direct","protocol":"freedom"}]}'
+on=$(xr_jq "$(xui_block_rules)" "$tpl0")
+eq "3x-ui 拦截：开启后标准源 6 个、默认 cron、IPIfNonMatch、规则在 api 之后" \
+  "6|0 4 * * *|IPIfNonMatch|api,server-harden-private" \
+  "$(jq -r '"\(.geodata.assets | length)|\(.geodata.cron)|\(.routing.domainStrategy)|\([.routing.rules[0:2][] | .ruleTag // .outboundTag] | join(","))"' <<<"$on")"
+eq "3x-ui 拦截：重复开启不重复添加" "$on" "$(xr_jq "$(xui_block_rules)" "$on")"
+custom=$(jq -c '.geodata = {assets: [{url: "https://x.example/a.dat", file: "a.dat"}, {url: "https://x.example/geoip.dat", file: "geoip.dat"}], cron: "0 5 * * *"}' <<<"$tpl0")
+eq "3x-ui 拦截：保留面板里加的文件和 cron，同名文件不重复" "7|0 5 * * *|https://x.example/geoip.dat" \
+  "$(xr_jq "$(xui_block_rules)" "$custom" | jq -r '"\(.geodata.assets | length)|\(.geodata.cron)|\(.geodata.assets[] | select(.file == "geoip.dat") | .url)"')"
+eq "3x-ui 拦截：关闭后删掉规则和 geodata（无自定义文件）" "false|0" \
+  "$(xr_jq '[]' "$on" | jq -r '"\(has("geodata"))|\([.routing.rules[] | select((.ruleTag // "") | startswith("server-harden-"))] | length)"')"
+eq "3x-ui 拦截：关闭只删标准源，保留自定义文件" "a.dat" \
+  "$(xr_jq '[]' "$(xr_jq "$(xui_block_rules)" "$custom")" | jq -r '[.geodata.assets[].file] | join(",")')"
+eq "3x-ui 规则库：下载脚本与标准源文件一致" "$(xui_geodata_sources | jq -r '[.[].file | rtrimstr(".dat")] | sort | join(" ")')" \
+  "$(grep -oE '\b(geoip|geosite)(_[A-Z]{2})?:[A-Za-z0-9]+/' src/templates/xui-geo-update.sh | cut -d: -f1 | sort | paste -sd' ')"
+
+# 规则库下载脚本：临时文件放在规则库目录（不占 /tmp），校验通过才替换，不留临时目录
+gu=$TEST_TMP/geo-upd; mkdir -p "$gu/bin" "$gu/fake"
+echo '{}' >"$gu/bin/config.json"; head -c 200000 /dev/zero >"$gu/bin/geoip.dat"
+printf '#!/bin/sh\nexit 0\n' >"$gu/xray"
+printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { head -c 200001 /dev/zero >"$2"; exit 0; }; shift; done\n' >"$gu/fake/curl"
+chmod +x "$gu/xray" "$gu/fake/curl"
+tpl_render xui_geo_update DIR="$gu/bin" XRAY="$gu/xray" NOTIFY=/nonexistent STAMP="$gu/stamp" RESTART="touch $gu/restarted" >"$gu/upd.sh"
+PATH=$gu/fake:$PATH TMPDIR=/nonexistent sh "$gu/upd.sh" --force >/dev/null 2>&1
+eq "3x-ui 规则库下载：6 个文件到位、重启、无临时目录残留" "6|200001|1|0" \
+  "$(ls "$gu/bin"/*.dat | wc -l)|$(wc -c <"$gu/bin/geosite_RU.dat")|$([[ -f $gu/restarted ]] && echo 1)|$(find "$gu/bin" -name '.geo-update.*' | wc -l)"
+printf '#!/bin/sh\nexit 1\n' >"$gu/xray"; rm -f "$gu/restarted"; head -c 200000 /dev/zero >"$gu/bin/geoip.dat"
+PATH=$gu/fake:$PATH sh "$gu/upd.sh" --force >/dev/null 2>&1
+eq "3x-ui 规则库下载：校验失败不替换、不重启" "200000|" "$(wc -c <"$gu/bin/geoip.dat")|$([[ -f $gu/restarted ]] && echo 1)"
+
 # ---------- 公钥计数（pipefail 下不能输出 "0\n0"；command= 受限公钥不算）
 if command -v ssh-keygen >/dev/null; then
   ssh-keygen -q -t ed25519 -N '' -C t@x -f "$TEST_TMP/k" </dev/null >/dev/null

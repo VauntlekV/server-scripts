@@ -5257,7 +5257,7 @@ readonly XUI_ACCESS_LOG=/var/log/x-ui/access.log
 readonly XUI_GEO_UNIT=server-harden-geo-update
 readonly XUI_GEO_UPDATER=/usr/local/sbin/$XUI_GEO_UNIT
 readonly XUI_GEO_STAMP=$STATE_DIR/geo-updated
-readonly XUI_GEO_AT=04:30 XUI_GEO_TZ=Asia/Shanghai   # 国内凌晨，重启 x-ui 影响最小
+readonly XUI_GEO_CRON="0 4 * * *"   # Geodata Auto-Update 的时间（面板默认值），Xray 热加载、不重启
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -5804,7 +5804,8 @@ xui_reset_login() {
 # ---- 拦截规则与规则库自动更新 ----
 # 在 Xray 模板的路由里加几条 → blocked 的规则（ruleTag 以 server-harden- 开头，便于识别和删除），放在 api 规则之后，
 # 对所有用户生效；已有内容相同的 blocked 规则（面板里手工加的）不重复添加。恶意 / 钓鱼 / 挖矿列表来自 chocolate4u 的
-# geosite_IR.dat / geoip_IR.dat（3x-ui 自带），规则库由定时任务每周更新，校验通过才替换。
+# geosite_IR.dat / geoip_IR.dat（3x-ui 自带）。规则库用 3x-ui 的 Geodata Auto-Update（Xray 自己按 cron 下载并热加载），
+# 源同面板的「Use standard sources」；Xray 只更新已存在的文件，开启时先由 $XUI_GEO_UPDATER 下载一次。
 xui_block_rules() {
   cat <<'EOF'
 [{"type":"field","ruleTag":"server-harden-private","outboundTag":"blocked","ip":["geoip:private"]},
@@ -5815,6 +5816,17 @@ xui_block_rules() {
  {"type":"field","ruleTag":"server-harden-threat-ip","outboundTag":"blocked",
   "ip":["ext:geoip_IR.dat:malware","ext:geoip_IR.dat:phishing"]}]
 EOF
+}
+
+# 3x-ui「Use standard sources」同款（3x-ui internal/web/service/server.go 的 geofileAllowlist）
+xui_geodata_sources() {
+  local gh=https://github.com
+  jq -nc --arg l "$gh/Loyalsoldier/v2ray-rules-dat/releases/latest/download" \
+    --arg i "$gh/chocolate4u/Iran-v2ray-rules/releases/latest/download" \
+    --arg r "$gh/runetfreedom/russia-v2ray-rules-dat/releases/latest/download" '
+    [{url: "\($l)/geoip.dat", file: "geoip.dat"}, {url: "\($i)/geoip.dat", file: "geoip_IR.dat"},
+     {url: "\($r)/geoip.dat", file: "geoip_RU.dat"}, {url: "\($l)/geosite.dat", file: "geosite.dat"},
+     {url: "\($i)/geosite.dat", file: "geosite_IR.dat"}, {url: "\($r)/geosite.dat", file: "geosite_RU.dat"}]'
 }
 
 # jq：去掉旧的 server-harden- 规则，再把 $new 中还没有等价规则的插到 api 规则之后；没有 blocked 出站时补一个。
@@ -5828,25 +5840,56 @@ readonly XUI_RULES_JQ='
   | if ($add | length) == 0 or any(.outbounds[]?; .tag == "blocked") then .
     else .outbounds += [{"tag": "blocked", "protocol": "blackhole", "settings": {}}] end
   | if ($new | length) > 0 and (.routing.domainStrategy // "AsIs") == "AsIs"
-    then .routing.domainStrategy = "IPIfNonMatch" else . end'
+    then .routing.domainStrategy = "IPIfNonMatch" else . end
+  # Geodata Auto-Update：开启时补上缺的标准源（面板里加的其它文件、改过的 cron 保留）；关闭时只删标准源
+  | [$geo[].file] as $gf
+  | if ($new | length) > 0 then
+      .geodata = ((.geodata // {}) | . as $g
+        | .assets = (($g.assets // []) + [$geo[] | select(.file as $f | [$g.assets[]?.file] | index($f) | not)])
+        | .cron = (if (($g.cron // "") | length) > 0 then $g.cron else $cron end))
+    elif .geodata then
+      .geodata.assets = [.geodata.assets[]? | select(.file as $f | $gf | index($f) | not)]
+      | if (.geodata.assets | length) == 0 then del(.geodata) else . end
+    else . end'
 
 xui_xray() { echo "$XUI_DIR/bin/xray-linux-$(xui_arch)"; }
+
+xui_tpl() { xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';"; }
+
+# 新装的 3x-ui 在面板里保存过一次「Xray 配置」之前库里没有模板（面板用内置默认值）：经 API 取同一份默认模板
+xui_tpl_default() {
+  local resp
+  [[ -n ${XUI_PANEL_PORT:-} ]] || xui_load
+  xui_token_get || return 1
+  resp=$(xui_api GET /xray/getDefaultJsonConfig)
+  xui_token_drop
+  jq -ce 'select(.success == true) | .obj | select(type == "object" and .outbounds)' <<<"$resp" 2>/dev/null
+}
+
+xui_geodata_cron() { xui_tpl | jq -r '.geodata.cron // empty' 2>/dev/null; }
 
 xui_rules_count() {
   xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';" |
     jq '[.routing.rules[]? | select((.ruleTag // "") | startswith("server-harden-"))] | length' 2>/dev/null || echo 0
 }
 
-# xui_rules_apply on|off：改模板前先把同样的改动套到当前运行配置上，用 xray -test 试加载，通过才写库并重启
+# xui_rules_apply on|off：拦截规则 + Geodata Auto-Update 一起写进 Xray 模板。
+# 改模板前先把同样的改动套到当前运行配置上，用 xray -test 试加载，通过才写库并重启 x-ui
 xui_rules_apply() {
-  local new tpl cfg out
+  local new tpl cfg out geo
   [[ $1 == on ]] && new=$(xui_block_rules) || new='[]'
-  tpl=$(xui_sql "SELECT value FROM settings WHERE key='xrayTemplateConfig';")
-  [[ -n $tpl ]] || { err "没有 Xray 模板，先在面板「Xray 配置」保存一次"; return 1; }
-  tpl=$(jq -c --argjson new "$new" "$XUI_RULES_JQ" <<<"$tpl") || { err "处理 Xray 模板失败"; return 1; }
+  geo=$(xui_geodata_sources)
+  tpl=$(xui_tpl)
+  if [[ -z $tpl ]]; then
+    [[ $1 == on ]] || return 0   # 没有模板就没有要删的
+    info "库里还没有 Xray 模板，取面板默认模板 ..."
+    tpl=$(xui_tpl_default) || { err "取默认 Xray 模板失败"; return 1; }
+  fi
+  local jqa=(--argjson new "$new" --argjson geo "$geo" --arg cron "$XUI_GEO_CRON")
+  tpl=$(jq -c "${jqa[@]}" "$XUI_RULES_JQ" <<<"$tpl") || { err "处理 Xray 模板失败"; return 1; }
   if [[ -s $XUI_DIR/bin/config.json ]]; then
     cfg=$(mktemp --suffix=.json)   # xray 按扩展名判断配置格式
-    if ! jq --argjson new "$new" "$XUI_RULES_JQ" "$XUI_DIR/bin/config.json" >"$cfg" ||
+    if ! jq "${jqa[@]}" "$XUI_RULES_JQ" "$XUI_DIR/bin/config.json" >"$cfg" ||
       ! out=$(XRAY_LOCATION_ASSET=$XUI_DIR/bin "$(xui_xray)" run -test -c "$cfg" 2>&1); then
       rm -f "$cfg"
       err "新规则校验未通过，未修改："; tail -n 3 <<<"${out:-}" | sed 's/^/    /'
@@ -5854,7 +5897,10 @@ xui_rules_apply() {
     fi
     rm -f "$cfg"
   fi
-  xui_sql "UPDATE settings SET value='${tpl//\'/\'\'}' WHERE key='xrayTemplateConfig';" >/dev/null
+  # 库里原来没有这一行时 UPDATE 不生效，删了重插
+  xui_sql "DELETE FROM settings WHERE key='xrayTemplateConfig';
+    INSERT INTO settings(key, value) VALUES('xrayTemplateConfig', '${tpl//\'/\'\'}');" >/dev/null
+  [[ -n $(xui_tpl) ]] || { err "写入 Xray 模板失败"; return 1; }
   svc_restart "$XUI_UNIT"
   sleep 2
   xui_active || { err "x-ui 重启失败"; svc_logs "$XUI_UNIT" 10 | sed 's/^/    /'; return 1; }
@@ -5863,8 +5909,9 @@ xui_rules_apply() {
 tpl_xui_geo_update() {
   cat <<'__TPL__'
 #!/bin/sh
-# 由 v（server-harden） 生成：更新 3x-ui 的规则库（geoip / geosite 及 chocolate4u 的 _IR 版，含恶意 / 钓鱼 / 挖矿列表）
-# 定时器每天触发，距上次成功更新不足 6 天就跳过（即每周一次，错过了第二天补上）；手动更新加 --force。
+# 由 v（server-harden） 生成：下载 3x-ui 的规则库（面板「Use standard sources」同款：Loyalsoldier 的 geoip / geosite、
+# chocolate4u 的 _IR 版（含恶意 / 钓鱼 / 挖矿列表）、runetfreedom 的 _RU 版）。
+# 开启拦截规则时跑一次（Xray 的 Geodata Auto-Update 只更新已存在的文件），之后由 Xray 每天自己更新；也可手动 --force。
 # 新文件先和现有规则库一起用 xray -test 校验当前配置，通过才替换并重启 x-ui；下载或校验失败保留旧文件。
 set -u
 dir=@@DIR@@
@@ -5872,24 +5919,23 @@ xray=@@XRAY@@
 notify=@@NOTIFY@@
 stamp=@@STAMP@@
 
-if [ "${1:-}" != --force ] && [ -f "$stamp" ] &&
-  [ $(($(date +%s) - $(stat -c %Y "$stamp"))) -lt 518400 ]; then
-  exit 0
-fi
-
 say() {  # loud|silent 标题 正文
   [ -x "$notify" ] && "$notify" msg "$1" "$2" "$3" >/dev/null 2>&1
   echo "$2：$3"
 }
 
-tmp=$(mktemp -d) || exit 1
+# 临时目录放在规则库同一个盘上：/tmp 常是内存盘（Debian 13 默认 tmpfs），小内存机放不下约 160 MB；同盘替换也只是改名
+# 上次被强杀留下的临时目录
+find "$dir" -maxdepth 1 -name '.geo-update.*' -mmin +60 -exec rm -r -f {} + 2>/dev/null
+tmp=$(mktemp -d "$dir/.geo-update.XXXXXX") || exit 1
 trap 'rm -r -f "$tmp"' EXIT
 mkdir "$tmp/assets"
 for f in "$dir"/*.dat; do [ -e "$f" ] && ln -s "$f" "$tmp/assets/"; done
 
 changed="" failed=""
 for item in geoip:Loyalsoldier/v2ray-rules-dat:geoip geosite:Loyalsoldier/v2ray-rules-dat:geosite \
-  geoip_IR:chocolate4u/Iran-v2ray-rules:geoip geosite_IR:chocolate4u/Iran-v2ray-rules:geosite; do
+  geoip_IR:chocolate4u/Iran-v2ray-rules:geoip geosite_IR:chocolate4u/Iran-v2ray-rules:geosite \
+  geoip_RU:runetfreedom/russia-v2ray-rules-dat:geoip geosite_RU:runetfreedom/russia-v2ray-rules-dat:geosite; do
   name=${item%%:*}; rest=${item#*:}; repo=${rest%:*}; remote=${rest##*:}
   url="https://github.com/$repo/releases/latest/download/$remote.dat"
   if ! curl -fsSL --retry 2 --max-time 300 -o "$tmp/$name.dat" "$url" ||
@@ -5897,14 +5943,13 @@ for item in geoip:Loyalsoldier/v2ray-rules-dat:geoip geosite:Loyalsoldier/v2ray-
     failed="$failed $name"; rm -f "$tmp/$name.dat"; continue
   fi
   if cmp -s "$tmp/$name.dat" "$dir/$name.dat"; then rm -f "$tmp/$name.dat"; continue; fi
-  rm -f "$tmp/assets/$name.dat"
-  cp "$tmp/$name.dat" "$tmp/assets/$name.dat"
+  ln -sf "$tmp/$name.dat" "$tmp/assets/$name.dat"
   changed="$changed $name"
 done
 
 if [ -n "$failed" ] && [ -z "$changed" ]; then
   say loud "🟠 规则库更新失败" "❌ 下载失败：$failed
-💡 GitHub 不通或限流，下次定时会重试，也可手动：$0 --force"
+💡 GitHub 不通或限流，稍后手动：$0 --force"
   exit 1
 fi
 
@@ -5914,9 +5959,7 @@ if [ -n "$changed" ]; then
 📝 $(echo "$out" | tail -n 2 | cut -c1-200 | tr -d '`')"
     exit 1
   fi
-  for name in $changed; do
-    cp "$tmp/$name.dat" "$dir/.$name.dat.new" && mv -f "$dir/.$name.dat.new" "$dir/$name.dat"
-  done
+  for name in $changed; do mv -f "$tmp/$name.dat" "$dir/$name.dat"; done
   @@RESTART@@
 fi
 touch "$stamp"
@@ -5930,60 +5973,31 @@ fi
 __TPL__
 }
 
-# xui_geo_timer on|off：每天 04:30（北京时间）触发，更新脚本自己按「距上次成功 6 天」限成每周一次
-xui_geo_timer() {
+# xui_geo_updater on|off：写 / 删规则库下载脚本（开启拦截规则时先下载一次，之后由 Geodata Auto-Update 更新）。
+# 旧版用自己的每周定时器更新，两种情况都顺带删掉
+xui_geo_updater() {
   local sd=/etc/systemd/system/$XUI_GEO_UNIT
+  if ((IS_ALPINE)); then cron_set "$XUI_GEO_UNIT" ""
+  elif [[ -f $sd.timer ]]; then systemctl disable --now "$XUI_GEO_UNIT.timer" &>/dev/null; rm -f "$sd.timer" "$sd.service"; svc_daemon_reload
+  fi
   if [[ $1 == off ]]; then
-    if ((IS_ALPINE)); then cron_set "$XUI_GEO_UNIT" ""
-    elif [[ -f $sd.timer ]]; then systemctl disable --now "$XUI_GEO_UNIT.timer" &>/dev/null; rm -f "$sd.timer" "$sd.service"; svc_daemon_reload
-    fi
     rm -f "$XUI_GEO_UPDATER" "$XUI_GEO_STAMP"
     return 0
   fi
   tpl_write "$XUI_GEO_UPDATER" tpl_render xui_geo_update DIR="$XUI_DIR/bin" XRAY="$(xui_xray)" NOTIFY="$NOTIFY_SCRIPT" \
     STAMP="$XUI_GEO_STAMP" RESTART="$( ((IS_ALPINE)) && echo "rc-service $XUI_UNIT restart" || echo "systemctl restart $XUI_UNIT")" || return 1
   chmod 700 "$XUI_GEO_UPDATER"
-  if ((IS_ALPINE)); then
-    cron_set "$XUI_GEO_UNIT" "$(cron_daily_at "$XUI_GEO_AT" "$XUI_GEO_TZ" "$XUI_GEO_UPDATER") >/dev/null 2>&1"
-    return 0
-  fi
-  cat >"$sd.service" <<EOF
-# 由 v（server-harden） 生成：更新 3x-ui 规则库
-[Unit]
-Description=server-harden 3x-ui geo rule update
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=$XUI_GEO_UPDATER
-Nice=19
-IOSchedulingClass=idle
-EOF
-  cat >"$sd.timer" <<EOF
-# 由 v（server-harden） 生成：每天 $XUI_GEO_AT（$XUI_GEO_TZ）检查，距上次更新满 6 天才更新
-[Unit]
-Description=server-harden 3x-ui geo rule update (weekly)
-
-[Timer]
-OnCalendar=*-*-* $XUI_GEO_AT:00 $XUI_GEO_TZ
-RandomizedDelaySec=20min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-  svc_daemon_reload
-  systemctl enable --now "$XUI_GEO_UNIT.timer" &>/dev/null
 }
 
 xui_rules_status() {
   local n f
   n=$(xui_rules_count)
   info "拦截规则：$( ((n > 0)) && echo "$n 条" || echo 未开启)"
-  info "规则库自动更新：$([[ -x $XUI_GEO_UPDATER ]] && echo "每周" || echo 关)$(
-    [[ -f $XUI_GEO_STAMP ]] && echo "，上次 $(date -r "$XUI_GEO_STAMP" '+%F %H:%M')")"
-  for f in geoip geosite geoip_IR geosite_IR; do
+  local cron
+  cron=$(xui_geodata_cron)
+  info "规则库自动更新：$([[ -n $cron ]] && echo "Geodata Auto-Update（cron $cron，热加载）" || echo 关)$(
+    [[ -f $XUI_GEO_STAMP ]] && echo "，脚本上次下载 $(date -r "$XUI_GEO_STAMP" '+%F %H:%M')")"
+  for f in geoip geosite geoip_IR geosite_IR geoip_RU geosite_RU; do
     [[ -f $XUI_DIR/bin/$f.dat ]] && echo "    $f.dat  $(date -r "$XUI_DIR/bin/$f.dat" +%F)  $(du -h "$XUI_DIR/bin/$f.dat" | cut -f1)"
   done
   return 0
@@ -5991,19 +6005,25 @@ xui_rules_status() {
 
 xui_rules_enable() {
   pkg_install curl jq sqlite3 || return 1
-  xui_geo_timer on || return 1
-  info "更新规则库（约 50 MB）…"
+  xui_geo_updater on || return 1
+  # Xray 的 Geodata Auto-Update 只更新已存在的文件：先把标准源下载齐
+  info "下载规则库（约 160 MB）…"
   "$XUI_GEO_UPDATER" --force | sed 's/^/    /'
+  local f miss=""
+  for f in $(xui_geodata_sources | jq -r '.[].file'); do [[ -s $XUI_DIR/bin/$f ]] || miss+=" $f"; done
+  [[ -z $miss ]] || { err "规则库没下载齐：$miss，未开启（GitHub 不通时稍后再选「开启 / 重新应用」）"; return 1; }
   xui_rules_apply on || return 1
-  ok "已开启：拦截规则 $(xui_rules_count) 条，规则库每周自动更新"
+  local n all
+  n=$(xui_rules_count) all=$(xui_block_rules | jq length)
+  ok "已开启：拦截规则 $n 条$( ((n < all)) && echo "（另 $((all - n)) 条面板模板里已有）")；Geodata Auto-Update 用标准源，cron $(xui_geodata_cron)"
 }
 
 xui_rules_menu() {
   title "拦截规则"
   cat <<'EOF'
   对所有用户拦截：内网地址、BT、邮件端口（25 / 465 / 587）、恶意软件 / 钓鱼 / 挖矿的域名与 IP，
-  后两项列表来自 chocolate4u/Iran-v2ray-rules（3x-ui 自带的 _IR 规则库）。规则库（含 Loyalsoldier 的
-  geoip / geosite）每周自动更新，新文件经 xray 校验通过才替换并重启 x-ui，结果推送到 Telegram 通知。
+  后两项列表来自 chocolate4u/Iran-v2ray-rules（3x-ui 自带的 _IR 规则库）。规则库开启 3x-ui 的
+  Geodata Auto-Update（面板「Use standard sources」同款），由 Xray 每天下载并热加载，不重启。
 EOF
   xui_rules_status
   echo
@@ -6015,11 +6035,11 @@ EOF
   case $c in
     1) xui_rules_enable ;;
     2)
-      [[ -x $XUI_GEO_UPDATER ]] || { err "未开启自动更新，请先选 1"; return 1; }
+      [[ -x $XUI_GEO_UPDATER ]] || { err "未开启拦截规则，请先选 1"; return 1; }
       "$XUI_GEO_UPDATER" --force ;;
     3)
       confirm "删除拦截规则并停止自动更新？" N || return
-      xui_rules_apply off && xui_geo_timer off && ok "已关闭" ;;
+      xui_rules_apply off && xui_geo_updater off && ok "已关闭" ;;
   esac
 }
 
@@ -6423,7 +6443,7 @@ xui_uninstall() {
   confirm "删除 3x-ui？" N || return
   xui_load
   svc_disable_now "$XUI_UNIT"
-  xui_geo_timer off
+  xui_geo_updater off
   rm -f "$XUI_UNIT_FILE"
   svc_daemon_reload
   rm -rf "$XUI_DIR"
