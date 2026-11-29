@@ -458,7 +458,8 @@ out=$(bbr_diff_show $'方案|未设置\n拥塞控制|bbr' $'方案|自动 553Mbp
 
 # ---------- 代理用户滥用监控（notify-agent 的 xr_* 函数，单独从模板取出来测）
 xr_lib=$TEST_TMP/xr-lib.sh
-awk '/^(xr_[a-z_]+|chk_xray|al_[a-z_]+|dg_clean)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh >"$xr_lib"
+{ sed -n "/^readonly XR_AWK='/,/^'\$/p" src/templates/notify-agent.sh
+  awk '/^(xr_[a-z_]+|chk_xray|al_[a-z_]+|dg_clean)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh; } >"$xr_lib"
 # xr_run 函数调用...：子 shell 里跑，S（状态数组）与本文件的 S()（SKIP）同名，先去掉函数
 # shellcheck disable=SC1090
 xr_run() ( unset -f S; declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=3600 XR_STALE=900 XR_MAXREAD=33554432 XR_SB_UNIT=none TG_TZ=UTC; . "$xr_lib"; "$@" )
@@ -471,6 +472,13 @@ eq "al_save / al_list：只列起点之后的告警，去掉反引号" $'@@ ALER
 al_t2() { al_user_ok 'a;b' && echo y; al_user_ok 'a b' && echo y; al_user_ok '用户_1@x' && echo ok; }
 out=$(xr_run al_t2)
 eq "al_user_ok：拒绝分号、空格，接受中文" ok "$out"
+# 目标里夹带 " email: 别人" 不能冒充 / 隐藏用户；控制字符（\037 分隔符）不能串列
+out=$({ xr_line 1.2.3.4:5 'tcp:x.com email: admin :443' direct eve; xr_line 1.2.3.4:5 $'tcp:a\037b`c.com:443' direct bob; } |
+  xr_run xr_scan | awk -F'\037' '{print $1, NF}' | sort | paste -sd'|')
+eq "xr_scan：用户取行尾 email，目标里的分隔符不串列" "bob 20|eve 20" "$out"
+out=$({ xr_line 1.2.3.4:5 'tcp:x.com email: admin :443' direct eve; xr_line 1.2.3.4:5 tcp:b.com:443 direct $'bo\037b'; } |
+  xr_run xr_scan | awk -F'\037' '{print $1}' | sort | paste -sd'|')
+eq "xr_scan：用户名里的控制字符换成 ?" "bo?b|eve" "$out"
 out=$(for i in $(seq 25); do xr_line '[2001:db8::1]:5555' "tcp:9.9.9.9:$((1000 + i))" blocked u; done | xr_run xr_scan | xr_f 7)
 eq "xr_scan：IPv6 来源也能认出拦截出站" 25 "$out"
 out=$(for i in $(seq 250); do xr_line 1.2.3.4:5 tcp:[2001:DB8::9]:38028 direct u; done | TG_XR_TRUST="2001:db8::9" xr_run xr_scan | xr_f 15)

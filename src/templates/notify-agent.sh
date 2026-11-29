@@ -1,4 +1,6 @@
 set -u
+# 关联数组下标只展开一次（Bash 5.0+；更老的没有这个选项，忽略）：键里带 $(...) 也不会被执行
+shopt -s assoc_expand_once 2>/dev/null || true
 umask 077
 
 # 消息头用的主机名：有备注名用备注名
@@ -412,6 +414,18 @@ readonly XR_STALE=900       # 距上次检查超过这么久算停过
 # Xray 日志里来源全是 127.0.0.1，真实来源 IP 从这个服务的 journal（info 级）里取
 readonly XR_SB_UNIT=sing-box-xui
 
+# 访问日志解析共用的 awk 函数（xr_scan / dg_xray / xr_inspect）。目标地址由客户端决定，可能夹带
+# " email: 别人" 之类的字样：用户名取行里最后一个 " email: "（Xray 把它写在行尾）；
+# 用户名、目标里的控制字符（含 \037 分隔符、Tab）和反引号换成 ?，免得串列、伪造或打乱告警
+readonly XR_AWK='
+function xr_clean(s) { gsub(/[\001-\037\177`]/, "?", s); return s }
+function xr_user(   p, i, e) {
+  p = 0; while ((i = index(substr($0, p + 1), " email: "))) p += i
+  if (!p) return ""
+  e = substr($0, p + 8); sub(/[ \t\r].*$/, "", e); return xr_clean(e)
+}
+'
+
 # xr_key 用户 变量名：状态键用的名字。纯 ASCII 原样；含中文等字符时加校验值，免得「张三」「李四」都成 __
 xr_key() {
   local _s=${1//[^A-Za-z0-9_.@-]/_} _h=0 _i _c
@@ -422,6 +436,7 @@ xr_key() {
   printf -v "$2" '%s' "$_s"
 }
 xr_skip() { [[ " ${XR_SKIP:-} " == *" $1 "* ]]; }
+
 
 # 不监控的用户：配置里的名单 + 3x-ui 里备注含 #self 的客户端（每次检查现查，面板里改了立即生效）
 xr_skip_list() {
@@ -488,7 +503,7 @@ xr_sb_src() {
 #   单目标连接次数（80/443/53/853/3478/19302 折算成 1/5） 该目标 实际次数 主要来源 首条时间 末条时间
 xr_scan() {
   local trust=${TG_XR_TRUST:-}
-  awk -v skip=" ${XR_SKIP:-} " -v trust=" ${trust,,} " -v mode="${1:-5m}" '
+  awk -v skip=" ${XR_SKIP:-} " -v trust=" ${trust,,} " -v mode="${1:-5m}" "$XR_AWK"'
     # 按次数取前 lim 个：键表 kl[e, 1..nk[e]]，次数 cnt[e, 键]
     function top(e, cnt, nk, kl, lim,   p, best, bv, out, n, i, used) {
       out = ""
@@ -523,18 +538,18 @@ xr_scan() {
     }
     BEGIN { n = split("80 443 53 853 123 3478 5222 5223 5228 19302 27015", a, " "); for (i = 1; i <= n; i++) COMMON[a[i]] = 1 }
     $1 == "@sb" {
-      if ($2 == "" || index(skip, " " $2 " ")) next
-      user($2); addsrc($2, $3); next
+      e = xr_clean($2)
+      if (e == "" || index(skip, " " e " ")) next
+      user(e); addsrc(e, $3); next
     }
     {
-      i = index($0, " email: "); if (!i) next
-      e = substr($0, i + 8); sub(/[ \t\r].*$/, "", e)
+      e = xr_user()
       if (e == "" || index(skip, " " e " ")) next
       for (f = 1; f < NF; f++) if ($f == "from") break
       if (f + 3 > NF) next
       src = $(f + 1); st = $(f + 2); dst = $(f + 3)
       sub(/^(tcp|udp):/, "", src); sub(/:[0-9]+$/, "", src); gsub(/[\[\]]/, "", src)
-      sub(/^(tcp|udp):/, "", dst)
+      sub(/^(tcp|udp):/, "", dst); dst = xr_clean(dst)
       port = dst; sub(/^.*:/, "", port)
       host = dst; sub(/:[0-9]+$/, "", host); gsub(/[\[\]]/, "", host)
       # 出站 tag：目标后面的 [入站 >> 出站]（按字段取，来源是 [IPv6]:端口 时不会认错）
@@ -1385,9 +1400,8 @@ dg_xray() {
       echo "    单目标最多端口 ${vm:-0}${vt:+（$vt）}，单端口最多主机 ${sm:-0}${sp:+（端口 $sp）}，单目标最多连接 ${bn:-0}${bt:+（$bt）}"
     done | dg_clean
   # 每个用户连得最多的目标和出站
-  awk '
-    { i = index($0, " email: "); if (!i) next
-      e = substr($0, i + 8); sub(/[ \t\r].*$/, "", e)
+  awk "$XR_AWK"'
+    { e = xr_user(); if (e == "") next
       for (f = 1; f < NF; f++) if ($f == "from") break
       if (f + 3 > NF) next
       d = $(f + 3); sub(/^(tcp|udp):/, "", d); gsub(/[^A-Za-z0-9._:\[\]-]/, "?", d)
@@ -1479,18 +1493,17 @@ xr_inspect_raw() {
   [[ -r $log ]] || { echo "访问日志不存在"; return 0; }
   data=$({ for f in "$log.1" "$log"; do [[ -r $f ]] && tail -n "$DG_LINES" "$f"; done
            systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null && xr_sb_src "$a"; } |
-    awk -v s="$sa" -v t="$sb" -v u="$u" '
-      $1 == "@sb" { if ($2 == u) print; next }
+    awk -v s="$sa" -v t="$sb" -v u="$u" "$XR_AWK"'
+      $1 == "@sb" { if (xr_clean($2) == u) print; next }
       { ts = substr($0, 1, 19); if (ts < s || ts > t) next
-        i = index($0, " email: "); if (!i) next
-        e = substr($0, i + 8); sub(/[ \t\r].*$/, "", e); if (e == u) print }')
+        if (xr_user() == u) print }')
   [[ -n $data ]] || { echo "时段内没有这个用户的访问日志（3x-ui 每天清空访问日志）"; return 0; }
-  awk '
+  awk "$XR_AWK"'
     $1 == "@sb" { SB[$3]++; next }
     { for (f = 1; f < NF; f++) if ($f == "from") break
       if (f + 3 > NF) next
       src = $(f + 1); sub(/^(tcp|udp):/, "", src); sub(/:[0-9]+$/, "", src); gsub(/[\[\]]/, "", src)
-      st = $(f + 2); d = $(f + 3); pr = (d ~ /^udp:/) ? "udp" : "tcp"; sub(/^(tcp|udp):/, "", d)
+      st = $(f + 2); d = $(f + 3); pr = (d ~ /^udp:/) ? "udp" : "tcp"; sub(/^(tcp|udp):/, "", d); d = xr_clean(d)
       port = d; sub(/^.*:/, "", port); h = d; sub(/:[0-9]+$/, "", h); gsub(/[\[\]]/, "", h)
       o = "?"; if ($(f + 4) ~ /^\[/) { for (g = f + 4; g < NF && $g !~ /\]$/; g++); o = $g; gsub(/[\[\]]/, "", o) }
       N++; P[pr]++; STS[st]++; O[o]++
