@@ -106,6 +106,50 @@ pkg_install() {
 }
 
 has_systemd() { [[ -d /run/systemd/system ]]; }
+
+# ---------- 系统时区 ----------
+# 服务器统一用新加坡时区：日志、定时任务（自动更新、每日摘要、规则库更新）、推送里的时间都按系统时间，不再单独设时区
+readonly SYS_TZ=Asia/Singapore
+tz_current() {
+  local t
+  t=$(timedatectl show -p Timezone --value 2>/dev/null)
+  [[ -n $t ]] || { t=$(readlink /etc/localtime 2>/dev/null); [[ $t == *zoneinfo/* ]] && t=${t#*zoneinfo/} || t=""; }
+  [[ -n $t ]] || t=$(cat /etc/timezone 2>/dev/null)
+  echo "${t:-UTC}"
+}
+# 每次启动脚本时检查，已是 $SYS_TZ 就跳过；设不上只提示，不中断
+tz_ensure() {
+  local s
+  [[ $(tz_current) == "$SYS_TZ" ]] && return 0
+  [[ -f /usr/share/zoneinfo/$SYS_TZ ]] || pkg_install tzdata >/dev/null ||
+    { warn "装不上 tzdata，系统时区保持 $(tz_current)"; return 0; }
+  # 容器里 timedatectl 常用不了，直接换 /etc/localtime
+  if ! { has_systemd && timedatectl set-timezone "$SYS_TZ" 2>/dev/null; }; then
+    ln -sf "/usr/share/zoneinfo/$SYS_TZ" /etc/localtime || { warn "设置系统时区失败，保持 $(tz_current)"; return 0; }
+  fi
+  [[ -f /etc/timezone || $IS_ALPINE == 1 ]] && echo "$SYS_TZ" >/etc/timezone
+  ok "系统时区已设为 $SYS_TZ（UTC$(date +%:z)）"
+  # 这些服务启动时读一次时区：重启后日志时间、cron 触发时间、fail2ban 解析日志才按新时区
+  for s in cron crond rsyslog fail2ban; do svc_active "$s" && svc_restart "$s" &>/dev/null; done
+  return 0
+}
+
+# 旧版生成的定时器写了时区（OnCalendar=*-*-* HH:MM:00 Asia/xxx）：去掉，改按系统时区
+tz_migrate_timers() {
+  has_systemd || return 0
+  local f d=/etc/systemd/system changed=0
+  for f in "$d/apt-daily-upgrade.timer.d/server-harden.conf" "$d/apt-daily.timer.d/server-harden.conf" \
+    "$d/server-harden-reboot.timer" "$d/$NOTIFY_DAILY_UNIT.timer" "$d/landing-rules-update.timer"; do
+    [[ -f $f ]] && grep -qE '^OnCalendar=\*-\*-\* [0-9:]+ [^ ]+$' "$f" || continue
+    sed -i -E 's/^(OnCalendar=\*-\*-\* [0-9:]+) [^ ]+$/\1/; s/（([0-9:]+) [A-Za-z0-9_\/+-]+）/（\1）/' "$f"
+    changed=1
+  done
+  ((changed)) || return 0
+  systemctl daemon-reload
+  systemctl try-restart apt-daily.timer apt-daily-upgrade.timer server-harden-reboot.timer \
+    "$NOTIFY_DAILY_UNIT.timer" landing-rules-update.timer &>/dev/null
+  return 0
+}
 has_openrc() { command -v openrc-run >/dev/null 2>&1 || [[ -x /sbin/openrc-run ]]; }
 # 能托管常驻服务（systemd 或 Alpine OpenRC）
 has_init() { has_systemd || { ((IS_ALPINE)) && has_openrc; }; }

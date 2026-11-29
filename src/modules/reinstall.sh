@@ -60,7 +60,7 @@ ri_preflight() {
 }
 
 IFACE="" MAC="" ADDR4="" GW4="" DYN4=0 ADDR6="" GW6="" NIC_COUNT=0
-DISK="" CUR_PORT=22 CUR_TZ=UTC
+DISK="" CUR_PORT=22
 
 ri_detect() {
   IFACE=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
@@ -84,8 +84,6 @@ ri_detect() {
 
   CUR_PORT=$( (sshd -T 2>/dev/null || /usr/sbin/sshd -T 2>/dev/null) | awk '$1=="port"{print $2; exit}')
   CUR_PORT=${CUR_PORT:-22}
-  CUR_TZ=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null)
-  CUR_TZ=${CUR_TZ:-UTC}
 }
 
 ri_prefix2mask() {
@@ -106,7 +104,7 @@ ri_gw_in_subnet() {
   (( ($(ri_ip2int "$ip") & mask) == ($(ri_ip2int "$2") & mask) ))
 }
 
-HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes TZ_NEW="" MIRROR="" BBR=1
+HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes MIRROR="" BBR=1
 
 ri_key_count_text() { keys_count_text "$1"; }
 # 要沿用的 root 公钥（stdin → stdout）：普通公钥原样保留（from= 等限制照旧）；cloud-init 的「Please login as …」
@@ -196,8 +194,6 @@ ri_collect() {
     warn "没有公钥，新系统保留 root 密码登录"
   fi
 
-  ri_ask TZ_NEW "时区" "$CUR_TZ"
-  [[ -f /usr/share/zoneinfo/$TZ_NEW ]] || ri_die "时区不存在：$TZ_NEW"
   ri_ask MIRROR "Debian 镜像" "deb.debian.org"
   [[ $MIRROR =~ ^[A-Za-z0-9.-]+$ ]] || ri_die "镜像主机名不合法"
   confirm "开启 BBR（fq + bbr）？" Y || BBR=0
@@ -208,7 +204,7 @@ ri_collect() {
     "主机名" "$HOST" \
     "网络" "$([[ $NET_MODE == static ]] && echo "静态 $ADDR4 网关 $GW4 DNS $DNS" || echo DHCP)${ADDR6:+；IPv6 $ADDR6}" \
     "SSH" "端口 $SSH_PORT，公钥 $nkeys 个，密码登录 $PW_AUTH" \
-    "时区 / 镜像" "$TZ_NEW / $MIRROR" \
+    "时区 / 镜像" "$SYS_TZ / $MIRROR" \
     "BBR" "$( ((BBR)) && echo 开启 || echo 不变)"
   echo
   echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先保存好"
@@ -291,7 +287,7 @@ d-i passwd/make-user boolean false
 d-i passwd/root-password-crypted password $ROOT_HASH
 
 d-i clock-setup/utc boolean true
-d-i time/zone string $TZ_NEW
+d-i time/zone string $SYS_TZ
 d-i clock-setup/ntp boolean true
 
 # 系统盘名称在安装器中不存在时退回第一块磁盘

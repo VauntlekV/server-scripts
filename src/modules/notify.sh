@@ -4,8 +4,8 @@
 #     同一来源 + 公钥的连续登录合并成一条（改写次数，不再响铃）
 #   异常告警：systemd 定时器每 5 分钟跑一次（毫秒级，最低优先级，不写日志），状态变化才推送
 #   开机通知：oneshot 单元，关机时记标记，开机时据此判断上次是否正常关机
-#   每日摘要：定时器按第一个显示时区的固定时间静音推送（负载、流量、SSH、封禁、更新、服务、证书）
-# 时间按 TG_TZ 显示，可设多个时区（不同用户看各自的时间）。
+#   每日摘要：定时器按系统时区的固定时间静音推送（负载、流量、SSH、封禁、更新、服务、证书）
+# 时间按系统时区（$SYS_TZ）显示。
 notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]]; }
 
 # AI 巡检 / 备份：authorized_keys 里按备注识别的受限公钥，没有 shell
@@ -64,11 +64,8 @@ notify_dg_menu() {
   esac
 }
 
-# 第一个显示时区：每日摘要按它定时（未设置时与推送时间一致，用 UTC）
-notify_tz1() { local t=${TG_TZ:-UTC}; echo "${t%% *}"; }
-
 notify_load() {
-  TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_TZ="" TG_LOGIN=0 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
+  TG_TOKEN="" TG_CHAT="" TG_ALIAS="" TG_LOGIN=0 TG_QUIET_KNOWN=1 TG_ALERT=0 TG_BOOT=0
   TG_UNITS="" TG_QUOTA_GB=0 TG_BILL_DAY=1 TG_QUOTA_MODE=sum TG_DAILY=0 TG_DAILY_AT=09:00
   TG_XR=0 TG_XR_LOG="" TG_XR_LOGSET=0 TG_XR_SKIP="" TG_XR_DST=300 TG_XR_PORTS=100 TG_XR_BLOCK=20 TG_XR_SRC=4 TG_XR_GB=10
   TG_XR_VPORTS=20 TG_XR_SWEEP=50 TG_XR_BRUTE=200 TG_XR_TRUST=""
@@ -79,8 +76,8 @@ notify_load() {
 }
 
 notify_save() {
-  (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
-    "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
+  (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
+    "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
     "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF.new"
    printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\nTG_XR_TRUST=%q\n' \
     "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
@@ -151,10 +148,10 @@ EOF
   cat >"/etc/systemd/system/$NOTIFY_DAILY_UNIT.timer" <<EOF
 # 由 v（server-harden） 生成
 [Unit]
-Description=server-harden Telegram 每日摘要（$TG_DAILY_AT $(notify_tz1)）
+Description=server-harden Telegram 每日摘要（$TG_DAILY_AT）
 
 [Timer]
-OnCalendar=*-*-* $TG_DAILY_AT:00 $(notify_tz1)
+OnCalendar=*-*-* $TG_DAILY_AT:00
 Persistent=true
 
 [Install]
@@ -243,7 +240,7 @@ notify_apply() {
       cron_set notify-check ""
     fi
     if [[ $TG_DAILY == 1 ]]; then
-      cron_set notify-daily "$(cron_daily_at "$TG_DAILY_AT" "$(notify_tz1)" "$NOTIFY_SCRIPT daily") >/dev/null 2>&1"
+      cron_set notify-daily "$(cron_daily_at "$TG_DAILY_AT" "$NOTIFY_SCRIPT daily") >/dev/null 2>&1"
     else
       cron_set notify-daily ""
     fi
@@ -270,7 +267,7 @@ notify_apply() {
   fi
   if [[ $TG_DAILY == 1 ]]; then
     systemctl enable "$NOTIFY_DAILY_UNIT.timer" &>/dev/null
-    systemctl restart "$NOTIFY_DAILY_UNIT.timer" &>/dev/null   # 发送时间 / 时区可能变了
+    systemctl restart "$NOTIFY_DAILY_UNIT.timer" &>/dev/null   # 发送时间可能变了
   else
     systemctl disable --now "$NOTIFY_DAILY_UNIT.timer" &>/dev/null
   fi
@@ -303,32 +300,6 @@ notify_remove() {
   fi
   notify_dg_del   # 脚本删了，巡检 / 备份公钥也用不了了
   rm -rf "$NOTIFY_SCRIPT" "$NOTIFY_SCRIPT_OLD" "$NOTIFY_CONF" "$NOTIFY_STATE"
-}
-
-# 时间预览：按 TG_TZ 每个时区一行
-notify_time_preview() {
-  local z now
-  now=$(date +%s)
-  for z in ${TG_TZ:-UTC}; do
-    echo "      $(TZ=$z date -d "@$now" '+%F %T') ${z##*/} (UTC$(TZ=$z date -d "@$now" +%:z))"
-  done
-}
-
-notify_ask_tz() {
-  local cur=${TG_TZ:-$(sys_tz)} v z out=()
-  cat <<'EOF'
-  推送里的时间按以下时区显示，可填多个（空格分隔），每个时区一行：
-    1) America/Los_Angeles   2) Asia/Shanghai   3) UTC   也可直接填时区名，如 Europe/London
-EOF
-  read -rp "显示时区 [${cur:-UTC}]: " v
-  if [[ -z $v ]]; then TG_TZ=${cur:-UTC}; return 0; fi
-  [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata || return 1
-  for z in $v; do
-    case $z in 1) z=America/Los_Angeles ;; 2) z=Asia/Shanghai ;; 3) z=UTC ;; esac
-    [[ $z =~ ^[A-Za-z0-9_+/-]+$ && -f /usr/share/zoneinfo/$z ]] || { err "未知时区：$z"; return 1; }
-    out+=("$z")
-  done
-  TG_TZ="${out[*]}"
 }
 
 notify_ask_bot() {
@@ -395,7 +366,7 @@ notify_ask_daily() {
   SSH 失败 / 成功登录、Fail2ban 封禁、待装更新与自动更新记录、是否需要重启、服务状态、证书剩余天数
 EOF
   if ! confirm "开启每日摘要？" "$([[ $TG_DAILY == 1 ]] && echo Y || echo N)"; then TG_DAILY=0; return 0; fi
-  read -rp "每天发送时间（$(notify_tz1)）[$TG_DAILY_AT]: " v
+  read -rp "每天发送时间（$SYS_TZ）[$TG_DAILY_AT]: " v
   v=${v:-$TG_DAILY_AT}
   [[ $v =~ ^[0-9]:[0-5][0-9]$ ]] && v="0$v"
   [[ $v =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err "时间格式不对，如 09:00"; return 1; }
@@ -512,7 +483,7 @@ notify_ask_geo() {
 notify_show() {
   notify_load
   if ! notify_enabled; then info "未启用"; return; fi
-  info "主机：${TG_ALIAS:-$(hostname)}，时区：$TG_TZ"
+  info "主机：${TG_ALIAS:-$(hostname)}"
   info "SSH 登录：$([[ $TG_LOGIN == 1 ]] && echo 开 || echo 关)"
   info "异常告警：$([[ $TG_ALERT == 1 ]] && echo "开$( ((TG_QUOTA_GB > 0)) && echo "，月流量 ${TG_QUOTA_GB} GB")" || echo 关)"
   info "开机：$([[ $TG_BOOT == 1 ]] && echo 开 || echo 关)"
@@ -538,7 +509,6 @@ notify_menu() {
     notify_ask_bot || return 1
     read -rp "主机备注名 [$(hostname)]: " v
     TG_ALIAS=${v:-$(hostname)}
-    notify_ask_tz || return 1
     TG_LOGIN=0
     notify_ask_alert || return 1
     confirm "开启开机通知？" Y && TG_BOOT=1
@@ -553,7 +523,7 @@ notify_menu() {
   fi
   echo
   ui_item 1 "修改 Bot"
-  ui_item 2 "备注名 / 时区"
+  ui_item 2 "备注名"
   ui_item 3 "SSH 登录通知"
   ui_item 4 "异常告警"
   ui_item 5 "开机通知"
@@ -571,9 +541,7 @@ notify_menu() {
     1) notify_ask_bot || return 1 ;;
     2)
       read -rp "主机备注名 [${TG_ALIAS:-$(hostname)}]: " v
-      TG_ALIAS=${v:-${TG_ALIAS:-$(hostname)}}
-      notify_ask_tz || return 1
-      info "时间预览："; notify_time_preview ;;
+      TG_ALIAS=${v:-${TG_ALIAS:-$(hostname)}} ;;
     3)
       if confirm "开启 SSH 登录通知？" N; then
         TG_LOGIN=1

@@ -1,6 +1,8 @@
 main() {
   require_root
   check_os
+  tz_ensure
+  tz_migrate_timers
   local fn
   case ${1:-} in
     "") menu ;;

@@ -452,6 +452,9 @@ printf '#!/bin/sh\nexit 1\n' >"$gu/xray"; rm -f "$gu/restarted"; head -c 200000 
 PATH=$gu/fake:$PATH sh "$gu/upd.sh" --force >/dev/null 2>&1
 eq "3x-ui 规则库下载：校验失败不替换、不重启" "200000|" "$(wc -c <"$gu/bin/geoip.dat")|$([[ -f $gu/restarted ]] && echo 1)"
 
+# ---------- 定时任务按系统时区
+eq "cron_daily_at：HH:MM → 分 时（去前导零）" "5 4 * * * /x y|0 17 * * * /z" "$(cron_daily_at 04:05 "/x y")|$(cron_daily_at 17:00 /z)"
+
 # ---------- 公钥计数（pipefail 下不能输出 "0\n0"；command= 受限公钥不算）
 if command -v ssh-keygen >/dev/null; then
   ssh-keygen -q -t ed25519 -N '' -C t@x -f "$TEST_TMP/k" </dev/null >/dev/null
@@ -535,7 +538,7 @@ xr_lib=$TEST_TMP/xr-lib.sh
   awk '/^(xr_[a-z_]+|chk_xray|al_[a-z_]+|dg_clean)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh; } >"$xr_lib"
 # xr_run 函数调用...：子 shell 里跑，S（状态数组）与本文件的 S()（SKIP）同名，先去掉函数
 # shellcheck disable=SC1090
-xr_run() ( unset -f S; declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=3600 XR_STALE=900 XR_MAXREAD=33554432 XR_SB_UNIT=none TG_TZ=UTC; . "$xr_lib"; "$@" )
+xr_run() ( unset -f S; declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=3600 XR_STALE=900 XR_MAXREAD=33554432 XR_SB_UNIT=none; . "$xr_lib"; "$@" )
 xr_line() { printf '2026/11/16 18:18:37.1 from %s accepted %s [in >> %s] email: %s\n' "$@"; }
 xr_f() { awk -F'\037' -v f="$1" '{print $f}'; }   # 取 xr_scan 输出的第 f 列
 
@@ -612,7 +615,7 @@ xr_gb() {
 # 新开 bash 跑：这里 source 的 v-core 把 XUI_DB 设成了只读
 xr_fresh() {
   bash -c "$(declare -f "$1" xr_line); declare -A S=(); NOW=1700000000 XR_COOL=21600 XR_HOUR=3600 XR_STALE=900
-    XR_MAXREAD=33554432 XR_SB_UNIT=none TG_TZ=UTC TEST_TMP=$(printf %q "$TEST_TMP"); . $(printf %q "$xr_lib"); $1"
+    XR_MAXREAD=33554432 XR_SB_UNIT=none TEST_TMP=$(printf %q "$TEST_TMP"); . $(printf %q "$xr_lib"); $1"
 }
 eq "chk_xray：流量项关过再开不把期间累计当 5 分钟" "a0 b1" "$(xr_fresh xr_gb 2>&1)"
 xr_sbp() {
@@ -631,7 +634,7 @@ awk '/^(v6_[a-z_]+|chk_v6)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/not
 # v6_sim 步骤...：子 shell 里依次跑 chk_v6，每步「ADDRS|DOWN|ALL|BINDS|SENDOK」，输出每步发出的消息标题（无则 -）
 # shellcheck disable=SC1090,SC2329
 v6_sim() (
-  unset -f S; declare -A S=(); NOW=1700000000 TG_TZ=UTC TG_V6_FAIL=${FAIL:-3}
+  unset -f S; declare -A S=(); NOW=1700000000 TG_V6_FAIL=${FAIL:-3}
   . "$v6_lib"
   host() { echo h; }; fmt_time() { echo t; }; fmt_dur() { echo "$(($1 / 60))m"; }
   v6_addrs() { printf '%s\n' $ADDRS; }
@@ -669,7 +672,7 @@ geo_lib=$TEST_TMP/geo-lib.sh
   awk '/^(geo_[a-z_]+|chk_geo)\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh; } >"$geo_lib"
 # shellcheck disable=SC1090,SC2329
 geo_sim() (
-  unset -f S; declare -A S=(); NOW=1700000000 TG_TZ=UTC
+  unset -f S; declare -A S=(); NOW=1700000000
   . "$geo_lib"
   host() { echo h; }; fmt_time() { echo t; }; sleep() { :; }
   geo_targets() { printf 'IPv4 (1.2.3.4)\t-4\t\n租用 IPv6 (%s)\t-6\t%s\n' "$A" "$A"; }
@@ -695,7 +698,7 @@ login_lib=$TEST_TMP/login-lib.sh
 # 输出每步的动作：send/edit + 标题 + 会话行（静音 send 记作 send~）
 # shellcheck disable=SC1090,SC2329
 login_sim() (
-  STATE=$(mktemp -d "$TEST_TMP/login.XXXXXX"); TG_TZ=UTC TG_QUIET_KNOWN=1
+  STATE=$(mktemp -d "$TEST_TMP/login.XXXXXX"); TG_QUIET_KNOWN=1
   . "$login_lib"
   host() { echo h; }; fmt_time() { echo t; }
   mids=100

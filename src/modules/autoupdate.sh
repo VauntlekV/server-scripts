@@ -3,13 +3,13 @@
 # 提前 1 小时刷新软件源，到点安装，不加随机延迟
 UU_UPGRADE_DROPIN=/etc/systemd/system/apt-daily-upgrade.timer.d/server-harden.conf
 UU_UPDATE_DROPIN=/etc/systemd/system/apt-daily.timer.d/server-harden.conf
-# 需要重启时按设定时间重启：自建 timer，不用 unattended-upgrades 的 Automatic-Reboot-Time（只认系统时区）
+# 需要重启时按设定时间重启：自建 timer（有待重启标记才重启）。时间都按系统时区（$SYS_TZ）
 UU_REBOOT_UNIT=server-harden-reboot
 
-# 读取 timer 文件里设定的「HH:MM 时区」，未设置则无输出
+# 读取 timer 文件里设定的 HH:MM（旧版后面带的时区忽略），未设置则无输出
 uu_timer_at() {
   [[ -f $1 ]] || return 0
-  awk -F'[ =]+' '/^OnCalendar=\*-\*-\*/{sub(/:00$/, "", $3); print $3, $4}' "$1"
+  awk -F'[ =]+' '/^OnCalendar=\*-\*-\*/{sub(/:00$/, "", $3); print $3}' "$1"
 }
 uu_current_at() {
   if ((IS_ALPINE)); then cron_has apk-upgrade && au_conf_get AU_AT; else uu_timer_at "$UU_UPGRADE_DROPIN"; fi
@@ -17,20 +17,11 @@ uu_current_at() {
 uu_reboot_at() {
   if ((IS_ALPINE)); then cron_has apk-reboot && au_conf_get AU_RB; else uu_timer_at "/etc/systemd/system/$UU_REBOOT_UNIT.timer"; fi
 }
-# Alpine：AU_CONF 里存 "HH:MM 时区"
-au_conf_get() { [[ -s $AU_CONF ]] && awk -F= -v k="$1" '$1 == k {print $2}' "$AU_CONF"; }
+# Alpine：AU_CONF 里存 HH:MM（旧版是 "HH:MM 时区"，只取时间）
+au_conf_get() { [[ -s $AU_CONF ]] && awk -F'[= ]' -v k="$1" '$1 == k {print $2}' "$AU_CONF"; }
 auto_updates_on() {
   if ((IS_ALPINE)); then cron_has apk-upgrade
   else [[ -f /etc/apt/apt.conf.d/20auto-upgrades ]] && grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades; fi
-}
-
-# 系统时区名
-sys_tz() {
-  local t
-  t=$(timedatectl show -p Timezone --value 2>/dev/null)
-  [[ -n $t ]] || t=$(cat /etc/timezone 2>/dev/null)
-  [[ -n $t ]] || { t=$(readlink /etc/localtime 2>/dev/null); [[ $t == *zoneinfo/* ]] && t=${t#*zoneinfo/} || t=""; }
-  echo "${t:-UTC}"
 }
 
 # ask_hhmm 提示 默认值：读入 HH:MM 到 REPLY_HHMM
@@ -46,30 +37,19 @@ ask_hhmm() {
 setup_auto_updates() {
   title "自动安全更新"
   pkg_install unattended-upgrades || return 1
-  local cur at tz v h m rb
-  cur=$(uu_current_at)
-  at=${cur%% *} tz=${cur#* }
-  [[ -n $cur ]] || { at=17:00 tz=""; }
-  if [[ -z $tz ]]; then
-    [[ -f $NOTIFY_CONF ]] && { notify_load; tz=$(notify_tz1); }
-    [[ -n $tz && $tz != UTC ]] || tz=$(sys_tz)
-  fi
-  ask_hhmm "每天几点安装安全更新（HH:MM）" "$at" || return 1
+  local at h m rb
+  at=$(uu_current_at)
+  ask_hhmm "每天几点安装安全更新（HH:MM，$SYS_TZ）" "${at:-17:00}" || return 1
   at=$REPLY_HHMM
-  read -rp "时区（如 Asia/Shanghai）[$tz]: " v
-  v=${v:-$tz}
-  [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata || return 1
-  [[ $v =~ ^[A-Za-z0-9_+/-]+$ && -f /usr/share/zoneinfo/$v ]] || { err "未知时区：$v"; return 1; }
-  tz=$v
   h=$((10#${at%%:*})) m=${at#*:}
-  rb=$(uu_reboot_at); rb=${rb%% *}
+  rb=$(uu_reboot_at)
   if confirm "内核等更新需要重启时，是否定时自动重启？" "$([[ -n $rb ]] && echo Y || echo N)"; then
-    ask_hhmm "每天几点检查并重启（HH:MM，$tz）" "${rb:-04:00}" || return 1
+    ask_hhmm "每天几点检查并重启（HH:MM）" "${rb:-04:00}" || return 1
     rb=$REPLY_HHMM
   else
     rb=""
   fi
-  if ((IS_ALPINE)); then au_apply_alpine "$at" "$tz" "$rb"; return; fi
+  if ((IS_ALPINE)); then au_apply_alpine "$at" "$rb"; return; fi
 
   cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF2'
 APT::Periodic::Update-Package-Lists "1";
@@ -85,10 +65,10 @@ EOF2
 
   mkdir -p "${UU_UPGRADE_DROPIN%/*}" "${UU_UPDATE_DROPIN%/*}"
   cat >"$UU_UPGRADE_DROPIN" <<EOF2
-# 由 v（server-harden） 生成：每天 $at（$tz）安装安全更新
+# 由 v（server-harden） 生成：每天 $at 安装安全更新
 [Timer]
 OnCalendar=
-OnCalendar=*-*-* $at:00 $tz
+OnCalendar=*-*-* $at:00
 RandomizedDelaySec=0
 Persistent=true
 EOF2
@@ -96,7 +76,7 @@ EOF2
 # 由 v（server-harden） 生成：安装前 1 小时刷新软件源
 [Timer]
 OnCalendar=
-OnCalendar=*-*-* $(printf '%02d' $(((h + 23) % 24))):$m:00 $tz
+OnCalendar=*-*-* $(printf '%02d' $(((h + 23) % 24))):$m:00
 RandomizedDelaySec=10m
 Persistent=true
 EOF2
@@ -115,10 +95,10 @@ EOF2
     cat >"/etc/systemd/system/$UU_REBOOT_UNIT.timer" <<EOF2
 # 由 v（server-harden） 生成
 [Unit]
-Description=server-harden 更新后自动重启（$rb $tz）
+Description=server-harden 更新后自动重启（$rb）
 
 [Timer]
-OnCalendar=*-*-* $rb:00 $tz
+OnCalendar=*-*-* $rb:00
 Persistent=false
 
 [Install]
@@ -133,7 +113,7 @@ EOF2
   systemctl enable unattended-upgrades apt-daily.timer apt-daily-upgrade.timer &>/dev/null
   systemctl restart apt-daily.timer apt-daily-upgrade.timer &>/dev/null
   systemctl start unattended-upgrades &>/dev/null
-  ok "已开启自动更新：每天 $at（$tz）"
+  ok "已开启自动更新：每天 $at"
   if [[ -n $rb ]]; then ok "需要重启时：$rb 自动重启"
   else info "不自动重启"; fi
   local next
@@ -144,7 +124,7 @@ EOF2
 # Alpine 稳定分支只推安全与修复更新，apk upgrade 即相当于 Debian 的安全更新。
 # crond 每天定时执行 $AU_SCRIPT；内核包更新后 /lib/modules 下没有当前内核目录，据此标记需要重启。
 au_apply_alpine() {
-  local at=$1 tz=$2 rb=$3
+  local at=$1 rb=$2
   cat >"$AU_SCRIPT" <<EOF2
 #!/bin/sh
 # 由 v（server-harden） 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
@@ -170,14 +150,14 @@ fi
 } >>"\$LOG" 2>&1
 EOF2
   chmod 700 "$AU_SCRIPT"
-  printf 'AU_AT=%s %s\nAU_RB=%s\n' "$at" "$tz" "${rb:+$rb $tz}" >"$AU_CONF"
-  cron_set apk-upgrade "$(cron_daily_at "$at" "$tz" "$AU_SCRIPT")"
+  printf 'AU_AT=%s\nAU_RB=%s\n' "$at" "$rb" >"$AU_CONF"
+  cron_set apk-upgrade "$(cron_daily_at "$at" "$AU_SCRIPT")"
   if [[ -n $rb ]]; then
-    cron_set apk-reboot "$(cron_daily_at "$rb" "$tz" "$AU_SCRIPT reboot")"
+    cron_set apk-reboot "$(cron_daily_at "$rb" "$AU_SCRIPT reboot")"
   else
     cron_set apk-reboot ""
   fi
-  ok "已开启自动更新：每天 $at（$tz）"
+  ok "已开启自动更新：每天 $at"
   if [[ -n $rb ]]; then ok "需要重启时：$rb 自动重启"
   else info "不自动重启"; fi
 }

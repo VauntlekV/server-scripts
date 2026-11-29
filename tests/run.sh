@@ -5,6 +5,7 @@
 #   --fetch 时自动下载最新版到 tests/.cache）、unshare + nft（校验端口跳跃规则）。缺了就跳过对应用例。
 # 不需要 root，不改动本机系统：被测函数里的路径都改写到临时目录。
 set -uo pipefail
+export TZ=UTC   # 被测函数按系统时区显示时间：固定成 UTC，结果不随本机时区变
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
 TMP=$(mktemp -d)

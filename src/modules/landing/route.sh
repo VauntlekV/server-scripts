@@ -13,7 +13,7 @@ readonly LD_GEOIP_URL=https://raw.githubusercontent.com/SagerNet/sing-geoip/rule
 readonly LD_ROUTE_WEB=https://sh.vauntlek.cc/route
 readonly LD_TPL_URL=https://sh.vauntlek.cc/rules
 # 每天日本时间 05:00 自动更新规则集（有分流规则组时才装定时任务）；systemd 定时器错过时开机补跑
-readonly LD_RULES_AT=05:00 LD_RULES_TZ=Asia/Tokyo
+readonly LD_RULES_AT=04:00   # 系统时区（$SYS_TZ）
 readonly LD_RULES_UNIT=landing-rules-update
 readonly LD_RULES_UPDATER=/usr/local/sbin/$LD_RULES_UNIT
 
@@ -298,7 +298,7 @@ ld_rules_timer() {
     RESTART="$( ((IS_ALPINE)) && echo "rc-service --ifstarted $LD_UNIT restart" || echo "systemctl try-restart $LD_UNIT")" || return 1
   chmod 700 "$LD_RULES_UPDATER"
   if ((IS_ALPINE)); then
-    cron_set "$LD_RULES_UNIT" "$(cron_daily_at "$LD_RULES_AT" "$LD_RULES_TZ" "$LD_RULES_UPDATER") >/dev/null 2>&1"
+    cron_set "$LD_RULES_UNIT" "$(cron_daily_at "$LD_RULES_AT" "$LD_RULES_UPDATER") >/dev/null 2>&1"
     return 0
   fi
   cat >"$sd.service" <<EOF
@@ -313,12 +313,12 @@ Type=oneshot
 ExecStart=$LD_RULES_UPDATER
 EOF
   cat >"$sd.timer" <<EOF
-# 由 v（server-harden） 生成：每天 $LD_RULES_AT（$LD_RULES_TZ）更新分流规则集
+# 由 v（server-harden） 生成：每天 $LD_RULES_AT 更新分流规则集
 [Unit]
 Description=Daily landing route rule-set update
 
 [Timer]
-OnCalendar=*-*-* $LD_RULES_AT:00 $LD_RULES_TZ
+OnCalendar=*-*-* $LD_RULES_AT:00
 Persistent=true
 
 [Install]
