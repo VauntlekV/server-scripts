@@ -1910,7 +1910,7 @@ login_bg() {
   fi
   if [[ -n $fp ]]; then
     home=$(getent passwd "$user" | cut -d: -f6)
-    name=$(ssh-keygen -lf "$home/.ssh/authorized_keys" 2>/dev/null |
+    ak_ok "$home/.ssh/authorized_keys" && name=$(ssh-keygen -lf "$home/.ssh/authorized_keys" 2>/dev/null |
       awk -v f="$fp" '$2 == f {$1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print; exit}')
   fi
   case $methods in
@@ -1922,7 +1922,8 @@ login_bg() {
   esac
   [[ ${PAM_TTY:-} == */* ]] && tty=1
   # 巡检 / 备份公钥只能取摘要或导出数据库，每次拉取都通知会刷屏；拉取次数见摘要
-  [[ $name == "$DG_KEY" || $name == "$BK_KEY" ]] && return 0
+  #   按指纹认 root 的受限条目，不看备注：普通公钥起同名备注不能借此静音
+  [[ $user == root && -n $fp ]] && grep -qxF "$fp" <<<"$(dg_auto_fps digest; dg_auto_fps xui-backup)" && return 0
 
   # 并发登录（如脚本一次开多个连接）排队处理，免得合并状态互相覆盖
   if command -v flock >/dev/null; then exec 8>"$STATE/.login-lock"; flock -w 60 8 || return 0; fi
@@ -2907,13 +2908,22 @@ status() {
 }
 
 # ---------- 巡检摘要（给 AI agent 读：只输出，不推送） ----------
-# 巡检公钥（authorized_keys 里带 command="… digest" 的那行，备注 $DG_KEY）登录时只能跑这一项：
+# 巡检公钥（authorized_keys 里带 command="… digest" 的那行，备注 server-harden-digest）登录时只能跑这一项：
 #   digest [小时]   统计窗口，默认 24，最多 168（经 SSH 时取 SSH_ORIGINAL_COMMAND 的最后一个词）
 # 「变化」一节和上次摘要比：快照存 $STATE/digest.snap，客户端流量基准存 $STATE/digest.traffic。
 # 外来文本（域名、面板日志）只留安全字符并截短；不输出 UUID / 密码 / 密钥。
-readonly DG_KEY=server-harden-digest
-# 备份公钥（备注 $BK_KEY）只能执行 xui-backup：把 3x-ui 数据库的一致性快照写到标准输出
-readonly BK_KEY=server-harden-backup
+# 备份公钥（备注 server-harden-backup）只能执行 xui-backup：把 3x-ui 数据库的一致性快照写到标准输出
+# 巡检 / 备份公钥的指纹：只认 root 的 authorized_keys 里由 v 添加的受限条目（restrict,command="… digest|xui-backup"）
+dg_auto_fps() {  # dg_auto_fps digest|xui-backup
+  local f=/root/.ssh/authorized_keys line re="^restrict,command=\"[^\"]* $1\" "
+  ak_ok "$f" || return 0
+  while IFS= read -r line; do
+    [[ $line =~ $re ]] && ssh-keygen -lf /dev/stdin <<<"$line" 2>/dev/null | awk '{print $2}'
+  done <"$f"
+  return 0
+}
+# authorized_keys 只读普通文件：普通用户把自己的换成指向 FIFO / 设备的软链，会让 root 跑的摘要卡死
+ak_ok() { [[ -f $1 && ! -L $1 && -r $1 ]]; }
 readonly DG_LINES=300000   # 访问日志最多看最后这么多行
 readonly XUI_LOG=/var/log/x-ui/3xui.log
 
@@ -3020,15 +3030,17 @@ dg_ssh() {
   # 登录成功：按 用户 / 方式 / 公钥备注 / 来源 合并
   keys=$(mktemp)
   for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
-    [[ -r $f ]] && ssh-keygen -lf "$f" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp, ($0 == "" ? "无备注" : $0)}'
+    ak_ok "$f" && ssh-keygen -lf "$f" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp, ($0 == "" ? "无备注" : $0)}'
   done >"$keys"
-  awk -v dk="$DG_KEY" -v bk="$BK_KEY" 'FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
+  awk -v dk="$(dg_auto_fps digest | paste -sd' ')" -v bk="$(dg_auto_fps xui-backup | paste -sd' ')" '
+    BEGIN { n = split(dk, a, " "); for (i = 1; i <= n; i++) DK[a[i]]; n = split(bk, a, " "); for (i = 1; i <= n; i++) BK[a[i]] }
+    FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
     /^Accepted (publickey|password|keyboard-interactive)/ {
       for (i = 1; i <= NF; i++) { if ($i == "for") u = $(i + 1); if ($i == "from") ip = $(i + 1) }
       fp = ""; for (i = 1; i <= NF; i++) if ($i ~ /^SHA256:/) fp = $i
       how = ($2 == "publickey") ? "公钥「" ((fp in name) ? name[fp] : "未知") "」" : $2
-      if (how ~ dk) { dg++; next }
-      if (how ~ bk) { bkn++; next }
+      if (u == "root" && $2 == "publickey" && fp != "" && (fp in DK)) { dg++; next }
+      if (u == "root" && $2 == "publickey" && fp != "" && (fp in BK)) { bkn++; next }
       k = u " " how " 来自 " ip; if (!(k in c)) o[++m] = k; c[k]++
     }
     END {
@@ -3058,7 +3070,7 @@ dg_sum() { sha256sum "$@" 2>/dev/null | awk '{print "#" substr($1, 1, 12), $2}';
 dg_snap() {
   local f line fp opt
   for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
-    [[ -r $f ]] || continue
+    ak_ok "$f" || continue
     while IFS= read -r line; do
       [[ -z $line || $line == \#* ]] && continue
       fp=$(ssh-keygen -lf /dev/stdin <<<"$line" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp " " $0}')
@@ -3452,12 +3464,17 @@ main() {
     inspect) in_cmd "${2:-}" "${3:-}" "${4:-}" ;;
     # 3x-ui 数据库快照（含 WAL 里未写回的数据）写到标准输出，给备份公钥用
     xui-backup)
-      local db=/etc/x-ui/x-ui.db t rc
+      local db=${XUI_DB:-/etc/x-ui/x-ui.db} t rc
       [[ -f $db ]] || { echo "没有 3x-ui 数据库" >&2; exit 1; }
       command -v sqlite3 >/dev/null || { echo "缺少 sqlite3" >&2; exit 1; }
+      exec 7>"$STATE/.backup-lock"
+      command -v flock >/dev/null && { flock -w 60 7 || { echo "另一份备份正在导出" >&2; exit 1; }; }
+      # 快照含全部密钥：传到一半断线 / 被杀也要删掉
       t=$(mktemp) || exit 1
-      sqlite3 "$db" ".backup '$t'" && cat "$t"
-      rc=$?; rm -f "$t"; exit $rc ;;
+      trap 'rm -f "$t"' EXIT
+      trap 'exit 1' HUP INT TERM PIPE
+      sqlite3 -cmd '.timeout 5000' "$db" ".backup '$t'" && cat "$t"
+      rc=$?; exit $rc ;;
     # msg loud|silent 标题 正文：给其它 v 组件（如规则库更新）发通知，统一加主机名、分隔线与时间
     msg) send "${3:-通知} · $(host)
 --
@@ -7322,12 +7339,18 @@ ld_deploy() {
     ld_ask_port "SS" tcp "${LD_PORT:-$(rand_free_port)}" "$LD_SS_PUB" || return 1
     ld_port_busy udp "$P_IN" && { err "udp 端口 $P_IN 已被占用"; return 1; }
     LD_PORT=$P_IN LD_SS_PUB=$P_PUB
-    read -rp "只放行中转机 IP（空格分隔，- 不限）[${LD_ALLOW:-不限}]: " v
-    if [[ $v == - ]]; then LD_ALLOW=""
-    elif [[ -n $v ]]; then
-      for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 无效，已忽略：$p"; done
-      LD_ALLOW="${allow[*]}"
-    fi
+    # 填了但一个都不合法时重问：不能静默变成全网放行
+    while :; do
+      read -rp "只放行中转机 IP（空格分隔，- 不限）[${LD_ALLOW:-不限}]: " v
+      if [[ $v == - ]]; then LD_ALLOW=""
+      elif [[ -n $v ]]; then
+        allow=()
+        for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 无效，已忽略：$p"; done
+        ((${#allow[@]})) || { err "没有有效 IP，请重填（不限填 -）"; continue; }
+        LD_ALLOW="${allow[*]}"
+      fi
+      break
+    done
     [[ -n $LD_KEY ]] || LD_KEY=$(ld_gen_key)
   fi
   if ((LD_VL)); then
@@ -7928,6 +7951,9 @@ ld_parse_exit() {
       jq -n --argjson b "$base" --arg pw "$(ld_urldec "$ui")" --arg sni "$sni" --argjson ins "$ins" \
         '$b + {type: "trojan", password: $pw, tls: {enabled: true, server_name: $sni, insecure: $ins}}' ;;
     hysteria2|hy2)
+      # sing-box 出站没有证书哈希固定，pinSHA256 用不上：insecure 时中转与出口之间可被中间人
+      [[ $ins == true ]] && ld_qp "$q" pinSHA256 >/dev/null &&
+        warn "sing-box 不支持 pinSHA256 证书固定，这条 Hy2 出口将不校验证书（建议出口用正式证书）" >&2
       jq -n --argjson b "$base" --arg pw "$(ld_urldec "$ui")" --arg sni "$sni" --argjson ins "$ins" \
         --arg obfs "$(ld_qp "$q" obfs)" --arg op "$(ld_qp "$q" obfs-password)" --arg mport "$(ld_qp "$q" mport)" '
         $b + {type: "hysteria2", password: $pw, tls: {enabled: true, server_name: $sni, insecure: $ins, alpn: ["h3"]}}
@@ -7947,8 +7973,12 @@ ld_parse_exit() {
 
 # ld_sb_probe 出站JSON（带 tag） outbound|endpoint：临时 sing-box（本机回环 SOCKS 入站 → 该出站）访问
 # Cloudflare trace，输出 trace 内容；不碰正在运行的服务。握手需要一两秒，最多等 15 秒
-ld_sb_probe() {
-  local tmp log port pid out="" i
+# 函数体跑在子 shell 里，trap 只管这一次：Ctrl+C 时后台 sing-box 不吃 SIGINT，要自己杀掉，
+# 否则留下 root 跑的无鉴权回环 SOCKS5，和含明文凭据 / WARP 私钥的临时配置
+ld_sb_probe() (
+  local tmp="" log="" port pid="" out="" i
+  trap '[[ -n $pid ]] && kill "$pid" 2>/dev/null; rm -f "$tmp" "$log"' EXIT
+  trap 'exit 130' INT TERM HUP
   tmp=$(mktemp) && log=$(mktemp) || return 1
   port=$(rand_free_port)
   (umask 077; jq -n --argjson o "$1" --arg kind "$2" --argjson p "$port" '{
@@ -7966,15 +7996,14 @@ ld_sb_probe() {
     out=$(curl -s --max-time 5 --socks5-hostname "127.0.0.1:$port" "$LD_WARP_TRACE" 2>/dev/null)
     grep -q '^ip=' <<<"$out" && break
   done
-  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-  rm -f "$tmp"
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""
   if grep -q '^ip=' <<<"$out"; then
-    rm -f "$log"; echo "$out"
+    echo "$out"
   else
     head -n 3 "$log" | sed 's/^/    /' >&2
-    rm -f "$log"; return 1
+    return 1
   fi
-}
+)
 
 # 规则集：ld_rules_fetch geosite|geoip|template 名称 [force]
 ld_rules_fetch() {
@@ -7992,7 +8021,7 @@ ld_rules_fetch() {
   fi
   if [[ $1 == template ]]; then
     # 每行一个域名后缀 → sing-box source 规则集；格式不对的行跳过
-    if ! tr -d '\r' <"$tmp" | grep -E '^\.?[A-Za-z0-9.-]+$' |
+    if ! tr -d '\r' <"$tmp" | grep -E '^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$' |
         jq -Rn '{version: 2, rules: [{domain_suffix: [inputs | ltrimstr(".")] | unique}]}' >"$tmp.json" ||
         [[ $(jq '.rules[0].domain_suffix | length' "$tmp.json") == 0 ]]; then
       rm -f "$tmp" "$tmp.json"; err "模板 $2 内容无法识别"; return 1
@@ -8088,7 +8117,7 @@ for f in "$rules"/*; do
   curl -fsSL --retry 2 --max-time 60 -o "$tmp/dl" "$url" && [ -s "$tmp/dl" ] || { echo "下载失败：$url" >&2; continue; }
   case $name in
     template-*.json)
-      tr -d '\r' <"$tmp/dl" | grep -E '^\.?[A-Za-z0-9.-]+$' |
+      tr -d '\r' <"$tmp/dl" | grep -E '^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$' |
         jq -Rn '{version: 2, rules: [{domain_suffix: [inputs | ltrimstr(".")] | unique}]}' >"$tmp/new" || continue
       [ "$(jq '.rules[0].domain_suffix | length' "$tmp/new")" -gt 0 ] || continue ;;
     *) mv -f "$tmp/dl" "$tmp/new" ;;
@@ -8680,6 +8709,17 @@ ri_gw_in_subnet() {
 HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes TZ_NEW="" MIRROR="" BBR=1
 
 ri_key_count_text() { keys_count_text "$1"; }
+# 要沿用的 root 公钥（stdin → stdout）：普通公钥原样保留（from= 等限制照旧）；cloud-init 的「Please login as …」
+# 受限条目去掉选项，新系统里直接登录 root；其它带 command= 的受限公钥（巡检 / 备份等）不沿用，去掉限制就成了完整 root 钥
+ri_reuse_keys() {
+  local line
+  while IFS= read -r line; do
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ $line != *command=* ]]; then printf '%s\n' "$line"
+    elif [[ $line == *'Please login as'* ]]; then key_strip_opts <<<"$line"
+    fi
+  done
+}
 
 ri_collect() {
   title "当前环境"
@@ -8721,10 +8761,14 @@ ri_collect() {
   fi
   ROOT_HASH=$(openssl passwd -6 -stdin <<<"$ROOT_PW") || ri_die "生成密码哈希失败"
 
-  if [[ -s /root/.ssh/authorized_keys ]] && (($(ri_key_count_text "$(cat /root/.ssh/authorized_keys)") > 0)); then
-    ssh-keygen -lf /root/.ssh/authorized_keys | sed 's/^/      - /'
-    # 去掉选项：cloud-init 的 command= 受限公钥在新系统里要能直接登录 root
-    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$(grep -vE '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | key_strip_opts)
+  local reuse skipped
+  reuse=$(ri_reuse_keys </root/.ssh/authorized_keys 2>/dev/null)
+  if (($(ri_key_count_text "$reuse") > 0)); then
+    ssh-keygen -lf /dev/stdin <<<"$reuse" 2>/dev/null | sed 's/^/      - /'
+    skipped=$(grep -c 'command=' /root/.ssh/authorized_keys 2>/dev/null)
+    ((skipped -= $(grep -c 'Please login as' /root/.ssh/authorized_keys 2>/dev/null)))
+    ((skipped > 0)) && info "另有 $skipped 把受限公钥（巡检 / 备份等）不沿用，新系统里重新添加"
+    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$reuse
   fi
   if [[ -z $KEYS ]] || confirm "再添加公钥？" N; then
     local line gh
@@ -8783,9 +8827,13 @@ ri_download_installer() {
   rm -rf "$RI_WORK" && install -d -m 700 "$RI_WORK" "$d"
   info "下载并验证 $RI_SUITE 安装器（$MIRROR）..."
   ri_fetch "$base/InRelease" "$d/InRelease"
+  # 同 apt：InRelease 由几把归档密钥同时签名，本机 keyring 缺其中一把时 gpgv 返回非 0，所以不看退出码，看状态行：
+  # 至少一个 GOODSIG（过期 / 吊销的密钥或过期签名报 EXPKEYSIG / REVKEYSIG / EXPSIG，不算），且没有 BADSIG
   gpgv --status-fd 3 --keyring "$RI_KEYRING" --output "$d/Release" "$d/InRelease" 3>"$d/gpg.status" 2>/dev/null
-  grep '^\[GNUPG:\] VALIDSIG' "$d/gpg.status" >/dev/null && ! grep '^\[GNUPG:\] BADSIG' "$d/gpg.status" >/dev/null ||
+  grep -q '^\[GNUPG:\] GOODSIG' "$d/gpg.status" && ! grep -q '^\[GNUPG:\] BADSIG' "$d/gpg.status" ||
     ri_die "InRelease 签名验证失败（镜像被篡改，或本机 debian-archive-keyring 太旧）"
+  # 防降级：签名有效的旧版 Release 被放到 trixie 路径下
+  grep -qx "Codename: $RI_SUITE" "$d/Release" || ri_die "InRelease 不是 $RI_SUITE 的（镜像异常）"
   sums_sha=$(awk -v p="$img/SHA256SUMS" '/^SHA256:/{f=1;next} /^[^ ]/{f=0} f && $3==p{print $1}' "$d/Release")
   [[ -n $sums_sha ]] || ri_die "Release 中找不到 $img/SHA256SUMS"
   ri_fetch "$base/$img/SHA256SUMS" "$d/SHA256SUMS"

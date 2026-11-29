@@ -109,6 +109,17 @@ ri_gw_in_subnet() {
 HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes TZ_NEW="" MIRROR="" BBR=1
 
 ri_key_count_text() { keys_count_text "$1"; }
+# 要沿用的 root 公钥（stdin → stdout）：普通公钥原样保留（from= 等限制照旧）；cloud-init 的「Please login as …」
+# 受限条目去掉选项，新系统里直接登录 root；其它带 command= 的受限公钥（巡检 / 备份等）不沿用，去掉限制就成了完整 root 钥
+ri_reuse_keys() {
+  local line
+  while IFS= read -r line; do
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ $line != *command=* ]]; then printf '%s\n' "$line"
+    elif [[ $line == *'Please login as'* ]]; then key_strip_opts <<<"$line"
+    fi
+  done
+}
 
 ri_collect() {
   title "当前环境"
@@ -150,10 +161,14 @@ ri_collect() {
   fi
   ROOT_HASH=$(openssl passwd -6 -stdin <<<"$ROOT_PW") || ri_die "生成密码哈希失败"
 
-  if [[ -s /root/.ssh/authorized_keys ]] && (($(ri_key_count_text "$(cat /root/.ssh/authorized_keys)") > 0)); then
-    ssh-keygen -lf /root/.ssh/authorized_keys | sed 's/^/      - /'
-    # 去掉选项：cloud-init 的 command= 受限公钥在新系统里要能直接登录 root
-    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$(grep -vE '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | key_strip_opts)
+  local reuse skipped
+  reuse=$(ri_reuse_keys </root/.ssh/authorized_keys 2>/dev/null)
+  if (($(ri_key_count_text "$reuse") > 0)); then
+    ssh-keygen -lf /dev/stdin <<<"$reuse" 2>/dev/null | sed 's/^/      - /'
+    skipped=$(grep -c 'command=' /root/.ssh/authorized_keys 2>/dev/null)
+    ((skipped -= $(grep -c 'Please login as' /root/.ssh/authorized_keys 2>/dev/null)))
+    ((skipped > 0)) && info "另有 $skipped 把受限公钥（巡检 / 备份等）不沿用，新系统里重新添加"
+    confirm "沿用当前 root 的这些公钥？" Y && KEYS=$reuse
   fi
   if [[ -z $KEYS ]] || confirm "再添加公钥？" N; then
     local line gh
@@ -212,9 +227,13 @@ ri_download_installer() {
   rm -rf "$RI_WORK" && install -d -m 700 "$RI_WORK" "$d"
   info "下载并验证 $RI_SUITE 安装器（$MIRROR）..."
   ri_fetch "$base/InRelease" "$d/InRelease"
+  # 同 apt：InRelease 由几把归档密钥同时签名，本机 keyring 缺其中一把时 gpgv 返回非 0，所以不看退出码，看状态行：
+  # 至少一个 GOODSIG（过期 / 吊销的密钥或过期签名报 EXPKEYSIG / REVKEYSIG / EXPSIG，不算），且没有 BADSIG
   gpgv --status-fd 3 --keyring "$RI_KEYRING" --output "$d/Release" "$d/InRelease" 3>"$d/gpg.status" 2>/dev/null
-  grep '^\[GNUPG:\] VALIDSIG' "$d/gpg.status" >/dev/null && ! grep '^\[GNUPG:\] BADSIG' "$d/gpg.status" >/dev/null ||
+  grep -q '^\[GNUPG:\] GOODSIG' "$d/gpg.status" && ! grep -q '^\[GNUPG:\] BADSIG' "$d/gpg.status" ||
     ri_die "InRelease 签名验证失败（镜像被篡改，或本机 debian-archive-keyring 太旧）"
+  # 防降级：签名有效的旧版 Release 被放到 trixie 路径下
+  grep -qx "Codename: $RI_SUITE" "$d/Release" || ri_die "InRelease 不是 $RI_SUITE 的（镜像异常）"
   sums_sha=$(awk -v p="$img/SHA256SUMS" '/^SHA256:/{f=1;next} /^[^ ]/{f=0} f && $3==p{print $1}' "$d/Release")
   [[ -n $sums_sha ]] || ri_die "Release 中找不到 $img/SHA256SUMS"
   ri_fetch "$base/$img/SHA256SUMS" "$d/SHA256SUMS"

@@ -20,7 +20,7 @@ for f in "$rules"/*; do
   curl -fsSL --retry 2 --max-time 60 -o "$tmp/dl" "$url" && [ -s "$tmp/dl" ] || { echo "下载失败：$url" >&2; continue; }
   case $name in
     template-*.json)
-      tr -d '\r' <"$tmp/dl" | grep -E '^\.?[A-Za-z0-9.-]+$' |
+      tr -d '\r' <"$tmp/dl" | grep -E '^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$' |
         jq -Rn '{version: 2, rules: [{domain_suffix: [inputs | ltrimstr(".")] | unique}]}' >"$tmp/new" || continue
       [ "$(jq '.rules[0].domain_suffix | length' "$tmp/new")" -gt 0 ] || continue ;;
     *) mv -f "$tmp/dl" "$tmp/new" ;;

@@ -216,12 +216,18 @@ ld_deploy() {
     ld_ask_port "SS" tcp "${LD_PORT:-$(rand_free_port)}" "$LD_SS_PUB" || return 1
     ld_port_busy udp "$P_IN" && { err "udp 端口 $P_IN 已被占用"; return 1; }
     LD_PORT=$P_IN LD_SS_PUB=$P_PUB
-    read -rp "只放行中转机 IP（空格分隔，- 不限）[${LD_ALLOW:-不限}]: " v
-    if [[ $v == - ]]; then LD_ALLOW=""
-    elif [[ -n $v ]]; then
-      for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 无效，已忽略：$p"; done
-      LD_ALLOW="${allow[*]}"
-    fi
+    # 填了但一个都不合法时重问：不能静默变成全网放行
+    while :; do
+      read -rp "只放行中转机 IP（空格分隔，- 不限）[${LD_ALLOW:-不限}]: " v
+      if [[ $v == - ]]; then LD_ALLOW=""
+      elif [[ -n $v ]]; then
+        allow=()
+        for p in $v; do valid_ip "$p" && allow+=("$p") || err "IP 无效，已忽略：$p"; done
+        ((${#allow[@]})) || { err "没有有效 IP，请重填（不限填 -）"; continue; }
+        LD_ALLOW="${allow[*]}"
+      fi
+      break
+    done
     [[ -n $LD_KEY ]] || LD_KEY=$(ld_gen_key)
   fi
   if ((LD_VL)); then

@@ -103,7 +103,7 @@ login_bg() {
   fi
   if [[ -n $fp ]]; then
     home=$(getent passwd "$user" | cut -d: -f6)
-    name=$(ssh-keygen -lf "$home/.ssh/authorized_keys" 2>/dev/null |
+    ak_ok "$home/.ssh/authorized_keys" && name=$(ssh-keygen -lf "$home/.ssh/authorized_keys" 2>/dev/null |
       awk -v f="$fp" '$2 == f {$1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print; exit}')
   fi
   case $methods in
@@ -115,7 +115,8 @@ login_bg() {
   esac
   [[ ${PAM_TTY:-} == */* ]] && tty=1
   # 巡检 / 备份公钥只能取摘要或导出数据库，每次拉取都通知会刷屏；拉取次数见摘要
-  [[ $name == "$DG_KEY" || $name == "$BK_KEY" ]] && return 0
+  #   按指纹认 root 的受限条目，不看备注：普通公钥起同名备注不能借此静音
+  [[ $user == root && -n $fp ]] && grep -qxF "$fp" <<<"$(dg_auto_fps digest; dg_auto_fps xui-backup)" && return 0
 
   # 并发登录（如脚本一次开多个连接）排队处理，免得合并状态互相覆盖
   if command -v flock >/dev/null; then exec 8>"$STATE/.login-lock"; flock -w 60 8 || return 0; fi
@@ -1100,13 +1101,22 @@ status() {
 }
 
 # ---------- 巡检摘要（给 AI agent 读：只输出，不推送） ----------
-# 巡检公钥（authorized_keys 里带 command="… digest" 的那行，备注 $DG_KEY）登录时只能跑这一项：
+# 巡检公钥（authorized_keys 里带 command="… digest" 的那行，备注 server-harden-digest）登录时只能跑这一项：
 #   digest [小时]   统计窗口，默认 24，最多 168（经 SSH 时取 SSH_ORIGINAL_COMMAND 的最后一个词）
 # 「变化」一节和上次摘要比：快照存 $STATE/digest.snap，客户端流量基准存 $STATE/digest.traffic。
 # 外来文本（域名、面板日志）只留安全字符并截短；不输出 UUID / 密码 / 密钥。
-readonly DG_KEY=server-harden-digest
-# 备份公钥（备注 $BK_KEY）只能执行 xui-backup：把 3x-ui 数据库的一致性快照写到标准输出
-readonly BK_KEY=server-harden-backup
+# 备份公钥（备注 server-harden-backup）只能执行 xui-backup：把 3x-ui 数据库的一致性快照写到标准输出
+# 巡检 / 备份公钥的指纹：只认 root 的 authorized_keys 里由 v 添加的受限条目（restrict,command="… digest|xui-backup"）
+dg_auto_fps() {  # dg_auto_fps digest|xui-backup
+  local f=/root/.ssh/authorized_keys line re="^restrict,command=\"[^\"]* $1\" "
+  ak_ok "$f" || return 0
+  while IFS= read -r line; do
+    [[ $line =~ $re ]] && ssh-keygen -lf /dev/stdin <<<"$line" 2>/dev/null | awk '{print $2}'
+  done <"$f"
+  return 0
+}
+# authorized_keys 只读普通文件：普通用户把自己的换成指向 FIFO / 设备的软链，会让 root 跑的摘要卡死
+ak_ok() { [[ -f $1 && ! -L $1 && -r $1 ]]; }
 readonly DG_LINES=300000   # 访问日志最多看最后这么多行
 readonly XUI_LOG=/var/log/x-ui/3xui.log
 
@@ -1213,15 +1223,17 @@ dg_ssh() {
   # 登录成功：按 用户 / 方式 / 公钥备注 / 来源 合并
   keys=$(mktemp)
   for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
-    [[ -r $f ]] && ssh-keygen -lf "$f" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp, ($0 == "" ? "无备注" : $0)}'
+    ak_ok "$f" && ssh-keygen -lf "$f" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp, ($0 == "" ? "无备注" : $0)}'
   done >"$keys"
-  awk -v dk="$DG_KEY" -v bk="$BK_KEY" 'FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
+  awk -v dk="$(dg_auto_fps digest | paste -sd' ')" -v bk="$(dg_auto_fps xui-backup | paste -sd' ')" '
+    BEGIN { n = split(dk, a, " "); for (i = 1; i <= n; i++) DK[a[i]]; n = split(bk, a, " "); for (i = 1; i <= n; i++) BK[a[i]] }
+    FILENAME == ARGV[1] {fp = $1; $1 = ""; sub(/^ /, ""); name[fp] = $0; next}
     /^Accepted (publickey|password|keyboard-interactive)/ {
       for (i = 1; i <= NF; i++) { if ($i == "for") u = $(i + 1); if ($i == "from") ip = $(i + 1) }
       fp = ""; for (i = 1; i <= NF; i++) if ($i ~ /^SHA256:/) fp = $i
       how = ($2 == "publickey") ? "公钥「" ((fp in name) ? name[fp] : "未知") "」" : $2
-      if (how ~ dk) { dg++; next }
-      if (how ~ bk) { bkn++; next }
+      if (u == "root" && $2 == "publickey" && fp != "" && (fp in DK)) { dg++; next }
+      if (u == "root" && $2 == "publickey" && fp != "" && (fp in BK)) { bkn++; next }
       k = u " " how " 来自 " ip; if (!(k in c)) o[++m] = k; c[k]++
     }
     END {
@@ -1251,7 +1263,7 @@ dg_sum() { sha256sum "$@" 2>/dev/null | awk '{print "#" substr($1, 1, 12), $2}';
 dg_snap() {
   local f line fp opt
   for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
-    [[ -r $f ]] || continue
+    ak_ok "$f" || continue
     while IFS= read -r line; do
       [[ -z $line || $line == \#* ]] && continue
       fp=$(ssh-keygen -lf /dev/stdin <<<"$line" 2>/dev/null | awk '{fp = $2; $1 = $2 = $NF = ""; gsub(/^ +| +$/, ""); print fp " " $0}')
@@ -1645,12 +1657,17 @@ main() {
     inspect) in_cmd "${2:-}" "${3:-}" "${4:-}" ;;
     # 3x-ui 数据库快照（含 WAL 里未写回的数据）写到标准输出，给备份公钥用
     xui-backup)
-      local db=/etc/x-ui/x-ui.db t rc
+      local db=${XUI_DB:-/etc/x-ui/x-ui.db} t rc
       [[ -f $db ]] || { echo "没有 3x-ui 数据库" >&2; exit 1; }
       command -v sqlite3 >/dev/null || { echo "缺少 sqlite3" >&2; exit 1; }
+      exec 7>"$STATE/.backup-lock"
+      command -v flock >/dev/null && { flock -w 60 7 || { echo "另一份备份正在导出" >&2; exit 1; }; }
+      # 快照含全部密钥：传到一半断线 / 被杀也要删掉
       t=$(mktemp) || exit 1
-      sqlite3 "$db" ".backup '$t'" && cat "$t"
-      rc=$?; rm -f "$t"; exit $rc ;;
+      trap 'rm -f "$t"' EXIT
+      trap 'exit 1' HUP INT TERM PIPE
+      sqlite3 -cmd '.timeout 5000' "$db" ".backup '$t'" && cat "$t"
+      rc=$?; exit $rc ;;
     # msg loud|silent 标题 正文：给其它 v 组件（如规则库更新）发通知，统一加主机名、分隔线与时间
     msg) send "${3:-通知} · $(host)
 --

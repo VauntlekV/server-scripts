@@ -475,6 +475,22 @@ if command -v ssh-keygen >/dev/null; then
   eq "manage_keys：删光可登录公钥（只剩受限公钥）被拒" "1:2" "$(mk_case "1 3")"
   eq "manage_keys：重复编号只算一次，留一把可以删" "0:1" "$(mk_case "1 1")"
   eq "manage_keys：删受限公钥不受影响" "0:2" "$(mk_case "2")"
+  # 重装沿用公钥：cloud-init 受限条目去掉选项，巡检 / 备份等其它受限公钥不沿用（去掉限制就成了完整 root 钥）
+  k2pub=$(<"$TEST_TMP/k2.pub")
+  dgline="restrict,command=\"/usr/local/sbin/server-harden-notify digest\" ${k2pub% *} server-harden-digest"
+  eq "ri_reuse_keys：沿用普通 + cloud-init，丢掉巡检受限公钥" "from=\"1.2.3.4\" $pub|$pub" \
+    "$(printf '%s\n' "# c" "from=\"1.2.3.4\" $pub" "$restricted" "$dgline" | ri_reuse_keys | paste -sd'|')"
+  # 巡检 / 备份公钥按 root 受限条目的指纹认：普通公钥起同名备注不算
+  { echo 'ak_ok() { [[ -f $1 && ! -L $1 && -r $1 ]]; }'
+    awk '/^dg_auto_fps\(\) \{/{f=1} f{print} f&&/^}/{f=0}' src/templates/notify-agent.sh |
+      sed "s|/root/.ssh/authorized_keys|$TEST_TMP/ak-root|"; } >"$TEST_TMP/dgfps.sh"
+  printf '%s\n' "${pub% *} server-harden-digest" "$dgline" >"$TEST_TMP/ak-root"
+  eq "dg_auto_fps：只认受限条目，不认同名备注" \
+    "$(ssh-keygen -lf "$TEST_TMP/k2.pub" | awk '{print $2}')|" \
+    "$(bash -c '. "$1"; dg_auto_fps digest; echo "|$(dg_auto_fps xui-backup)"' _ "$TEST_TMP/dgfps.sh" | paste -sd '')"
+  ln -sf /dev/null "$TEST_TMP/ak-root-link"
+  sed -i "s|$TEST_TMP/ak-root|$TEST_TMP/ak-root-link|" "$TEST_TMP/dgfps.sh"
+  eq "dg_auto_fps：软链的 authorized_keys 不读" "" "$(bash -c '. "$1"; dg_auto_fps digest' _ "$TEST_TMP/dgfps.sh")"
 else
   S "公钥计数（没有 ssh-keygen）"
 fi

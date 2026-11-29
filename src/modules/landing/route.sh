@@ -135,6 +135,9 @@ ld_parse_exit() {
       jq -n --argjson b "$base" --arg pw "$(ld_urldec "$ui")" --arg sni "$sni" --argjson ins "$ins" \
         '$b + {type: "trojan", password: $pw, tls: {enabled: true, server_name: $sni, insecure: $ins}}' ;;
     hysteria2|hy2)
+      # sing-box 出站没有证书哈希固定，pinSHA256 用不上：insecure 时中转与出口之间可被中间人
+      [[ $ins == true ]] && ld_qp "$q" pinSHA256 >/dev/null &&
+        warn "sing-box 不支持 pinSHA256 证书固定，这条 Hy2 出口将不校验证书（建议出口用正式证书）" >&2
       jq -n --argjson b "$base" --arg pw "$(ld_urldec "$ui")" --arg sni "$sni" --argjson ins "$ins" \
         --arg obfs "$(ld_qp "$q" obfs)" --arg op "$(ld_qp "$q" obfs-password)" --arg mport "$(ld_qp "$q" mport)" '
         $b + {type: "hysteria2", password: $pw, tls: {enabled: true, server_name: $sni, insecure: $ins, alpn: ["h3"]}}
@@ -154,8 +157,12 @@ ld_parse_exit() {
 
 # ld_sb_probe 出站JSON（带 tag） outbound|endpoint：临时 sing-box（本机回环 SOCKS 入站 → 该出站）访问
 # Cloudflare trace，输出 trace 内容；不碰正在运行的服务。握手需要一两秒，最多等 15 秒
-ld_sb_probe() {
-  local tmp log port pid out="" i
+# 函数体跑在子 shell 里，trap 只管这一次：Ctrl+C 时后台 sing-box 不吃 SIGINT，要自己杀掉，
+# 否则留下 root 跑的无鉴权回环 SOCKS5，和含明文凭据 / WARP 私钥的临时配置
+ld_sb_probe() (
+  local tmp="" log="" port pid="" out="" i
+  trap '[[ -n $pid ]] && kill "$pid" 2>/dev/null; rm -f "$tmp" "$log"' EXIT
+  trap 'exit 130' INT TERM HUP
   tmp=$(mktemp) && log=$(mktemp) || return 1
   port=$(rand_free_port)
   (umask 077; jq -n --argjson o "$1" --arg kind "$2" --argjson p "$port" '{
@@ -173,15 +180,14 @@ ld_sb_probe() {
     out=$(curl -s --max-time 5 --socks5-hostname "127.0.0.1:$port" "$LD_WARP_TRACE" 2>/dev/null)
     grep -q '^ip=' <<<"$out" && break
   done
-  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-  rm -f "$tmp"
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""
   if grep -q '^ip=' <<<"$out"; then
-    rm -f "$log"; echo "$out"
+    echo "$out"
   else
     head -n 3 "$log" | sed 's/^/    /' >&2
-    rm -f "$log"; return 1
+    return 1
   fi
-}
+)
 
 # 规则集：ld_rules_fetch geosite|geoip|template 名称 [force]
 ld_rules_fetch() {
@@ -199,7 +205,7 @@ ld_rules_fetch() {
   fi
   if [[ $1 == template ]]; then
     # 每行一个域名后缀 → sing-box source 规则集；格式不对的行跳过
-    if ! tr -d '\r' <"$tmp" | grep -E '^\.?[A-Za-z0-9.-]+$' |
+    if ! tr -d '\r' <"$tmp" | grep -E '^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$' |
         jq -Rn '{version: 2, rules: [{domain_suffix: [inputs | ltrimstr(".")] | unique}]}' >"$tmp.json" ||
         [[ $(jq '.rules[0].domain_suffix | length' "$tmp.json") == 0 ]]; then
       rm -f "$tmp" "$tmp.json"; err "模板 $2 内容无法识别"; return 1
