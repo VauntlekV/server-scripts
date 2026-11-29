@@ -20,7 +20,8 @@ ld_ss_link() {
 }
 
 ld_urlenc() { printf '%s' "$1" | jq -sRr @uri; }
-ld_urldec() { printf '%b' "${1//%/\\x}"; }
+# 先把原有的反斜杠转义掉，%b 只展开 %XX 换来的 \xXX
+ld_urldec() { local s=${1//\\/\\\\}; printf '%b' "${s//%/\\x}"; }
 # 客户端直连：分享链接、mihomo 配置、base64 订阅，同时存到 $LD_LINKS；终端里可再看二维码
 ld_client_info() {
   local h=$LD_ADDR fp="" rq links=()
@@ -40,7 +41,7 @@ ld_client_info() {
     printf '%s\n\n' "${links[@]}"
     title "mihomo / Clash"
     ((LD_VL)) && cat <<EOF
-  - name: $LD_NAME-vless
+  - name: "$LD_NAME-vless"
     type: vless
     server: $LD_ADDR
     port: ${LD_VL_PUB:-$LD_VL_PORT}
@@ -56,7 +57,7 @@ ld_client_info() {
       short-id: $LD_VL_SID
 EOF
     ((LD_AT && !LD_AT_REALITY)) && cat <<EOF
-  - name: $LD_NAME-anytls
+  - name: "$LD_NAME-anytls"
     type: anytls
     server: $LD_ADDR
     port: ${LD_AT_PUB:-$LD_AT_PORT}
@@ -68,7 +69,7 @@ EOF
 EOF
     ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持"
     ((LD_HY)) && cat <<EOF
-  - name: $LD_NAME-hy2
+  - name: "$LD_NAME-hy2"
     type: hysteria2
     server: $LD_ADDR
     port: ${LD_HY_PUB:-$LD_HY_PORT}
@@ -81,7 +82,7 @@ ${LD_HY_HOP:+    ports: $LD_HY_HOP
     fingerprint: $fp
 EOF
     ld_ss_client && cat <<EOF
-  - name: $LD_NAME-ss
+  - name: "$LD_NAME-ss"
     type: ss
     server: $LD_ADDR
     port: ${LD_SS_PUB:-$LD_PORT}

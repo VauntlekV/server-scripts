@@ -1,4 +1,4 @@
-# AnyTLS / Hysteria2 的自签证书（有效期 1200 天）
+# AnyTLS / Hysteria2 的自签证书（-m 单位是月：1200 个月 = 100 年；没有续期机制，客户端靠指纹固定 / 跳过校验，不按有效期）
 ld_ensure_cert() {
   ld_tls || return 0
   [[ -s $LD_CERT && -s $LD_CERT_KEY ]] && return 0

@@ -49,7 +49,7 @@ ld_sni_probe() {
     -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) ||
     out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
       -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) || return 1
-  awk '{ms = ($3 - $2) * 1000; printf "%s %d\n", $1, (ms > 0 ? ms + 0.5 : 0)}' <<<"$out"
+  LC_ALL=C awk '{ms = ($3 - $2) * 1000; printf "%s %d\n", $1, (ms > 0 ? ms + 0.5 : 0)}' <<<"$out"
 }
 ld_sni_check() {
   local h2=0 r

@@ -2,12 +2,19 @@
 snapshot() {
   local f
   f="$BACKUP_DIR/ssh-$(date +%Y%m%d-%H%M%S-%N).tar.gz"
+  # 没有 sshd_config.d 时 tar 返回非 0 但包是好的：不看退出码，看包里有没有 sshd_config
   tar -czpf "$f" -C / etc/ssh/sshd_config etc/ssh/sshd_config.d 2>/dev/null
+  if ! snapshot_ok "$f"; then
+    rm -f "$f"; err "备份 SSH 配置失败（磁盘满？），本次改动无法自动回滚" >&2; return 1
+  fi
   echo "$f"
 }
+snapshot_ok() { tar -tzf "$1" etc/ssh/sshd_config &>/dev/null; }
 
+# 先验包再删 sshd_config.d：包坏了不能把现有配置清空
 restore_files() {
   [[ -f $1 ]] || { err "备份不存在：$1"; return 1; }
+  snapshot_ok "$1" || { err "备份已损坏，未还原：$1"; return 1; }
   rm -rf "$SSHD_DIR" && tar -xzpf "$1" -C /
 }
 
@@ -86,12 +93,12 @@ confirm_or_rollback() {
     systemctl reset-failed "$ROLLBACK_UNIT.timer" "$ROLLBACK_UNIT.service" &>/dev/null
     if systemd-run --quiet --unit="$ROLLBACK_UNIT" --on-active="$ROLLBACK_SECS" \
         --timer-property=AccuracySec=1s \
-        /bin/bash -c "rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && systemctl restart ssh"; then
+        /bin/bash -c "tar -tzf '$backup' >/dev/null && rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && systemctl restart ssh"; then
       timer=1
     fi
   elif command -v setsid >/dev/null; then
     rollback_bg_stop
-    setsid sh -c "sleep $ROLLBACK_SECS; rm -f '$ROLLBACK_PID'; rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && $(restart_ssh_cmd)" \
+    setsid sh -c "sleep $ROLLBACK_SECS; rm -f '$ROLLBACK_PID'; tar -tzf '$backup' >/dev/null && rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && $(restart_ssh_cmd)" \
       </dev/null &>/dev/null &
     echo $! >"$ROLLBACK_PID" && timer=2
   fi
@@ -127,8 +134,8 @@ rollback_menu() {
     ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（最早的原始配置）')"
   done
   ui_prompt n "选择要还原的备份编号（回车取消）"
-  [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
-  TXN_BACKUP=$(snapshot)   # 回滚本身也可再回滚
+  [[ $n =~ ^[1-9][0-9]*$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
+  TXN_BACKUP=$(snapshot) || return   # 回滚本身也可再回滚
   restore_files "${list[$((n - 1))]}" || return
   fw_allow_ssh_ports   # 先放行备份里的端口，否则新终端连不上、无法确认
   txn_apply 1

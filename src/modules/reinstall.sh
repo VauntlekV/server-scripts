@@ -153,8 +153,8 @@ ri_collect() {
   local c p2
   ri_ask c "选择" 1
   if [[ $c == 2 ]]; then
-    read -rp "root 密码: " ROOT_PW
-    read -rp "再次输入: " p2
+    read -rsp "root 密码: " ROOT_PW; echo
+    read -rsp "再次输入: " p2; echo
     [[ $ROOT_PW == "$p2" && ${#ROOT_PW} -ge 8 ]] || ri_die "两次不一致或少于 8 位"
   else
     ROOT_PW=$(LC_ALL=C tr -dc 'A-Za-z0-9@#%+=_' </dev/urandom | head -c 20)
@@ -189,7 +189,7 @@ ri_collect() {
   [[ -n $KEYS ]] && ((nkeys == 0)) && ri_die "公钥无效"
 
   ri_ask SSH_PORT "新系统 SSH 端口" "$CUR_PORT"
-  [[ $SSH_PORT =~ ^[0-9]+$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || ri_die "端口无效"
+  [[ $SSH_PORT =~ ^[1-9][0-9]*$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || ri_die "端口无效"
   if ((nkeys > 0)); then
     confirm "关闭 SSH 密码登录（仅密钥）？" Y && PW_AUTH=no
   else

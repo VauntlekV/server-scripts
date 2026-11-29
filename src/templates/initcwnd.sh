@@ -29,7 +29,7 @@ for f in 4 6; do
     # 路由通告（RA）学到的、用下一跳对象（nhid）的路由由内核管理：改不了原路由，只会多建一条不过期的，跳过
     case " $r " in *" proto ra "*|*" nhid "*) continue ;; esac
     # 去掉不能原样传回 ip route change 的字段
-    r=$(printf '%s\n' "$r" | sed -E 's/ (initcwnd|initrwnd|expires) [^ ]+//g; s/ (linkdown|dead|offload|trap|rt_offload|rt_trap)//g')
+    r=$(printf '%s\n' "$r" | sed -E 's/ (initcwnd|initrwnd|expires) [^ ]+//g; :a; s/ (linkdown|dead|offload|trap|rt_offload|rt_trap)( |$)/\2/; ta')
     if [ "$W" -gt 0 ]; then
       # shellcheck disable=SC2086
       ip -$f route change $r initcwnd "$W" initrwnd "$W" || echo "IPv$f 默认路由设置失败：$r" >&2

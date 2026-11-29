@@ -23,7 +23,8 @@ start_pre() {
   checkpath -f -m 0640 -o @@USER@@:@@USER@@ "/var/log/@@UNIT@@.log"
   # 日志级别 warn，仍防止无限增长
   [ $(wc -c <"/var/log/@@UNIT@@.log") -lt 1048576 ] || : >"/var/log/@@UNIT@@.log"
+  # 先校验再加载端口跳跃规则：校验失败不留孤儿 nft 表
+  "@@BIN@@" check -c "@@JSON@@" || return 1
 @@HOP_START@@
-  "@@BIN@@" check -c "@@JSON@@"
 }
 @@HOP_STOP@@

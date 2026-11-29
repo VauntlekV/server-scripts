@@ -131,7 +131,7 @@ swap_custom() {
   local v cap
   cap=$(swap_disk_cap_mb)
   read -rp "大小 MB（建议 ≤${cap}）: " v
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 128)) || { err "至少 128"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 128)) || { err "至少 128"; return 1; }
   local avail=$(( $(df -Pm / | awk 'NR == 2 {print $4}') + $(swap_ours_mb) ))
   ((v + 1024 <= avail)) || { err "磁盘空间不够"; return 1; }
   ((v > cap)) && { warn "超过建议上限 ${cap} MB"; confirm "仍然创建？" N || return 0; }

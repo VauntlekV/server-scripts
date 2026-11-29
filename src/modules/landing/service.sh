@@ -1,4 +1,5 @@
 # Hysteria2 端口跳跃的 nft 规则：先建再删再建，重复加载不报错；重定向发生在 prerouting，
+# 只改发给本机的包（fib daddr type local）：Docker / EasyTier / VPN 转发的同端口段 UDP 不受影响；
 # 之后 UFW / firewalld 看到的已是 Hy2 端口本身，不用另外放行整段
 ld_hop_on() { ((LD_HY)) && [[ -n $LD_HY_HOP ]]; }
 ld_hop_rules() {
@@ -9,7 +10,7 @@ delete table inet $LD_HOP_TABLE
 table inet $LD_HOP_TABLE {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
-    udp dport $LD_HY_HOP redirect to :$LD_HY_PORT
+    iifname != "lo" fib daddr type local udp dport $LD_HY_HOP redirect to :$LD_HY_PORT
   }
 }
 EOF
@@ -69,7 +70,8 @@ ld_unit() {
 ld_apply() {
   ld_load
   [[ -n $LD_CN ]] || LD_CN=www.bing.com
-  mkdir -p "$LD_DIR" && chmod 700 "$LD_DIR"
+  # 新建时先只给 root；已有目录不动权限（校验失败提前返回时不能把 landing 用户挡在外面）
+  [[ -d $LD_DIR ]] || install -d -m 700 "$LD_DIR" || return 1
   ld_ensure_cert || return 1
   (umask 077; ld_config >"$LD_JSON.new") || { err "生成配置失败"; rm -f "$LD_JSON.new"; return 1; }
   if ! ld_test "$LD_BIN" "$LD_JSON.new"; then

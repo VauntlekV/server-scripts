@@ -344,7 +344,12 @@ svc_logs() {
     *) f=/var/log/$1.log ;;
   esac
   if [[ -s $f ]]; then tail -n "$2" "$f"
-  else cat $(syslog_files) 2>/dev/null | grep -E "[ /]$1(\[[0-9]+\])?: " | tail -n "$2"; fi
+  else
+    # 一个 syslog 文件都没有时，无参 cat 会去读 stdin 卡住
+    local files
+    files=$(syslog_files)
+    [[ -n $files ]] && cat $files 2>/dev/null | grep -E "[ /]$1(\[[0-9]+\])?: " | tail -n "$2"
+  fi
 }
 svc_pid() {
   if has_systemd; then systemctl show -p MainPID --value "$1" 2>/dev/null
@@ -494,12 +499,19 @@ comment_foreign_ports() {
 snapshot() {
   local f
   f="$BACKUP_DIR/ssh-$(date +%Y%m%d-%H%M%S-%N).tar.gz"
+  # 没有 sshd_config.d 时 tar 返回非 0 但包是好的：不看退出码，看包里有没有 sshd_config
   tar -czpf "$f" -C / etc/ssh/sshd_config etc/ssh/sshd_config.d 2>/dev/null
+  if ! snapshot_ok "$f"; then
+    rm -f "$f"; err "备份 SSH 配置失败（磁盘满？），本次改动无法自动回滚" >&2; return 1
+  fi
   echo "$f"
 }
+snapshot_ok() { tar -tzf "$1" etc/ssh/sshd_config &>/dev/null; }
 
+# 先验包再删 sshd_config.d：包坏了不能把现有配置清空
 restore_files() {
   [[ -f $1 ]] || { err "备份不存在：$1"; return 1; }
+  snapshot_ok "$1" || { err "备份已损坏，未还原：$1"; return 1; }
   rm -rf "$SSHD_DIR" && tar -xzpf "$1" -C /
 }
 
@@ -578,12 +590,12 @@ confirm_or_rollback() {
     systemctl reset-failed "$ROLLBACK_UNIT.timer" "$ROLLBACK_UNIT.service" &>/dev/null
     if systemd-run --quiet --unit="$ROLLBACK_UNIT" --on-active="$ROLLBACK_SECS" \
         --timer-property=AccuracySec=1s \
-        /bin/bash -c "rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && systemctl restart ssh"; then
+        /bin/bash -c "tar -tzf '$backup' >/dev/null && rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && systemctl restart ssh"; then
       timer=1
     fi
   elif command -v setsid >/dev/null; then
     rollback_bg_stop
-    setsid sh -c "sleep $ROLLBACK_SECS; rm -f '$ROLLBACK_PID'; rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && $(restart_ssh_cmd)" \
+    setsid sh -c "sleep $ROLLBACK_SECS; rm -f '$ROLLBACK_PID'; tar -tzf '$backup' >/dev/null && rm -rf '$SSHD_DIR' && tar -xzpf '$backup' -C / && $(restart_ssh_cmd)" \
       </dev/null &>/dev/null &
     echo $! >"$ROLLBACK_PID" && timer=2
   fi
@@ -619,8 +631,8 @@ rollback_menu() {
     ui_item $((i + 1)) "$(basename "${list[$i]}")$([[ $i -eq $((${#list[@]} - 1)) ]] && echo '（最早的原始配置）')"
   done
   ui_prompt n "选择要还原的备份编号（回车取消）"
-  [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
-  TXN_BACKUP=$(snapshot)   # 回滚本身也可再回滚
+  [[ $n =~ ^[1-9][0-9]*$ ]] && ((n >= 1 && n <= ${#list[@]})) || return
+  TXN_BACKUP=$(snapshot) || return   # 回滚本身也可再回滚
   restore_files "${list[$((n - 1))]}" || return
   fw_allow_ssh_ports   # 先放行备份里的端口，否则新终端连不上、无法确认
   txn_apply 1
@@ -737,7 +749,7 @@ change_ssh_port() {
       port_used_by_other "$new" && continue
       info "随机端口：$new"
     fi
-    [[ $new =~ ^[0-9]+$ ]] && ((new >= 1 && new <= 65535)) || { err "无效端口"; continue; }
+    [[ $new =~ ^[1-9][0-9]*$ ]] && ((new >= 1 && new <= 65535)) || { err "无效端口"; continue; }
     ((new < 1024 && new != 22)) && { confirm "$new 是特权端口，确定使用？" N || continue; }
     port_used_by_other "$new" && { err "端口 $new 已被占用"; continue; }
     break
@@ -968,8 +980,8 @@ change_root_password() {
   case ${c:-2} in
     1)
       while :; do
-        read -rp "新密码: " p1
-        read -rp "再次输入: " p2
+        read -rsp "新密码: " p1; echo
+        read -rsp "再次输入: " p2; echo
         [[ $p1 == "$p2" ]] || { err "两次不一致"; continue; }
         [[ -n $p1 ]] || { err "密码不能为空"; continue; }
         ((${#p1} >= 12)) || { warn "建议至少 12 位"; confirm "仍然使用该密码？" N || continue; }
@@ -1454,7 +1466,7 @@ docker_allow_menu() {
     done
     ui_prompt n "选择要对公网开放的编号（空格分隔，回车跳过）"
     for k in $n; do
-      [[ $k =~ ^[0-9]+$ ]] && ((k >= 1 && k <= ${#list[@]})) || continue
+      [[ $k =~ ^[1-9][0-9]*$ ]] && ((k >= 1 && k <= ${#list[@]})) || continue
       read -r name cport hport <<<"${list[$((k - 1))]}"
       docker_route_allow "$cport" "$name"
     done
@@ -1756,7 +1768,7 @@ notify_dg_menu() {
   local c
   ui_prompt c
   case $c in
-    1) "$NOTIFY_SCRIPT" digest 24 | ${PAGER:-less -R} ;;
+    1) DG_PREVIEW=1 "$NOTIFY_SCRIPT" digest 24 | ${PAGER:-less -R} ;;
     2) notify_key_add "$NOTIFY_DG_KEY" digest 巡检 ;;
     3) (($(notify_dg_count))) || { info "没有巡检公钥"; return; }
        confirm "删除全部 $(notify_dg_count) 把巡检公钥？" N && notify_key_del "$NOTIFY_DG_KEY" && ok "已删除" ;;
@@ -1783,12 +1795,13 @@ notify_load() {
 notify_save() {
   (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
     "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
-    "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
+    "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF.new"
    printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\nTG_XR_TRUST=%q\n' \
     "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
-    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF"
-   printf 'TG_V6=%q\nTG_V6_FAIL=%q\nTG_GEO=%q\n' "$TG_V6" "$TG_V6_FAIL" "$TG_GEO" >>"$NOTIFY_CONF")
-  chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
+    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF.new"
+   printf 'TG_V6=%q\nTG_V6_FAIL=%q\nTG_GEO=%q\n' "$TG_V6" "$TG_V6_FAIL" "$TG_GEO" >>"$NOTIFY_CONF.new")
+  # 写完再整个换上：写到一半中断不会留下半截配置（定时器 source 它，token 也在里面）
+  chmod 600 "$NOTIFY_CONF.new" && mv -f "$NOTIFY_CONF.new" "$NOTIFY_CONF"
 }
 
 # tg_send <文本>：配置 Bot 时验证 token / chat id 用（token 经 stdin 传给 curl）
@@ -1904,7 +1917,7 @@ login_bg() {
   else
     sleep 1
     line=$(journalctl -t sshd -t sshd-session --since "-2min" -o cat -q 2>/dev/null |
-      grep '^Accepted ' | grep -F " from $ip " | tail -n 1)
+      grep '^Accepted ' | grep -F " for $user from $ip " | tail -n 1)
     methods=$(awk '{print $2}' <<<"$line")
     fp=$(grep -o 'SHA256:[^ ]*' <<<"$line")
   fi
@@ -2138,7 +2151,9 @@ tr_used() { echo $((${S[tr_base]:-0} + $(tr_raw))); }
 
 tr_update() {
   local dev rx tx period drx dtx
-  dev=$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+  # 纯 IPv6 机器没有 IPv4 默认路由，退回 IPv6 的
+  dev=$( { ip route show default; ip -6 route show default; } 2>/dev/null |
+    awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
   [[ -n $dev ]] || return 1
   read -r rx tx < <(awk -v d="$dev" '{sub(/^ +/, ""); split($0, a, ":"); if (a[1] == d) {split(a[2], f, " "); print f[1], f[9]}}' /proc/net/dev)
   [[ -n ${rx:-} ]] || return 1
@@ -2193,6 +2208,8 @@ chk_certs() {
     [[ -r $f ]] || continue
     name=${f%/fullchain.pem}; name=${name##*/}
     end=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)
+    # 证书读不出来时 end 为空，date -d "" 会当成今天 0 点，误报「剩 0 天」
+    [[ -n $end ]] || continue
     endts=$(date -d "$end" +%s 2>/dev/null) || continue
     left=$(((endts - NOW) / 86400))
     key="cert_${name//[^A-Za-z0-9]/_}"
@@ -2205,7 +2222,7 @@ chk_certs() {
 💡 certbot 自动续期可能失败，检查：
 \`certbot renew --dry-run\`
 --
-🕐 $(fmt_time "$NOW")" && S[$key]=$endts
+🕐 $(fmt_time "$NOW")" && S[$key]=$endts || S[cert_ts]=0   # 发送失败下次检查重试，不等一天
     fi
   done
 }
@@ -2618,7 +2635,13 @@ ${lines%$'\n'}
   done
   # 3. x-ui 出站绑定
   all=" $(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | paste -sd' ') "
-  for b in $(v6_binds); do [[ $all == *" ${b#*@} "* ]] || miss+="$b "; done
+  # sendThrough 为 :: 是不绑定；地址按小写比（ip 输出是小写）
+  all=${all,,}
+  for b in $(v6_binds); do
+    a=${b#*@}
+    [[ $a == :: ]] && continue
+    [[ $all == *" ${a,,} "* ]] || miss+="$b "
+  done
   miss=${miss% }
   if [[ $miss != "${S[v6_miss]:-}" ]]; then
     gone=$(v6_minus "$miss" "${S[v6_miss]:-}") back=$(v6_minus "${S[v6_miss]:-}" "$miss") lines=""
@@ -2640,7 +2663,8 @@ geo_probe_once() {  # geo_probe_once <-4|-6> [源地址]：输出 ok:<GL> | cn:<
   local fam=$1 iface=${2:-} body gl
   body=$(curl "$fam" -fsSL --connect-timeout 8 -m 15 -H "Accept-Language: en-US,en;q=0.9" ${iface:+--interface "$iface"} "https://www.youtube.com/premium" 2>/dev/null) || { echo err; return 0; }
   gl=$(grep -oE '"INNERTUBE_CONTEXT_GL":"[A-Z]{2}"' <<<"$body" | head -n 1 | sed -E 's/.*"([A-Z]{2})"/\1/')
-  if [[ $gl == CN ]] || grep -qiE "not available in your country|www\.google\.cn" <<<"$body"; then
+  # 页面提示「本国不可用」只在拿不到地区码时作数：别的不支持 Premium 的国家也会这样提示
+  if [[ $gl == CN ]] || { [[ -z $gl ]] && grep -qiE "not available in your country|www\.google\.cn" <<<"$body"; }; then
     echo "cn:${gl:-CN}"
   elif [[ -n $gl ]]; then
     echo "ok:$gl"
@@ -2687,15 +2711,16 @@ chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检
     ((force)) && echo "  $label => $res"
   done < <(geo_targets)
   [[ -n $summary ]] || return 0
-  S[geo_ts]=$NOW
   S[geo_last]=$summary
+  # 告警发送失败不推进时间戳：下次检查重测重发，不等 7 天
   if [[ -n $bad ]]; then
     send "🚨 IP 疑似被 Google 送中 · $(host)
 --
 ${bad%$'\n'}
 --
-🕐 $(fmt_time "$NOW")"
+🕐 $(fmt_time "$NOW")" || return 0
   fi
+  S[geo_ts]=$NOW
 }
 
 # 定时器入口：开了告警就全查；只开每日摘要时只累计流量
@@ -2742,7 +2767,7 @@ daily() {
   st_load
   tr_on && tr_update
   local up l1 l5 l15 mt ma st sf j fails oks nf nfi nok okips cur tot apt upd sec uu nuu svc certs msg
-  local f name end left
+  local f name end left endts
   up=$(cut -d. -f1 /proc/uptime)
   read -r l1 l5 l15 _ </proc/loadavg
   read -r mt ma st sf < <(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} /^SwapTotal:/ {s = $2} /^SwapFree:/ {f = $2}
@@ -2786,7 +2811,8 @@ $(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null |
   oks=$(awk '/^Accepted / {for (i = 1; i <= NF; i++) if ($i == "from") {print $(i + 1); break}}' <<<"$j")
   nf=$(grep -c . <<<"$fails"); nfi=$(sort -u <<<"$fails" | grep -c .)
   nok=$(grep -c . <<<"$oks")
-  okips=$(sort <<<"$oks" | uniq -c | sort -rn | head -n 3 | awk '{printf "　▫️ `%s` × %s\n", $2, $1}')
+  okips=""
+  ((nok)) && okips=$(sort <<<"$oks" | uniq -c | sort -rn | head -n 3 | awk '{printf "　▫️ `%s` × %s\n", $2, $1}')
   msg+="
 --
 ## 🔐 安全（24 小时）
@@ -2822,7 +2848,9 @@ $okips}"
     [[ -r $f ]] || continue
     name=${f%/fullchain.pem}; name=${name##*/}
     end=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)
-    left=$((($(date -d "$end" +%s 2>/dev/null || echo "$NOW") - NOW) / 86400))
+    endts=""; [[ -n $end ]] && endts=$(date -d "$end" +%s 2>/dev/null)
+    [[ $endts =~ ^[0-9]+$ ]] || { certs+="${certs:+$'\n'}⚠️ \`$name\` 证书读取失败"; continue; }
+    left=$(((endts - NOW) / 86400))
     certs+="${certs:+$'\n'}$( ((left < 14)) && echo "⚠️" || echo "🔒") \`$name\` 剩 $left 天"
   done
   if [[ -n $svc || -n $certs ]]; then
@@ -3141,7 +3169,8 @@ dg_changes() {
   else
     echo "首次运行，已记下基准，下次起列出变化"
   fi
-  mv -f "$new" "$snap"
+  # 菜单预览（DG_PREVIEW=1）只看不记：不能刷新基线，否则下次定时巡检漏报这段时间的变化
+  if [[ ${DG_PREVIEW:-} == 1 ]]; then rm -f "$new"; else mv -f "$new" "$snap"; fi
 }
 
 # 3x-ui：版本、面板、入站、客户端流量（与上次摘要比的增量）、面板日志
@@ -3172,7 +3201,7 @@ dg_xui() {
         on = ($6 > 0) ? sprintf("，%d 小时前在线", (now - $6 / 1000) / 3600) : "，从未在线"
         printf "  %s%s%s：增量 %s，累计 %.2f GB%s%s%s\n", $1, ($7 ? " #self" : ""), ($2 == 1 ? "" : "（停用）"), d, $3 / 1e9, lim, ex, on }' \
       <(cat "$tr" 2>/dev/null) - <<<"$cur" | head -n 40
-    cut -f1,3 <<<"$cur" >"$tr"
+    [[ ${DG_PREVIEW:-} == 1 ]] || cut -f1,3 <<<"$cur" >"$tr"
   fi
   # 面板日志：按级别计数、面板登录、Xray 启动 / 失败，告警类消息去掉数字后合并
   [[ -r $XUI_LOG ]] || return 0
@@ -3760,7 +3789,7 @@ EOF
   ((TG_QUOTA_GB > 0)) || return 0
   read -rp "每月重置日（1-28）[$TG_BILL_DAY]: " v
   v=${v:-$TG_BILL_DAY}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 28)) || { err "请输入 1-28"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1 && v <= 28)) || { err "请输入 1-28"; return 1; }
   TG_BILL_DAY=$v
   echo "  计费：1) 双向合计  2) 仅出站  3) 取较大者"
   read -rp "计费方式 [$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)]: " v
@@ -4280,8 +4309,11 @@ bbr_tcp_ms() {
 bbr_probe_targets() {
   local r
   r=$(curl -fsS --retry 1 --connect-timeout 5 --max-time 10 "$BBR_NODES_URL" 2>/dev/null) &&
-    awk -F'\t' -v want=" $BBR_PROBE_PROV " '$1 == "cdn" && $2 == 4 && $6 != "" && index(want, " " $3 " ") {
+    awk -F'\t' -v want=" $BBR_PROBE_PROV " 'function ip4(x) { return x ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ }
+      function pt(x) { return x ~ /^[0-9]+$/ && x + 0 >= 1 && x + 0 <= 65535 }
+      $1 == "cdn" && $2 == 4 && ip4($6) && index(want, " " $3 " ") && $3 !~ /[[:space:]]/ && $4 !~ /[[:space:]]/ {
       p = ($7 ? $7 : 80); bp = ($11 ? $11 : 80)
+      if (!pt(p)) next; if ($10 != "" && (!ip4($10) || !pt(bp))) $10 = ""
       if ($10 != "" && ($10 != $6 || bp != p)) print $3, $4, $6, p, $10, bp
       else print $3, $4, $6, p }' <<<"$r" | grep . && return 0
   echo "$BBR_PROBE_FALLBACK"
@@ -4336,7 +4368,7 @@ bbr_rtt_summary() {
 
 # 根据 curl 计时与上传字节算纯传输带宽（Mbps，扣除 DNS/TCP/TLS 握手耗时）
 bbr_upload_calc() {  # pretransfer秒 total秒 bytes
-  awk -v pre="${1:-0}" -v tot="${2:-0}" -v sz="${3:-0}" 'BEGIN {
+  LC_ALL=C awk -v pre="${1:-0}" -v tot="${2:-0}" -v sz="${3:-0}" 'BEGIN {
     t = tot - pre; if (t <= 0.01) t = tot
     if (t > 0 && sz > 0) { m = int(sz * 8 / t / 1000000); if (m >= 1) print m }
   }'
@@ -4540,7 +4572,7 @@ for f in 4 6; do
     # 路由通告（RA）学到的、用下一跳对象（nhid）的路由由内核管理：改不了原路由，只会多建一条不过期的，跳过
     case " $r " in *" proto ra "*|*" nhid "*) continue ;; esac
     # 去掉不能原样传回 ip route change 的字段
-    r=$(printf '%s\n' "$r" | sed -E 's/ (initcwnd|initrwnd|expires) [^ ]+//g; s/ (linkdown|dead|offload|trap|rt_offload|rt_trap)//g')
+    r=$(printf '%s\n' "$r" | sed -E 's/ (initcwnd|initrwnd|expires) [^ ]+//g; :a; s/ (linkdown|dead|offload|trap|rt_offload|rt_trap)( |$)/\2/; ta')
     if [ "$W" -gt 0 ]; then
       # shellcheck disable=SC2086
       ip -$f route change $r initcwnd "$W" initrwnd "$W" || echo "IPv$f 默认路由设置失败：$r" >&2
@@ -4855,7 +4887,11 @@ et_ready() {
   [[ -s $ET_CONF ]] || { err "尚未配置，请先选 2"; return 1; }
 }
 
-valid_cidr4() { [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]]; }
+valid_cidr4() {
+  [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
+  local i
+  for i in 1 2 3 4; do ((10#${BASH_REMATCH[i]} <= 255)) || return 1; done
+}
 
 # 对等节点地址：省略协议时补 tcp://；不允许空白、引号、反斜杠（直接写进 TOML 字符串）
 et_norm_peer() {
@@ -5099,7 +5135,7 @@ et_configure() {
 
   read -rp "监听端口 [$ET_PORT]: " v
   v=${v:-$ET_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
   if [[ $v != "$old_port" ]] && [[ -n $(ss -Htuln "sport = :$v" 2>/dev/null) ]]; then
     err "端口 $v 已被占用"; return 1
   fi
@@ -5330,7 +5366,7 @@ rand_str() { LC_ALL=C tr -dc "${2:-a-z0-9}" </dev/urandom | head -c "$1"; }
 rand_free_port() {
   local p
   while :; do
-    p=$((20000 + RANDOM % 40000))
+    p=$(( 20000 + (RANDOM * 32768 + RANDOM) % 40000 ))   # 单个 $RANDOM 最大 32767，到不了 59999
     [[ -z $(ss -Htln "sport = :$p" 2>/dev/null) ]] && { echo "$p"; return; }
   done
 }
@@ -5698,6 +5734,8 @@ xui_install_bin() {
     chmod 755 "$XUI_UNIT_FILE"
   else
     # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
+    # 上游改名 / 缺文件时别写出空 unit
+    [[ -s $XUI_DIR/x-ui.service.debian ]] || { err "安装包里没有 x-ui.service.debian（上游改了？）"; return 1; }
     { echo "# 由 v（server-harden） 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
   fi
   svc_daemon_reload
@@ -5738,8 +5776,9 @@ __TPL__
 }
 xui_initd() { tpl_render xui_openrc BIN="$XUI_BIN" DIR="$XUI_DIR"; }
 
-xui_db_set() {  # key value
-  sqlite3 "$XUI_DB" "DELETE FROM settings WHERE key='$1'; INSERT INTO settings(key, value) VALUES('$1', '$2');"
+xui_db_set() {  # key value（单引号转义成 SQL 的 ''）
+  local k=${1//\'/\'\'} v=${2//\'/\'\'}
+  sqlite3 -cmd '.timeout 5000' "$XUI_DB" "DELETE FROM settings WHERE key='$k'; INSERT INTO settings(key, value) VALUES('$k', '$v');"
 }
 
 xui_sql() { sqlite3 -cmd '.timeout 5000' -separator $'\t' "$XUI_DB" "$1" 2>/dev/null; }
@@ -6009,7 +6048,7 @@ xui_geo_updater() {
     return 0
   fi
   tpl_write "$XUI_GEO_UPDATER" tpl_render xui_geo_update DIR="$XUI_DIR/bin" XRAY="$(xui_xray)" NOTIFY="$NOTIFY_SCRIPT" \
-    STAMP="$XUI_GEO_STAMP" RESTART="$( ((IS_ALPINE)) && echo "rc-service $XUI_UNIT restart" || echo "systemctl restart $XUI_UNIT")" || return 1
+    STAMP="$XUI_GEO_STAMP" RESTART="$( ((IS_ALPINE)) && echo "rc-service --ifstarted $XUI_UNIT restart" || echo "systemctl try-restart $XUI_UNIT")" || return 1
   chmod 700 "$XUI_GEO_UPDATER"
 }
 
@@ -6092,6 +6131,8 @@ xui_token_get() {
   XUI_TOKEN=$(sed -n 's/^apiToken: *//p' <<<"$out" | tail -1)
   svc_start "$XUI_UNIT"
   [[ -n $XUI_TOKEN ]] || { err "生成临时 API token 失败：$out"; return 1; }
+  # 中途 Ctrl+C / 出错退出也删掉这个 admin token（脚本里没有别的 EXIT trap）
+  trap 'xui_token_drop' EXIT
   for ((i = 0; i < 30; i++)); do
     xui_api GET /server/status &>/dev/null && return 0
     sleep 1
@@ -6276,7 +6317,7 @@ xui_deploy() {
   if [[ $mode == 1 ]]; then
   read -rp "nginx 本地端口 [$XUI_TLS_PORT]: " v
   v=${v:-$XUI_TLS_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，不能是 443）"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，不能是 443）"; return 1; }
   if [[ $v != "$XUI_TLS_PORT" || $first == 1 ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
      ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
     err "端口 $v 已被占用"; return 1
@@ -6290,7 +6331,7 @@ xui_deploy() {
   [[ -n $XUI_PANEL_PORT ]] || XUI_PANEL_PORT=$(rand_free_port)
   read -rp "面板端口（只听 127.0.0.1）[$XUI_PANEL_PORT]: " v
   v=${v:-$XUI_PANEL_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT)) || { err "端口无效"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT)) || { err "端口无效"; return 1; }
   if ss -Htlnp "sport = :$v" 2>/dev/null | grep -v '"x-ui"' | grep . >/dev/null; then
     err "端口 $v 已被占用"; return 1
   fi
@@ -6302,7 +6343,7 @@ xui_deploy() {
     [[ -n $XUI_SUB_PUB ]] || XUI_SUB_PUB=$(rand_free_port)
     read -rp "订阅端口 [$XUI_SUB_PUB]: " v
     v=${v:-$XUI_SUB_PUB}
-    [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT && v != XUI_PANEL_PORT)) ||
+    [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT && v != XUI_PANEL_PORT)) ||
       { err "端口无效或与其它端口重复"; return 1; }
     if [[ $v != "$old_pub" ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
        ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
@@ -6312,8 +6353,13 @@ xui_deploy() {
     while [[ $XUI_SUB_PORT == "$XUI_SUB_PUB" ]]; do XUI_SUB_PORT=$(rand_free_port); done
   fi
 
-  local has_inbound=""
+  local has_inbound="" busy
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
+  # 443 要给 Xray：被别的程序（如另装的 nginx / caddy）占着，入站会建好但起不来
+  busy=$(ss -Htlnp 'sport = :443' 2>/dev/null)
+  if [[ -n $busy && $busy != *'"xray'* && $busy != *'"x-ui'* ]]; then
+    err "TCP 443 已被占用：$(grep -o 'users:(("[^"]*"' <<<"$busy" | head -n 1 | cut -d'"' -f2)，先停掉它"; return 1
+  fi
   if [[ -n $has_inbound ]]; then
     info "已有 443 入站，保持不变"
   else
@@ -6660,7 +6706,7 @@ ld_gen_reality() {
   LD_VL_PBK=$(awk '/PublicKey/{print $2}' <<<"$kp")
 }
 
-ld_valid_port() { [[ $1 =~ ^[0-9]+$ ]] && (($1 >= 1 && $1 <= 65535)); }
+ld_valid_port() { [[ $1 =~ ^[1-9][0-9]*$ ]] && (($1 >= 1 && $1 <= 65535)); }
 # 内网端口 / 公网端口不同时显示 内→公
 ld_pp() { if [[ -n $2 && $2 != "$1" ]]; then echo "$1→$2"; else echo "$1"; fi; }
 # 本机实际监听的端口，形如 tcp:443 udp:443
@@ -6759,7 +6805,7 @@ ld_pick_version() {
   ld_install_bin "$v" && ld_apply
 }
 
-# AnyTLS / Hysteria2 的自签证书（有效期 1200 天）
+# AnyTLS / Hysteria2 的自签证书（-m 单位是月：1200 个月 = 100 年；没有续期机制，客户端靠指纹固定 / 跳过校验，不按有效期）
 ld_ensure_cert() {
   ld_tls || return 0
   [[ -s $LD_CERT && -s $LD_CERT_KEY ]] && return 0
@@ -6871,6 +6917,7 @@ ld_udp_buf() {
 }
 
 # Hysteria2 端口跳跃的 nft 规则：先建再删再建，重复加载不报错；重定向发生在 prerouting，
+# 只改发给本机的包（fib daddr type local）：Docker / EasyTier / VPN 转发的同端口段 UDP 不受影响；
 # 之后 UFW / firewalld 看到的已是 Hy2 端口本身，不用另外放行整段
 ld_hop_on() { ((LD_HY)) && [[ -n $LD_HY_HOP ]]; }
 ld_hop_rules() {
@@ -6881,7 +6928,7 @@ delete table inet $LD_HOP_TABLE
 table inet $LD_HOP_TABLE {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
-    udp dport $LD_HY_HOP redirect to :$LD_HY_PORT
+    iifname != "lo" fib daddr type local udp dport $LD_HY_HOP redirect to :$LD_HY_PORT
   }
 }
 EOF
@@ -6958,8 +7005,9 @@ start_pre() {
   checkpath -f -m 0640 -o @@USER@@:@@USER@@ "/var/log/@@UNIT@@.log"
   # 日志级别 warn，仍防止无限增长
   [ $(wc -c <"/var/log/@@UNIT@@.log") -lt 1048576 ] || : >"/var/log/@@UNIT@@.log"
+  # 先校验再加载端口跳跃规则：校验失败不留孤儿 nft 表
+  "@@BIN@@" check -c "@@JSON@@" || return 1
 @@HOP_START@@
-  "@@BIN@@" check -c "@@JSON@@"
 }
 @@HOP_STOP@@
 __TPL__
@@ -6992,7 +7040,8 @@ ld_unit() {
 ld_apply() {
   ld_load
   [[ -n $LD_CN ]] || LD_CN=www.bing.com
-  mkdir -p "$LD_DIR" && chmod 700 "$LD_DIR"
+  # 新建时先只给 root；已有目录不动权限（校验失败提前返回时不能把 landing 用户挡在外面）
+  [[ -d $LD_DIR ]] || install -d -m 700 "$LD_DIR" || return 1
   ld_ensure_cert || return 1
   (umask 077; ld_config >"$LD_JSON.new") || { err "生成配置失败"; rm -f "$LD_JSON.new"; return 1; }
   if ! ld_test "$LD_BIN" "$LD_JSON.new"; then
@@ -7172,7 +7221,7 @@ ld_sni_probe() {
     -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) ||
     out=$(curl -sI -o /dev/null --tlsv1.3 "${h2[@]}" --max-time 5 \
       -w '%{http_version} %{time_namelookup} %{time_connect}' "https://$1/" 2>/dev/null) || return 1
-  awk '{ms = ($3 - $2) * 1000; printf "%s %d\n", $1, (ms > 0 ? ms + 0.5 : 0)}' <<<"$out"
+  LC_ALL=C awk '{ms = ($3 - $2) * 1000; printf "%s %d\n", $1, (ms > 0 ? ms + 0.5 : 0)}' <<<"$out"
 }
 ld_sni_check() {
   local h2=0 r
@@ -7487,7 +7536,8 @@ ld_ss_link() {
 }
 
 ld_urlenc() { printf '%s' "$1" | jq -sRr @uri; }
-ld_urldec() { printf '%b' "${1//%/\\x}"; }
+# 先把原有的反斜杠转义掉，%b 只展开 %XX 换来的 \xXX
+ld_urldec() { local s=${1//\\/\\\\}; printf '%b' "${s//%/\\x}"; }
 # 客户端直连：分享链接、mihomo 配置、base64 订阅，同时存到 $LD_LINKS；终端里可再看二维码
 ld_client_info() {
   local h=$LD_ADDR fp="" rq links=()
@@ -7507,7 +7557,7 @@ ld_client_info() {
     printf '%s\n\n' "${links[@]}"
     title "mihomo / Clash"
     ((LD_VL)) && cat <<EOF
-  - name: $LD_NAME-vless
+  - name: "$LD_NAME-vless"
     type: vless
     server: $LD_ADDR
     port: ${LD_VL_PUB:-$LD_VL_PORT}
@@ -7523,7 +7573,7 @@ ld_client_info() {
       short-id: $LD_VL_SID
 EOF
     ((LD_AT && !LD_AT_REALITY)) && cat <<EOF
-  - name: $LD_NAME-anytls
+  - name: "$LD_NAME-anytls"
     type: anytls
     server: $LD_ADDR
     port: ${LD_AT_PUB:-$LD_AT_PORT}
@@ -7535,7 +7585,7 @@ EOF
 EOF
     ((LD_AT && LD_AT_REALITY)) && echo "  # AnyTLS-Reality：mihomo 不支持"
     ((LD_HY)) && cat <<EOF
-  - name: $LD_NAME-hy2
+  - name: "$LD_NAME-hy2"
     type: hysteria2
     server: $LD_ADDR
     port: ${LD_HY_PUB:-$LD_HY_PORT}
@@ -7548,7 +7598,7 @@ ${LD_HY_HOP:+    ports: $LD_HY_HOP
     fingerprint: $fp
 EOF
     ld_ss_client && cat <<EOF
-  - name: $LD_NAME-ss
+  - name: "$LD_NAME-ss"
     type: ss
     server: $LD_ADDR
     port: ${LD_SS_PUB:-$LD_PORT}
@@ -7715,6 +7765,8 @@ ld_warp_register() {
   LD_WARP_PORT=$(jq -r '.config.peers[0].endpoint.host // empty' <<<"$r"); LD_WARP_PORT=${LD_WARP_PORT##*:}
   LD_WARP_EP=$ep LD_WARP_V4=$v4 LD_WARP_V6=$v6 LD_WARP_RES=$res
   LD_WARP_ID=$(jq -r '.id // empty' <<<"$r") LD_WARP_TOKEN=$(jq -r '.token // empty' <<<"$r")
+  # 这两项只用来注销账号，会拼进 URL 和 curl -K 配置：带怪字符就不留（不影响使用）
+  [[ $LD_WARP_ID =~ ^[A-Za-z0-9._:-]+$ && $LD_WARP_TOKEN =~ ^[A-Za-z0-9._:-]+$ ]] || LD_WARP_ID="" LD_WARP_TOKEN=""
   ld_valid_port "$LD_WARP_PORT" || LD_WARP_PORT=2408
   if [[ -z $LD_WARP_PRIV || -z $LD_WARP_PEER || -z $LD_WARP_EP || -z $LD_WARP_V4 || ! $LD_WARP_RES =~ ^[0-9]+,[0-9]+,[0-9]+$ ]]; then
     err "WARP 注册返回的格式无法识别"; ld_warp_clear; return 1
@@ -8152,7 +8204,7 @@ ld_rules_timer() {
   fi
   tpl_write "$LD_RULES_UPDATER" tpl_render landing_rules_update RULES="$LD_RULES" JSON="$LD_JSON" BIN="$LD_BIN" \
     USER="$LD_USER" GEOSITE_URL="$LD_GEOSITE_URL" GEOIP_URL="$LD_GEOIP_URL" TPL_URL="$LD_TPL_URL" \
-    RESTART="$( ((IS_ALPINE)) && echo "rc-service $LD_UNIT restart" || echo "systemctl restart $LD_UNIT")" || return 1
+    RESTART="$( ((IS_ALPINE)) && echo "rc-service --ifstarted $LD_UNIT restart" || echo "systemctl try-restart $LD_UNIT")" || return 1
   chmod 700 "$LD_RULES_UPDATER"
   if ((IS_ALPINE)); then
     cron_set "$LD_RULES_UNIT" "$(cron_daily_at "$LD_RULES_AT" "$LD_RULES_TZ" "$LD_RULES_UPDATER") >/dev/null 2>&1"
@@ -8251,7 +8303,7 @@ ld_route_menu() {
     2) n=$(ld_routes | jq length)
        ((n > 0)) || return 0
        read -rp "删除第几组 [1-$n]: " v || return 1
-       [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= n)) || { err "序号不对"; return 1; }
+       [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1 && v <= n)) || { err "序号不对"; return 1; }
        ld_routes_commit "$(ld_routes | jq --argjson i "$((v - 1))" 'del(.[$i])')" && ok "已删除" ;;
     3) ld_rules_sync force && ld_apply && ok "规则集已更新" ;;
     4) confirm "清空全部规则？" N || return 0
@@ -8553,7 +8605,7 @@ wizard() {
       new=$(shuf -i 20000-60999 -n1)
       while port_used_by_other "$new"; do new=$(shuf -i 20000-60999 -n1); done
     fi
-    if ! [[ $new =~ ^[0-9]+$ ]] || ((new < 1 || new > 65535)) || port_used_by_other "$new"; then
+    if ! [[ $new =~ ^[1-9][0-9]*$ ]] || ((new < 1 || new > 65535)) || port_used_by_other "$new"; then
       err "端口无效或被占用，跳过"; new=""
     fi
   fi
@@ -8753,8 +8805,8 @@ ri_collect() {
   local c p2
   ri_ask c "选择" 1
   if [[ $c == 2 ]]; then
-    read -rp "root 密码: " ROOT_PW
-    read -rp "再次输入: " p2
+    read -rsp "root 密码: " ROOT_PW; echo
+    read -rsp "再次输入: " p2; echo
     [[ $ROOT_PW == "$p2" && ${#ROOT_PW} -ge 8 ]] || ri_die "两次不一致或少于 8 位"
   else
     ROOT_PW=$(LC_ALL=C tr -dc 'A-Za-z0-9@#%+=_' </dev/urandom | head -c 20)
@@ -8789,7 +8841,7 @@ ri_collect() {
   [[ -n $KEYS ]] && ((nkeys == 0)) && ri_die "公钥无效"
 
   ri_ask SSH_PORT "新系统 SSH 端口" "$CUR_PORT"
-  [[ $SSH_PORT =~ ^[0-9]+$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || ri_die "端口无效"
+  [[ $SSH_PORT =~ ^[1-9][0-9]*$ ]] && ((SSH_PORT >= 1 && SSH_PORT <= 65535)) || ri_die "端口无效"
   if ((nkeys > 0)); then
     confirm "关闭 SSH 密码登录（仅密钥）？" Y && PW_AUTH=no
   else
@@ -9270,7 +9322,7 @@ swap_custom() {
   local v cap
   cap=$(swap_disk_cap_mb)
   read -rp "大小 MB（建议 ≤${cap}）: " v
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 128)) || { err "至少 128"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 128)) || { err "至少 128"; return 1; }
   local avail=$(( $(df -Pm / | awk 'NR == 2 {print $4}') + $(swap_ours_mb) ))
   ((v + 1024 <= avail)) || { err "磁盘空间不够"; return 1; }
   ((v > cap)) && { warn "超过建议上限 ${cap} MB"; confirm "仍然创建？" N || return 0; }
@@ -9368,7 +9420,7 @@ jd_menu() {
     2)
       read -rp "上限 MB（50-4096）[$rec]: " v
       v=${v:-$rec}
-      [[ $v =~ ^[0-9]+$ ]] && ((v >= 50 && v <= 4096)) || { err "请输入 50-4096 的整数"; return 1; }
+      [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 50 && v <= 4096)) || { err "请输入 50-4096 的整数"; return 1; }
       jd_apply "$v" ;;
     3)
       [[ -f $JD_DROPIN ]] || { info "已经是系统默认"; return 0; }

@@ -97,7 +97,7 @@ login_bg() {
   else
     sleep 1
     line=$(journalctl -t sshd -t sshd-session --since "-2min" -o cat -q 2>/dev/null |
-      grep '^Accepted ' | grep -F " from $ip " | tail -n 1)
+      grep '^Accepted ' | grep -F " for $user from $ip " | tail -n 1)
     methods=$(awk '{print $2}' <<<"$line")
     fp=$(grep -o 'SHA256:[^ ]*' <<<"$line")
   fi
@@ -331,7 +331,9 @@ tr_used() { echo $((${S[tr_base]:-0} + $(tr_raw))); }
 
 tr_update() {
   local dev rx tx period drx dtx
-  dev=$(ip route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+  # 纯 IPv6 机器没有 IPv4 默认路由，退回 IPv6 的
+  dev=$( { ip route show default; ip -6 route show default; } 2>/dev/null |
+    awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
   [[ -n $dev ]] || return 1
   read -r rx tx < <(awk -v d="$dev" '{sub(/^ +/, ""); split($0, a, ":"); if (a[1] == d) {split(a[2], f, " "); print f[1], f[9]}}' /proc/net/dev)
   [[ -n ${rx:-} ]] || return 1
@@ -386,6 +388,8 @@ chk_certs() {
     [[ -r $f ]] || continue
     name=${f%/fullchain.pem}; name=${name##*/}
     end=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)
+    # 证书读不出来时 end 为空，date -d "" 会当成今天 0 点，误报「剩 0 天」
+    [[ -n $end ]] || continue
     endts=$(date -d "$end" +%s 2>/dev/null) || continue
     left=$(((endts - NOW) / 86400))
     key="cert_${name//[^A-Za-z0-9]/_}"
@@ -398,7 +402,7 @@ chk_certs() {
 💡 certbot 自动续期可能失败，检查：
 \`certbot renew --dry-run\`
 --
-🕐 $(fmt_time "$NOW")" && S[$key]=$endts
+🕐 $(fmt_time "$NOW")" && S[$key]=$endts || S[cert_ts]=0   # 发送失败下次检查重试，不等一天
     fi
   done
 }
@@ -811,7 +815,13 @@ ${lines%$'\n'}
   done
   # 3. x-ui 出站绑定
   all=" $(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}' | paste -sd' ') "
-  for b in $(v6_binds); do [[ $all == *" ${b#*@} "* ]] || miss+="$b "; done
+  # sendThrough 为 :: 是不绑定；地址按小写比（ip 输出是小写）
+  all=${all,,}
+  for b in $(v6_binds); do
+    a=${b#*@}
+    [[ $a == :: ]] && continue
+    [[ $all == *" ${a,,} "* ]] || miss+="$b "
+  done
   miss=${miss% }
   if [[ $miss != "${S[v6_miss]:-}" ]]; then
     gone=$(v6_minus "$miss" "${S[v6_miss]:-}") back=$(v6_minus "${S[v6_miss]:-}" "$miss") lines=""
@@ -833,7 +843,8 @@ geo_probe_once() {  # geo_probe_once <-4|-6> [源地址]：输出 ok:<GL> | cn:<
   local fam=$1 iface=${2:-} body gl
   body=$(curl "$fam" -fsSL --connect-timeout 8 -m 15 -H "Accept-Language: en-US,en;q=0.9" ${iface:+--interface "$iface"} "https://www.youtube.com/premium" 2>/dev/null) || { echo err; return 0; }
   gl=$(grep -oE '"INNERTUBE_CONTEXT_GL":"[A-Z]{2}"' <<<"$body" | head -n 1 | sed -E 's/.*"([A-Z]{2})"/\1/')
-  if [[ $gl == CN ]] || grep -qiE "not available in your country|www\.google\.cn" <<<"$body"; then
+  # 页面提示「本国不可用」只在拿不到地区码时作数：别的不支持 Premium 的国家也会这样提示
+  if [[ $gl == CN ]] || { [[ -z $gl ]] && grep -qiE "not available in your country|www\.google\.cn" <<<"$body"; }; then
     echo "cn:${gl:-CN}"
   elif [[ -n $gl ]]; then
     echo "ok:$gl"
@@ -880,15 +891,16 @@ chk_geo() {  # chk_geo [force]：force=1 时忽略 7 天间隔并输出每条检
     ((force)) && echo "  $label => $res"
   done < <(geo_targets)
   [[ -n $summary ]] || return 0
-  S[geo_ts]=$NOW
   S[geo_last]=$summary
+  # 告警发送失败不推进时间戳：下次检查重测重发，不等 7 天
   if [[ -n $bad ]]; then
     send "🚨 IP 疑似被 Google 送中 · $(host)
 --
 ${bad%$'\n'}
 --
-🕐 $(fmt_time "$NOW")"
+🕐 $(fmt_time "$NOW")" || return 0
   fi
+  S[geo_ts]=$NOW
 }
 
 # 定时器入口：开了告警就全查；只开每日摘要时只累计流量
@@ -935,7 +947,7 @@ daily() {
   st_load
   tr_on && tr_update
   local up l1 l5 l15 mt ma st sf j fails oks nf nfi nok okips cur tot apt upd sec uu nuu svc certs msg
-  local f name end left
+  local f name end left endts
   up=$(cut -d. -f1 /proc/uptime)
   read -r l1 l5 l15 _ </proc/loadavg
   read -r mt ma st sf < <(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} /^SwapTotal:/ {s = $2} /^SwapFree:/ {f = $2}
@@ -979,7 +991,8 @@ $(df -P -l -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null |
   oks=$(awk '/^Accepted / {for (i = 1; i <= NF; i++) if ($i == "from") {print $(i + 1); break}}' <<<"$j")
   nf=$(grep -c . <<<"$fails"); nfi=$(sort -u <<<"$fails" | grep -c .)
   nok=$(grep -c . <<<"$oks")
-  okips=$(sort <<<"$oks" | uniq -c | sort -rn | head -n 3 | awk '{printf "　▫️ `%s` × %s\n", $2, $1}')
+  okips=""
+  ((nok)) && okips=$(sort <<<"$oks" | uniq -c | sort -rn | head -n 3 | awk '{printf "　▫️ `%s` × %s\n", $2, $1}')
   msg+="
 --
 ## 🔐 安全（24 小时）
@@ -1015,7 +1028,9 @@ $okips}"
     [[ -r $f ]] || continue
     name=${f%/fullchain.pem}; name=${name##*/}
     end=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)
-    left=$((($(date -d "$end" +%s 2>/dev/null || echo "$NOW") - NOW) / 86400))
+    endts=""; [[ -n $end ]] && endts=$(date -d "$end" +%s 2>/dev/null)
+    [[ $endts =~ ^[0-9]+$ ]] || { certs+="${certs:+$'\n'}⚠️ \`$name\` 证书读取失败"; continue; }
+    left=$(((endts - NOW) / 86400))
     certs+="${certs:+$'\n'}$( ((left < 14)) && echo "⚠️" || echo "🔒") \`$name\` 剩 $left 天"
   done
   if [[ -n $svc || -n $certs ]]; then
@@ -1334,7 +1349,8 @@ dg_changes() {
   else
     echo "首次运行，已记下基准，下次起列出变化"
   fi
-  mv -f "$new" "$snap"
+  # 菜单预览（DG_PREVIEW=1）只看不记：不能刷新基线，否则下次定时巡检漏报这段时间的变化
+  if [[ ${DG_PREVIEW:-} == 1 ]]; then rm -f "$new"; else mv -f "$new" "$snap"; fi
 }
 
 # 3x-ui：版本、面板、入站、客户端流量（与上次摘要比的增量）、面板日志
@@ -1365,7 +1381,7 @@ dg_xui() {
         on = ($6 > 0) ? sprintf("，%d 小时前在线", (now - $6 / 1000) / 3600) : "，从未在线"
         printf "  %s%s%s：增量 %s，累计 %.2f GB%s%s%s\n", $1, ($7 ? " #self" : ""), ($2 == 1 ? "" : "（停用）"), d, $3 / 1e9, lim, ex, on }' \
       <(cat "$tr" 2>/dev/null) - <<<"$cur" | head -n 40
-    cut -f1,3 <<<"$cur" >"$tr"
+    [[ ${DG_PREVIEW:-} == 1 ]] || cut -f1,3 <<<"$cur" >"$tr"
   fi
   # 面板日志：按级别计数、面板登录、Xray 启动 / 失败，告警类消息去掉数字后合并
   [[ -r $XUI_LOG ]] || return 0

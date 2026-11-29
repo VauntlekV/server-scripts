@@ -11,7 +11,7 @@ change_ssh_port() {
       port_used_by_other "$new" && continue
       info "随机端口：$new"
     fi
-    [[ $new =~ ^[0-9]+$ ]] && ((new >= 1 && new <= 65535)) || { err "无效端口"; continue; }
+    [[ $new =~ ^[1-9][0-9]*$ ]] && ((new >= 1 && new <= 65535)) || { err "无效端口"; continue; }
     ((new < 1024 && new != 22)) && { confirm "$new 是特权端口，确定使用？" N || continue; }
     port_used_by_other "$new" && { err "端口 $new 已被占用"; continue; }
     break
@@ -242,8 +242,8 @@ change_root_password() {
   case ${c:-2} in
     1)
       while :; do
-        read -rp "新密码: " p1
-        read -rp "再次输入: " p2
+        read -rsp "新密码: " p1; echo
+        read -rsp "再次输入: " p2; echo
         [[ $p1 == "$p2" ]] || { err "两次不一致"; continue; }
         [[ -n $p1 ]] || { err "密码不能为空"; continue; }
         ((${#p1} >= 12)) || { warn "建议至少 12 位"; confirm "仍然使用该密码？" N || continue; }

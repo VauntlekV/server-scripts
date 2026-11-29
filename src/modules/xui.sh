@@ -80,7 +80,7 @@ rand_str() { LC_ALL=C tr -dc "${2:-a-z0-9}" </dev/urandom | head -c "$1"; }
 rand_free_port() {
   local p
   while :; do
-    p=$((20000 + RANDOM % 40000))
+    p=$(( 20000 + (RANDOM * 32768 + RANDOM) % 40000 ))   # 单个 $RANDOM 最大 32767，到不了 59999
     [[ -z $(ss -Htln "sport = :$p" 2>/dev/null) ]] && { echo "$p"; return; }
   done
 }
@@ -448,6 +448,8 @@ xui_install_bin() {
     chmod 755 "$XUI_UNIT_FILE"
   else
     # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
+    # 上游改名 / 缺文件时别写出空 unit
+    [[ -s $XUI_DIR/x-ui.service.debian ]] || { err "安装包里没有 x-ui.service.debian（上游改了？）"; return 1; }
     { echo "# 由 v（server-harden） 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
   fi
   svc_daemon_reload
@@ -465,8 +467,9 @@ __TPL__
 }
 xui_initd() { tpl_render xui_openrc BIN="$XUI_BIN" DIR="$XUI_DIR"; }
 
-xui_db_set() {  # key value
-  sqlite3 "$XUI_DB" "DELETE FROM settings WHERE key='$1'; INSERT INTO settings(key, value) VALUES('$1', '$2');"
+xui_db_set() {  # key value（单引号转义成 SQL 的 ''）
+  local k=${1//\'/\'\'} v=${2//\'/\'\'}
+  sqlite3 -cmd '.timeout 5000' "$XUI_DB" "DELETE FROM settings WHERE key='$k'; INSERT INTO settings(key, value) VALUES('$k', '$v');"
 }
 
 xui_sql() { sqlite3 -cmd '.timeout 5000' -separator $'\t' "$XUI_DB" "$1" 2>/dev/null; }
@@ -675,7 +678,7 @@ xui_geo_updater() {
     return 0
   fi
   tpl_write "$XUI_GEO_UPDATER" tpl_render xui_geo_update DIR="$XUI_DIR/bin" XRAY="$(xui_xray)" NOTIFY="$NOTIFY_SCRIPT" \
-    STAMP="$XUI_GEO_STAMP" RESTART="$( ((IS_ALPINE)) && echo "rc-service $XUI_UNIT restart" || echo "systemctl restart $XUI_UNIT")" || return 1
+    STAMP="$XUI_GEO_STAMP" RESTART="$( ((IS_ALPINE)) && echo "rc-service --ifstarted $XUI_UNIT restart" || echo "systemctl try-restart $XUI_UNIT")" || return 1
   chmod 700 "$XUI_GEO_UPDATER"
 }
 
@@ -758,6 +761,8 @@ xui_token_get() {
   XUI_TOKEN=$(sed -n 's/^apiToken: *//p' <<<"$out" | tail -1)
   svc_start "$XUI_UNIT"
   [[ -n $XUI_TOKEN ]] || { err "生成临时 API token 失败：$out"; return 1; }
+  # 中途 Ctrl+C / 出错退出也删掉这个 admin token（脚本里没有别的 EXIT trap）
+  trap 'xui_token_drop' EXIT
   for ((i = 0; i < 30; i++)); do
     xui_api GET /server/status &>/dev/null && return 0
     sleep 1
@@ -942,7 +947,7 @@ xui_deploy() {
   if [[ $mode == 1 ]]; then
   read -rp "nginx 本地端口 [$XUI_TLS_PORT]: " v
   v=${v:-$XUI_TLS_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，不能是 443）"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1024 && v <= 65535 && v != 443)) || { err "端口无效（1024-65535，不能是 443）"; return 1; }
   if [[ $v != "$XUI_TLS_PORT" || $first == 1 ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
      ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
     err "端口 $v 已被占用"; return 1
@@ -956,7 +961,7 @@ xui_deploy() {
   [[ -n $XUI_PANEL_PORT ]] || XUI_PANEL_PORT=$(rand_free_port)
   read -rp "面板端口（只听 127.0.0.1）[$XUI_PANEL_PORT]: " v
   v=${v:-$XUI_PANEL_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT)) || { err "端口无效"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT)) || { err "端口无效"; return 1; }
   if ss -Htlnp "sport = :$v" 2>/dev/null | grep -v '"x-ui"' | grep . >/dev/null; then
     err "端口 $v 已被占用"; return 1
   fi
@@ -968,7 +973,7 @@ xui_deploy() {
     [[ -n $XUI_SUB_PUB ]] || XUI_SUB_PUB=$(rand_free_port)
     read -rp "订阅端口 [$XUI_SUB_PUB]: " v
     v=${v:-$XUI_SUB_PUB}
-    [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT && v != XUI_PANEL_PORT)) ||
+    [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1024 && v <= 65535 && v != 443 && v != XUI_TLS_PORT && v != XUI_PANEL_PORT)) ||
       { err "端口无效或与其它端口重复"; return 1; }
     if [[ $v != "$old_pub" ]] && [[ -n $(ss -Htln "sport = :$v" 2>/dev/null) ]] &&
        ! ss -Htlnp "sport = :$v" 2>/dev/null | grep -F '"nginx"' >/dev/null; then
@@ -978,8 +983,13 @@ xui_deploy() {
     while [[ $XUI_SUB_PORT == "$XUI_SUB_PUB" ]]; do XUI_SUB_PORT=$(rand_free_port); done
   fi
 
-  local has_inbound=""
+  local has_inbound="" busy
   [[ -s $XUI_DB ]] && command -v sqlite3 &>/dev/null && has_inbound=$(xui_inbound_443)
+  # 443 要给 Xray：被别的程序（如另装的 nginx / caddy）占着，入站会建好但起不来
+  busy=$(ss -Htlnp 'sport = :443' 2>/dev/null)
+  if [[ -n $busy && $busy != *'"xray'* && $busy != *'"x-ui'* ]]; then
+    err "TCP 443 已被占用：$(grep -o 'users:(("[^"]*"' <<<"$busy" | head -n 1 | cut -d'"' -f2)，先停掉它"; return 1
+  fi
   if [[ -n $has_inbound ]]; then
     info "已有 443 入站，保持不变"
   else

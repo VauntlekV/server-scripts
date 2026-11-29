@@ -54,7 +54,7 @@ notify_dg_menu() {
   local c
   ui_prompt c
   case $c in
-    1) "$NOTIFY_SCRIPT" digest 24 | ${PAGER:-less -R} ;;
+    1) DG_PREVIEW=1 "$NOTIFY_SCRIPT" digest 24 | ${PAGER:-less -R} ;;
     2) notify_key_add "$NOTIFY_DG_KEY" digest 巡检 ;;
     3) (($(notify_dg_count))) || { info "没有巡检公钥"; return; }
        confirm "删除全部 $(notify_dg_count) 把巡检公钥？" N && notify_key_del "$NOTIFY_DG_KEY" && ok "已删除" ;;
@@ -81,12 +81,13 @@ notify_load() {
 notify_save() {
   (umask 077; printf 'TG_TOKEN=%q\nTG_CHAT=%q\nTG_ALIAS=%q\nTG_TZ=%q\nTG_LOGIN=%q\nTG_QUIET_KNOWN=%q\nTG_ALERT=%q\nTG_BOOT=%q\nTG_UNITS=%q\nTG_QUOTA_GB=%q\nTG_BILL_DAY=%q\nTG_QUOTA_MODE=%q\nTG_DAILY=%q\nTG_DAILY_AT=%q\n' \
     "$TG_TOKEN" "$TG_CHAT" "$TG_ALIAS" "$TG_TZ" "$TG_LOGIN" "$TG_QUIET_KNOWN" "$TG_ALERT" "$TG_BOOT" \
-    "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF"
+    "$TG_UNITS" "$TG_QUOTA_GB" "$TG_BILL_DAY" "$TG_QUOTA_MODE" "$TG_DAILY" "$TG_DAILY_AT" >"$NOTIFY_CONF.new"
    printf 'TG_XR=%q\nTG_XR_LOG=%q\nTG_XR_LOGSET=%q\nTG_XR_SKIP=%q\nTG_XR_DST=%q\nTG_XR_PORTS=%q\nTG_XR_BLOCK=%q\nTG_XR_SRC=%q\nTG_XR_GB=%q\nTG_XR_VPORTS=%q\nTG_XR_SWEEP=%q\nTG_XR_BRUTE=%q\nTG_XR_TRUST=%q\n' \
     "$TG_XR" "$TG_XR_LOG" "$TG_XR_LOGSET" "$TG_XR_SKIP" "$TG_XR_DST" "$TG_XR_PORTS" "$TG_XR_BLOCK" "$TG_XR_SRC" "$TG_XR_GB" \
-    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF"
-   printf 'TG_V6=%q\nTG_V6_FAIL=%q\nTG_GEO=%q\n' "$TG_V6" "$TG_V6_FAIL" "$TG_GEO" >>"$NOTIFY_CONF")
-  chmod 600 "$NOTIFY_CONF"   # 含 token；umask 只影响新建文件
+    "$TG_XR_VPORTS" "$TG_XR_SWEEP" "$TG_XR_BRUTE" "$TG_XR_TRUST" >>"$NOTIFY_CONF.new"
+   printf 'TG_V6=%q\nTG_V6_FAIL=%q\nTG_GEO=%q\n' "$TG_V6" "$TG_V6_FAIL" "$TG_GEO" >>"$NOTIFY_CONF.new")
+  # 写完再整个换上：写到一半中断不会留下半截配置（定时器 source 它，token 也在里面）
+  chmod 600 "$NOTIFY_CONF.new" && mv -f "$NOTIFY_CONF.new" "$NOTIFY_CONF"
 }
 
 # tg_send <文本>：配置 Bot 时验证 token / chat id 用（token 经 stdin 传给 curl）
@@ -371,7 +372,7 @@ EOF
   ((TG_QUOTA_GB > 0)) || return 0
   read -rp "每月重置日（1-28）[$TG_BILL_DAY]: " v
   v=${v:-$TG_BILL_DAY}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 28)) || { err "请输入 1-28"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1 && v <= 28)) || { err "请输入 1-28"; return 1; }
   TG_BILL_DAY=$v
   echo "  计费：1) 双向合计  2) 仅出站  3) 取较大者"
   read -rp "计费方式 [$(case $TG_QUOTA_MODE in out) echo 2 ;; max) echo 3 ;; *) echo 1 ;; esac)]: " v

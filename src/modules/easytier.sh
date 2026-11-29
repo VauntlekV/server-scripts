@@ -42,7 +42,11 @@ et_ready() {
   [[ -s $ET_CONF ]] || { err "尚未配置，请先选 2"; return 1; }
 }
 
-valid_cidr4() { [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]]; }
+valid_cidr4() {
+  [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
+  local i
+  for i in 1 2 3 4; do ((10#${BASH_REMATCH[i]} <= 255)) || return 1; done
+}
 
 # 对等节点地址：省略协议时补 tcp://；不允许空白、引号、反斜杠（直接写进 TOML 字符串）
 et_norm_peer() {
@@ -248,7 +252,7 @@ et_configure() {
 
   read -rp "监听端口 [$ET_PORT]: " v
   v=${v:-$ET_PORT}
-  [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
+  [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1 && v <= 65535)) || { err "端口无效"; return 1; }
   if [[ $v != "$old_port" ]] && [[ -n $(ss -Htuln "sport = :$v" 2>/dev/null) ]]; then
     err "端口 $v 已被占用"; return 1
   fi

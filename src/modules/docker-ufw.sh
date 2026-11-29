@@ -115,7 +115,7 @@ docker_allow_menu() {
     done
     ui_prompt n "选择要对公网开放的编号（空格分隔，回车跳过）"
     for k in $n; do
-      [[ $k =~ ^[0-9]+$ ]] && ((k >= 1 && k <= ${#list[@]})) || continue
+      [[ $k =~ ^[1-9][0-9]*$ ]] && ((k >= 1 && k <= ${#list[@]})) || continue
       read -r name cport hport <<<"${list[$((k - 1))]}"
       docker_route_allow "$cport" "$name"
     done

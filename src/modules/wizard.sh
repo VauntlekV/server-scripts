@@ -21,7 +21,7 @@ wizard() {
       new=$(shuf -i 20000-60999 -n1)
       while port_used_by_other "$new"; do new=$(shuf -i 20000-60999 -n1); done
     fi
-    if ! [[ $new =~ ^[0-9]+$ ]] || ((new < 1 || new > 65535)) || port_used_by_other "$new"; then
+    if ! [[ $new =~ ^[1-9][0-9]*$ ]] || ((new < 1 || new > 65535)) || port_used_by_other "$new"; then
       err "端口无效或被占用，跳过"; new=""
     fi
   fi

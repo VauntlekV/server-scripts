@@ -295,7 +295,7 @@ ld_rules_timer() {
   fi
   tpl_write "$LD_RULES_UPDATER" tpl_render landing_rules_update RULES="$LD_RULES" JSON="$LD_JSON" BIN="$LD_BIN" \
     USER="$LD_USER" GEOSITE_URL="$LD_GEOSITE_URL" GEOIP_URL="$LD_GEOIP_URL" TPL_URL="$LD_TPL_URL" \
-    RESTART="$( ((IS_ALPINE)) && echo "rc-service $LD_UNIT restart" || echo "systemctl restart $LD_UNIT")" || return 1
+    RESTART="$( ((IS_ALPINE)) && echo "rc-service --ifstarted $LD_UNIT restart" || echo "systemctl try-restart $LD_UNIT")" || return 1
   chmod 700 "$LD_RULES_UPDATER"
   if ((IS_ALPINE)); then
     cron_set "$LD_RULES_UNIT" "$(cron_daily_at "$LD_RULES_AT" "$LD_RULES_TZ" "$LD_RULES_UPDATER") >/dev/null 2>&1"
@@ -394,7 +394,7 @@ ld_route_menu() {
     2) n=$(ld_routes | jq length)
        ((n > 0)) || return 0
        read -rp "删除第几组 [1-$n]: " v || return 1
-       [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= n)) || { err "序号不对"; return 1; }
+       [[ $v =~ ^[1-9][0-9]*$ ]] && ((v >= 1 && v <= n)) || { err "序号不对"; return 1; }
        ld_routes_commit "$(ld_routes | jq --argjson i "$((v - 1))" 'del(.[$i])')" && ok "已删除" ;;
     3) ld_rules_sync force && ld_apply && ok "规则集已更新" ;;
     4) confirm "清空全部规则？" N || return 0

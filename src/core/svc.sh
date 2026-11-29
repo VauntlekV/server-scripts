@@ -53,7 +53,12 @@ svc_logs() {
     *) f=/var/log/$1.log ;;
   esac
   if [[ -s $f ]]; then tail -n "$2" "$f"
-  else cat $(syslog_files) 2>/dev/null | grep -E "[ /]$1(\[[0-9]+\])?: " | tail -n "$2"; fi
+  else
+    # 一个 syslog 文件都没有时，无参 cat 会去读 stdin 卡住
+    local files
+    files=$(syslog_files)
+    [[ -n $files ]] && cat $files 2>/dev/null | grep -E "[ /]$1(\[[0-9]+\])?: " | tail -n "$2"
+  fi
 }
 svc_pid() {
   if has_systemd; then systemctl show -p MainPID --value "$1" 2>/dev/null

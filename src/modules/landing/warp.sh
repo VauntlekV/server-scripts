@@ -66,6 +66,8 @@ ld_warp_register() {
   LD_WARP_PORT=$(jq -r '.config.peers[0].endpoint.host // empty' <<<"$r"); LD_WARP_PORT=${LD_WARP_PORT##*:}
   LD_WARP_EP=$ep LD_WARP_V4=$v4 LD_WARP_V6=$v6 LD_WARP_RES=$res
   LD_WARP_ID=$(jq -r '.id // empty' <<<"$r") LD_WARP_TOKEN=$(jq -r '.token // empty' <<<"$r")
+  # 这两项只用来注销账号，会拼进 URL 和 curl -K 配置：带怪字符就不留（不影响使用）
+  [[ $LD_WARP_ID =~ ^[A-Za-z0-9._:-]+$ && $LD_WARP_TOKEN =~ ^[A-Za-z0-9._:-]+$ ]] || LD_WARP_ID="" LD_WARP_TOKEN=""
   ld_valid_port "$LD_WARP_PORT" || LD_WARP_PORT=2408
   if [[ -z $LD_WARP_PRIV || -z $LD_WARP_PEER || -z $LD_WARP_EP || -z $LD_WARP_V4 || ! $LD_WARP_RES =~ ^[0-9]+,[0-9]+,[0-9]+$ ]]; then
     err "WARP 注册返回的格式无法识别"; ld_warp_clear; return 1

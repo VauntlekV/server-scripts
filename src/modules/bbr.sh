@@ -290,8 +290,11 @@ bbr_tcp_ms() {
 bbr_probe_targets() {
   local r
   r=$(curl -fsS --retry 1 --connect-timeout 5 --max-time 10 "$BBR_NODES_URL" 2>/dev/null) &&
-    awk -F'\t' -v want=" $BBR_PROBE_PROV " '$1 == "cdn" && $2 == 4 && $6 != "" && index(want, " " $3 " ") {
+    awk -F'\t' -v want=" $BBR_PROBE_PROV " 'function ip4(x) { return x ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ }
+      function pt(x) { return x ~ /^[0-9]+$/ && x + 0 >= 1 && x + 0 <= 65535 }
+      $1 == "cdn" && $2 == 4 && ip4($6) && index(want, " " $3 " ") && $3 !~ /[[:space:]]/ && $4 !~ /[[:space:]]/ {
       p = ($7 ? $7 : 80); bp = ($11 ? $11 : 80)
+      if (!pt(p)) next; if ($10 != "" && (!ip4($10) || !pt(bp))) $10 = ""
       if ($10 != "" && ($10 != $6 || bp != p)) print $3, $4, $6, p, $10, bp
       else print $3, $4, $6, p }' <<<"$r" | grep . && return 0
   echo "$BBR_PROBE_FALLBACK"
@@ -346,7 +349,7 @@ bbr_rtt_summary() {
 
 # 根据 curl 计时与上传字节算纯传输带宽（Mbps，扣除 DNS/TCP/TLS 握手耗时）
 bbr_upload_calc() {  # pretransfer秒 total秒 bytes
-  awk -v pre="${1:-0}" -v tot="${2:-0}" -v sz="${3:-0}" 'BEGIN {
+  LC_ALL=C awk -v pre="${1:-0}" -v tot="${2:-0}" -v sz="${3:-0}" 'BEGIN {
     t = tot - pre; if (t <= 0.01) t = tot
     if (t > 0 && sz > 0) { m = int(sz * 8 / t / 1000000); if (m >= 1) print m }
   }'

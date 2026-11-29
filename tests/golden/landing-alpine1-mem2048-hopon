@@ -22,8 +22,9 @@ start_pre() {
   checkpath -f -m 0640 -o landing:landing "/var/log/landing.log"
   # 日志级别 warn，仍防止无限增长
   [ $(wc -c <"/var/log/landing.log") -lt 1048576 ] || : >"/var/log/landing.log"
+  # 先校验再加载端口跳跃规则：校验失败不留孤儿 nft 表
+  "/usr/local/bin/sing-box-landing" check -c "/etc/landing/config.json" || return 1
   nft -f /etc/landing/hop.nft || return 1
-  "/usr/local/bin/sing-box-landing" check -c "/etc/landing/config.json"
 }
 
 stop_post() {
