@@ -1,8 +1,8 @@
-const CLI_UA_RE = /^(curl|wget|httpie|xh|fetch|libcurl|aria2|python-requests|go-http-client)/i;
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 const CACHE_TTL_SECONDS = 43200; // 12 hours
 const UPSTREAM_TIMEOUT_MS = 4000;
+const ALLOWED_ORIGIN = 'https://sh.vauntlek.cc';
 
 const TYPE_LABELS = {
   isp: '家宽 / 住宅',
@@ -15,27 +15,11 @@ const TYPE_LABELS = {
   unknown: '未知',
 };
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
-};
-
 function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ...extraHeaders,
-    },
-  });
-}
-
-function textResponse(text, status = 200, extraHeaders = {}) {
-  return new Response(text, {
-    status,
-    headers: {
-      'Content-Type': 'text/plain; charset=utf-8',
       ...extraHeaders,
     },
   });
@@ -69,28 +53,11 @@ function buildSelfIpPayload(request) {
   };
 }
 
-function formatSelfFullText(info) {
-  const locationParts = [info.city, info.region, info.country].filter(Boolean);
-  const asnParts = [];
-  if (info.asn != null) asnParts.push(`AS${info.asn}`);
-  if (info.org) asnParts.push(info.org);
-
-  const lines = [
-    `IP:       ${info.ip}`,
-    `Location: ${locationParts.length ? locationParts.join(', ') : '-'}`,
-    `ASN:      ${asnParts.length ? asnParts.join(' ') : '-'}`,
-    `Colo:     ${info.colo || '-'}`,
-    `Protocol: ${info.httpProtocol || '-'}`,
-    `TLS:      ${info.tlsVersion || '-'}`,
-  ];
-  return `${lines.join('\n')}\n`;
-}
-
-function isCliRequest(request) {
-  const ua = request.headers.get('user-agent') || '';
-  if (CLI_UA_RE.test(ua)) return true;
-  const accept = (request.headers.get('accept') || '').toLowerCase();
-  if (accept.includes('text/plain') && !accept.includes('text/html')) return true;
+function isCrossOriginRequest(request) {
+  const origin = request.headers.get('origin');
+  if (origin && origin !== ALLOWED_ORIGIN) return true;
+  const fetchSite = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+  if (fetchSite === 'cross-site') return true;
   return false;
 }
 
@@ -513,7 +480,6 @@ async function handleTargetLookup(rawTarget, ctx) {
     target = decodeURIComponent(rawTarget).trim();
   } catch {
     return jsonResponse({ error: 'invalid_ip' }, 400, {
-      ...CORS_HEADERS,
       'Cache-Control': 'no-store',
     });
   }
@@ -528,7 +494,6 @@ async function handleTargetLookup(rawTarget, ctx) {
 
   if (!v4 && !v6) {
     return jsonResponse({ error: 'invalid_ip' }, 400, {
-      ...CORS_HEADERS,
       'Cache-Control': 'no-store',
     });
   }
@@ -538,7 +503,6 @@ async function handleTargetLookup(rawTarget, ctx) {
 
   if (isBogon) {
     return jsonResponse(makeBogonResult(target, version), 200, {
-      ...CORS_HEADERS,
       'Cache-Control': `public, max-age=${CACHE_TTL_SECONDS}`,
     });
   }
@@ -559,7 +523,6 @@ async function handleTargetLookup(rawTarget, ctx) {
         cachedData.version = version;
         cachedData.cached = true;
         return jsonResponse(cachedData, 200, {
-          ...CORS_HEADERS,
           'Cache-Control': `public, max-age=${CACHE_TTL_SECONDS}`,
         });
       }
@@ -571,7 +534,6 @@ async function handleTargetLookup(rawTarget, ctx) {
   const result = await lookupUpstream(target, version);
   if (!result) {
     return jsonResponse({ error: 'upstream_failed', ip: target }, 502, {
-      ...CORS_HEADERS,
       'Cache-Control': 'no-store',
     });
   }
@@ -592,7 +554,6 @@ async function handleTargetLookup(rawTarget, ctx) {
   }
 
   return jsonResponse(result, 200, {
-    ...CORS_HEADERS,
     'Cache-Control': `public, max-age=${CACHE_TTL_SECONDS}`,
   });
 }
@@ -602,63 +563,34 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
 
-    // CORS preflight for /api/ip and /api/ip/*
-    if (request.method === 'OPTIONS' && (pathname === '/api/ip' || pathname.startsWith('/api/ip/'))) {
-      return new Response(null, {
-        status: 204,
-        headers: CORS_HEADERS,
-      });
-    }
-
     // Route: /api/ip and /api/ip/
     if (pathname === '/api/ip' || pathname === '/api/ip/') {
+      if (isCrossOriginRequest(request)) {
+        return jsonResponse({ error: 'forbidden' }, 403, {
+          'Cache-Control': 'no-store',
+        });
+      }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return jsonResponse({ error: 'method_not_allowed' }, 405, CORS_HEADERS);
+        return jsonResponse({ error: 'method_not_allowed' }, 405);
       }
       const payload = buildSelfIpPayload(request);
       return jsonResponse(payload, 200, {
-        ...CORS_HEADERS,
         'Cache-Control': 'no-store',
       });
     }
 
     // Route: /api/ip/:target
     if (pathname.startsWith('/api/ip/')) {
+      if (isCrossOriginRequest(request)) {
+        return jsonResponse({ error: 'forbidden' }, 403, {
+          'Cache-Control': 'no-store',
+        });
+      }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return jsonResponse({ error: 'method_not_allowed' }, 405, CORS_HEADERS);
+        return jsonResponse({ error: 'method_not_allowed' }, 405);
       }
       const rawTarget = pathname.slice('/api/ip/'.length);
       return handleTargetLookup(rawTarget, ctx);
-    }
-
-    // Route: /ip and /ip/
-    if (pathname === '/ip' || pathname === '/ip/') {
-      const format = (url.searchParams.get('format') || '').toLowerCase();
-      const wantJson = url.searchParams.has('json') || format === 'json';
-      const wantFull = url.searchParams.has('full') || format === 'full';
-      const wantText = url.searchParams.has('text') || format === 'text';
-
-      if (wantJson) {
-        return jsonResponse(buildSelfIpPayload(request), 200, {
-          'Cache-Control': 'no-store',
-        });
-      }
-
-      if (wantFull) {
-        return textResponse(formatSelfFullText(buildSelfIpPayload(request)), 200, {
-          'Cache-Control': 'no-store',
-        });
-      }
-
-      if (wantText || isCliRequest(request)) {
-        const ip = request.headers.get('cf-connecting-ip') || '127.0.0.1';
-        return textResponse(`${ip}\n`, 200, {
-          'Cache-Control': 'no-store',
-        });
-      }
-
-      const assetUrl = new URL('/ip', request.url);
-      return env.ASSETS.fetch(new Request(assetUrl, request));
     }
 
     return env.ASSETS.fetch(request);

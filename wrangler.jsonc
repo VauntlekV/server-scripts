@@ -6,7 +6,7 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/ip", "/ip/", "/api/ip", "/api/ip/*"]
+    "run_worker_first": ["/api/ip", "/api/ip/*"]
   },
   "routes": [
     { "pattern": "sh.vauntlek.cc", "custom_domain": true }
