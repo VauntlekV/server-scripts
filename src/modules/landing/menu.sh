@@ -14,6 +14,7 @@ landing_menu() {
       ui_item 1 "修改配置"
       ui_item 2 "链接与订阅"
       ui_item 3 "更换密钥（旧链接失效）"
+      ui_item 13 "Reality 目标测试"
       ui_group 出口
       if ld_upstream; then ui_item 4 "中转（更换 / 取消上游）"; else ui_item 4 "本机作中转"; fi
       if ld_warp; then ui_item 11 "WARP 出站（已开启）"; else ui_item 11 "WARP 出站"; fi
@@ -29,6 +30,7 @@ landing_menu() {
       echo
       ui_item 1 "部署节点"
       ui_item 4 "本机作中转"
+      ui_item 13 "Reality 目标测试"
       nn_detected && ui_item 10 "从 nat-node.sh 迁移"
       { ld_installed || [[ -f $LD_UNIT_FILE ]]; } && ui_item 9 "卸载残留"
     fi
@@ -47,6 +49,7 @@ landing_menu() {
       10) nn_detected && ld_import_natnode ;;
       11) ld_warp_menu ;;
       12) ld_route_menu ;;
+      13) ld_sni_test "$(ld_reality && echo "$LD_VL_SNI")" ;;
       *) continue ;;
     esac
     pause

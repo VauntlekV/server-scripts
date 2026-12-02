@@ -1340,6 +1340,7 @@ xui_menu() {
   ui_item 7 "卸载"
   ui_item 8 "滥用监控（Telegram）"
   ui_item 9 "拦截规则"
+  ui_item 10 "Reality 目标测试"
   local c
   ui_prompt c
   case $c in
@@ -1359,5 +1360,7 @@ xui_menu() {
       notify_enabled || { err "先在菜单 15 配置 Telegram 通知"; return 1; }
       notify_ask_xray && notify_save && notify_apply && ok "已保存" ;;
     9) if xui_installed; then xui_rules_menu; else err "3x-ui 未安装"; fi ;;
+    # 模式 1 回落本机伪装站，没有借用的目标
+    10) ld_sni_test "$(xui_installed && xui_borrow && xui_sni)" ;;
   esac
 }

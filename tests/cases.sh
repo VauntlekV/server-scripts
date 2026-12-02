@@ -257,6 +257,12 @@ eq "Reality 测速排序" $'5 b.com\n5 e.com\n30 a.com' "$(
   ld_curl_h2() { return 0; }
   ld_sni_probe() { case $1 in a.com) echo "2 30" ;; b.com) echo "2 5" ;; d.com) echo "1.1 3" ;; e.com) echo "2 5" ;; *) return 1 ;; esac; }
   ld_sni_rank a.com b.com c.com d.com e.com)"
+# 单独的目标测试：先测当前目标；输入的网址去掉协议、路径、端口，转小写；微软系和无效域名不测
+eq "Reality 目标测试：当前目标 + 输入归一化" "check:www.sony.jp|check:www.ynu.ac.jp|check:a.com|" "$(
+  title() { :; }; info() { :; }; err() { :; }; warn() { :; }
+  ld_sni_auto() { :; }; ld_sni_suggest() { :; }
+  ld_sni_check() { printf 'check:%s|' "$1"; }
+  printf 'https://WWW.YNU.ac.jp/en/\nwww.bing.com\nbad domain\na.com:443\n\n' | ld_sni_test www.sony.jp 2>/dev/null)"
 
 # 客户端输出（不依赖 sing-box：证书用假的）
 ld_fill "ss vl atr hop"

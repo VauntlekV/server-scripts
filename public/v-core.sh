@@ -6687,6 +6687,7 @@ xui_menu() {
   ui_item 7 "卸载"
   ui_item 8 "滥用监控（Telegram）"
   ui_item 9 "拦截规则"
+  ui_item 10 "Reality 目标测试"
   local c
   ui_prompt c
   case $c in
@@ -6706,6 +6707,8 @@ xui_menu() {
       notify_enabled || { err "先在菜单 15 配置 Telegram 通知"; return 1; }
       notify_ask_xray && notify_save && notify_apply && ok "已保存" ;;
     9) if xui_installed; then xui_rules_menu; else err "3x-ui 未安装"; fi ;;
+    # 模式 1 回落本机伪装站，没有借用的目标
+    10) ld_sni_test "$(xui_installed && xui_borrow && xui_sni)" ;;
   esac
 }
 # ---------- 20. 落地机 / 直连节点（sing-box） ----------
@@ -7420,6 +7423,27 @@ ld_sni_suggest() {
     else
       echo "    $d  不可用"
     fi
+  done
+}
+# Reality 目标测试（3x-ui 和节点菜单里单独用，不改配置）：先测当前目标，再按地区测预设库，然后逐个测输入的网站
+ld_sni_test() {
+  local cur=${1:-} v
+  title "Reality 目标测试"
+  command -v curl &>/dev/null || pkg_install curl || return 1
+  if [[ -n $cur ]]; then
+    info "当前目标 $cur"
+    ld_sni_banned "$cur" && warn "$cur 是微软系域名，建议更换"
+    ld_sni_check "$cur"
+  fi
+  ld_sni_auto
+  ld_sni_suggest
+  while :; do
+    read -rp "测试其它网站（回车结束）: " v || return 0
+    v=${v,,}; v=${v#*://}; v=${v%%/*}; v=${v%%:*}
+    [[ -n $v ]] || return 0
+    valid_domain "$v" || { err "域名无效：$v"; continue; }
+    ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
+    ld_sni_check "$v"
   done
 }
 # Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
@@ -8555,6 +8579,7 @@ landing_menu() {
       ui_item 1 "修改配置"
       ui_item 2 "链接与订阅"
       ui_item 3 "更换密钥（旧链接失效）"
+      ui_item 13 "Reality 目标测试"
       ui_group 出口
       if ld_upstream; then ui_item 4 "中转（更换 / 取消上游）"; else ui_item 4 "本机作中转"; fi
       if ld_warp; then ui_item 11 "WARP 出站（已开启）"; else ui_item 11 "WARP 出站"; fi
@@ -8570,6 +8595,7 @@ landing_menu() {
       echo
       ui_item 1 "部署节点"
       ui_item 4 "本机作中转"
+      ui_item 13 "Reality 目标测试"
       nn_detected && ui_item 10 "从 nat-node.sh 迁移"
       { ld_installed || [[ -f $LD_UNIT_FILE ]]; } && ui_item 9 "卸载残留"
     fi
@@ -8588,6 +8614,7 @@ landing_menu() {
       10) nn_detected && ld_import_natnode ;;
       11) ld_warp_menu ;;
       12) ld_route_menu ;;
+      13) ld_sni_test "$(ld_reality && echo "$LD_VL_SNI")" ;;
       *) continue ;;
     esac
     pause

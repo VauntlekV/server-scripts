@@ -148,6 +148,27 @@ ld_sni_suggest() {
     fi
   done
 }
+# Reality 目标测试（3x-ui 和节点菜单里单独用，不改配置）：先测当前目标，再按地区测预设库，然后逐个测输入的网站
+ld_sni_test() {
+  local cur=${1:-} v
+  title "Reality 目标测试"
+  command -v curl &>/dev/null || pkg_install curl || return 1
+  if [[ -n $cur ]]; then
+    info "当前目标 $cur"
+    ld_sni_banned "$cur" && warn "$cur 是微软系域名，建议更换"
+    ld_sni_check "$cur"
+  fi
+  ld_sni_auto
+  ld_sni_suggest
+  while :; do
+    read -rp "测试其它网站（回车结束）: " v || return 0
+    v=${v,,}; v=${v#*://}; v=${v%%/*}; v=${v%%:*}
+    [[ -n $v ]] || return 0
+    valid_domain "$v" || { err "域名无效：$v"; continue; }
+    ld_sni_banned "$v" && { err "不能用微软系域名"; continue; }
+    ld_sni_check "$v"
+  done
+}
 # Reality 目标网站与密钥（VLESS 和 Reality 模式的 AnyTLS 共用）
 ld_ask_reality() {
   local v d
