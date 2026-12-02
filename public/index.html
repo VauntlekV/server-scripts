@@ -1258,7 +1258,7 @@ dialog::backdrop {
     });
   }
 
-  /* ── SSH 悬挂铭牌物理引擎：歪挂轻摇 · 停驻钉住 · 快掠猛晃 ── */
+  /* ── SSH 悬挂铭牌物理引擎：歪挂轻摇 · 停驻原位钉住 · 高速快掠才猛晃 ── */
   function mountHangingTerm() {
     var wrap = document.getElementById('term-wrap');
     var card = document.getElementById('term-card');
@@ -1267,14 +1267,21 @@ dialog::backdrop {
 
     var narrow = window.matchMedia('(max-width: 860px)');
     var restAngle = narrow.matches ? 0.9 : 2.1;
-    var angle = restAngle + 2.8;  // 进场轻轻荡一下落稳
-    var vel = -14;
+    var angle = restAngle + 1.2;
+    var vel = -6;
     var swayPhase = 0;
     var inside = false;
     var pinned = false;
+    var pinnedAngle = restAngle;
     var pinTimer = 0;
     var lastTime = performance.now();
     var raf = 0;
+
+    // 速度阈值（px/ms）：日常移动不触发，真正快速掠过才大力晃动
+    var ENTER_TH = 1.25;
+    var MOVE_TH = 1.85;
+    var LEAVE_TH = 1.45;
+    var LEAVE_PINNED_TH = 2.0;
 
     function currentSpeed() {
       return performance.now() - ptr.at < 120 ? ptr.speed : 0;
@@ -1283,28 +1290,34 @@ dialog::backdrop {
     function setPinned(next) {
       if (pinned === next) return;
       pinned = next;
+      if (pinned) {
+        // 原位钉住：进来时什么角度就锁在什么角度，不再强行归正
+        pinnedAngle = angle;
+        vel *= 0.2;
+      }
       wrap.classList.toggle('is-pinned', pinned);
       if (badge) badge.textContent = pinned ? 'PINNED' : 'SSH';
     }
 
-    function applyImpulse(clientX, clientY, vx, vy, boost) {
+    function applyImpulse(clientX, clientY, vx, vy, threshold, boost) {
+      var speed = Math.hypot(vx, vy);
+      var excess = speed - threshold;
+      if (excess <= 0) return;
       var rect = wrap.getBoundingClientRect();
       var pivotX = rect.left + rect.width / 2;
       var pivotY = rect.top + 10;
       var rx = clientX - pivotX;
       var ry = Math.max(rect.height * 0.28, clientY - pivotY);
-      var speed = Math.hypot(vx, vy);
-      if (speed < 0.08) return;
-      // 2D 叉乘力矩：底部向右划 -> 逆时针甩（负角速度）；速度越快非线性增幅越明显
+      // 仅按超出阈值的速度平滑起势，避免轻碰就剧烈晃动
       var normTorque = (rx * vy - ry * vx) / Math.max(rect.height, 220);
-      var gain = (54 + Math.pow(Math.min(speed, 4.5), 1.38) * 34) * (boost || 1);
-      var dv = normTorque * gain;
-      // 兜底：哪怕纯垂直擦过边缘也给一点合理方向的晃动
-      if (Math.abs(dv) < speed * 14) {
+      var dir = normTorque / speed;
+      var gain = (28 + Math.pow(Math.min(excess, 4.2), 1.35) * 32) * (boost || 1);
+      var dv = dir * excess * gain;
+      if (Math.abs(dv) < excess * 10) {
         var sign = (vx !== 0 ? -Math.sign(vx) : (rx >= 0 ? 1 : -1));
-        dv = sign * speed * 26 * (boost || 1);
+        dv = sign * excess * 22 * (boost || 1);
       }
-      vel = Math.max(-280, Math.min(280, vel + dv));
+      vel = Math.max(-240, Math.min(240, vel + dv));
     }
 
     function tick(now) {
@@ -1314,17 +1327,16 @@ dialog::backdrop {
       lastTime = now;
 
       restAngle = narrow.matches ? 0.9 : 2.1;
-      swayPhase += dt * 1.45;
-      var idleAmp = narrow.matches ? 0.35 : 0.95;
-      var target = pinned ? 0 : restAngle + Math.sin(swayPhase) * idleAmp;
-      var k = pinned ? 92 : 34;
-      var c = pinned ? 19 : 2.0;
+      if (!pinned) swayPhase += dt * 1.4;
+      var idleAmp = narrow.matches ? 0.35 : 0.85;
+      var target = pinned ? pinnedAngle : restAngle + Math.sin(swayPhase) * idleAmp;
+      var k = pinned ? 150 : 32;
+      var c = pinned ? 25 : 2.35;
 
       var acc = -k * (angle - target) - c * vel;
       vel += acc * dt;
       angle += vel * dt;
 
-      // 安全角度钳制，保证晃得痛快但不至于甩出视口
       if (angle > 18) { angle = 18; vel *= -0.35; }
       else if (angle < -15) { angle = -15; vel *= -0.35; }
 
@@ -1346,32 +1358,36 @@ dialog::backdrop {
       var vx = recent ? ptr.vx : 0;
       var vy = recent ? ptr.vy : 0;
       var spd = Math.hypot(vx, vy);
-      // 掠入时先吃一记冲量；如果划得很快，推迟钉住判定，让快掠彻底甩起来
-      if (spd > 0.25) applyImpulse(e.clientX, e.clientY, vx, vy, spd > 1.2 ? 1.35 : 0.85);
       clearTimeout(pinTimer);
-      pinTimer = setTimeout(function () {
-        pinTimer = 0;
-        if (inside && currentSpeed() < 0.75) setPinned(true);
-      }, spd > 1.0 ? 220 : 120);
+      pinTimer = 0;
+      if (spd > ENTER_TH) {
+        // 真正高速掠入：不立刻钉住，吃冲量甩起来；若随后停在卡片里再原位钉住
+        applyImpulse(e.clientX, e.clientY, vx, vy, ENTER_TH, 1.25);
+        pinTimer = setTimeout(function () {
+          pinTimer = 0;
+          if (inside && currentSpeed() < 0.85) setPinned(true);
+        }, 240);
+      } else {
+        // 常规移入：不晃，立刻按当下角度原位钉住
+        setPinned(true);
+      }
       ensureRunning();
     });
 
     card.addEventListener('pointermove', function (e) {
-      if (motion.matches || !inside) return;
-      if (pinned) return;
+      if (motion.matches || !inside || pinned) return;
       var curSpd = currentSpeed();
-      if (curSpd > 1.15) {
-        // 高速横扫卡片内部：持续推波助澜并延后钉住
-        applyImpulse(e.clientX, e.clientY, ptr.vx, ptr.vy, 0.42);
+      if (curSpd > MOVE_TH) {
+        applyImpulse(e.clientX, e.clientY, ptr.vx, ptr.vy, MOVE_TH, 0.3);
         clearTimeout(pinTimer);
         pinTimer = setTimeout(function () {
           pinTimer = 0;
-          if (inside && currentSpeed() < 0.75) setPinned(true);
-        }, 180);
-      } else if (curSpd < 0.45 && !pinTimer) {
+          if (inside && currentSpeed() < 0.85) setPinned(true);
+        }, 220);
+      } else if (curSpd < 0.5 && !pinTimer) {
         pinTimer = setTimeout(function () {
           pinTimer = 0;
-          if (inside && currentSpeed() < 0.75) setPinned(true);
+          if (inside && currentSpeed() < 0.85) setPinned(true);
         }, 90);
       }
     }, { passive: true });
@@ -1387,12 +1403,10 @@ dialog::backdrop {
       var vx = recent ? ptr.vx : 0;
       var vy = recent ? ptr.vy : 0;
       var spd = Math.hypot(vx, vy);
-      if (spd > 0.35) {
-        // 快速掠出或甩出鼠标：给足切向尾冲，晃得更带劲！
-        applyImpulse(e.clientX, e.clientY, vx, vy, wasPinned ? 0.95 : 1.55);
-      } else if (wasPinned) {
-        // 轻放松手时带一点自然回弹
-        vel += 14;
+      var th = wasPinned ? LEAVE_PINNED_TH : LEAVE_TH;
+      if (spd > th) {
+        // 高速掠出 / 猛甩出去才给尾冲，平时轻移离开自然松手不乱晃
+        applyImpulse(e.clientX, e.clientY, vx, vy, th, wasPinned ? 0.85 : 1.4);
       }
       ensureRunning();
     });
