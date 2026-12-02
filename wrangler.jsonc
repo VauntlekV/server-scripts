@@ -1,9 +1,12 @@
 {
-  // Cloudflare Worker（纯静态资源）：public/ 下的文件原样发布到 sh.vauntlek.cc
+  // Cloudflare Worker + 静态资源：public/ 下的文件原样发布到 sh.vauntlek.cc
   "name": "sh",
+  "main": "worker/index.js",
   "compatibility_date": "2026-10-01",
   "assets": {
-    "directory": "./public"
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/ip", "/ip/", "/api/ip", "/api/ip/*"]
   },
   "routes": [
     { "pattern": "sh.vauntlek.cc", "custom_domain": true }

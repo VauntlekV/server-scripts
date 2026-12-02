@@ -1,0 +1,1666 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IP 与分流检测 · v</title>
+<meta name="description" content="本机出口 IP、常用站点分流出口测试、网络延迟点阵、任意 IP 详情查询与 WebRTC 泄露检测">
+<meta name="color-scheme" content="light dark">
+<script>
+try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+<meta name="theme-color" content="#f3f7f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#080d0f" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Noto+Sans+SC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
+<style>
+@property --ripple-start {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
+@property --ripple-sweep {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+:root {
+  --bg: #f3f7f6;
+  --paper: #ffffff;
+  --paper-glass: rgba(255, 255, 255, .82);
+  --surface: #ebf2f0;
+  --ink: #0d1717;
+  --soft: #485b59;
+  --faint: #738886;
+  --rule: #d5e2df;
+  --rule-strong: #b6cbc7;
+  --accent: #0d9488;
+  --accent-hover: #0f766e;
+  --accent-ink: #0f766e;
+  --accent-btn-fg: #ffffff;
+  --accent-wash: rgba(13, 148, 136, .11);
+  --accent-ring: rgba(13, 148, 136, .30);
+  --ok: #059669;
+  --ok-wash: rgba(5, 150, 105, .12);
+  --warn: #d97706;
+  --warn-wash: rgba(217, 119, 6, .13);
+  --bad: #dc2626;
+  --bad-wash: rgba(220, 38, 38, .12);
+  --dot-field: #1e5f5a;
+  --orb-1: rgba(20, 184, 166, .16);
+  --orb-2: rgba(14, 165, 233, .11);
+  --orb-opacity: .72;
+  --term: #0c1316;
+  --term-bar: #121c20;
+  --term-border: rgba(15, 36, 38, .18);
+  --term-text: #e4eeed;
+  --term-dim: #738a8c;
+  --term-rule: #213237;
+  --term-head: #2dd4bf;
+  --term-key: #6ee7b7;
+  --term-acc: #fbbf24;
+  --term-cmd: #7dd3fc;
+  --shadow-sm: 0 1px 2px rgba(13, 23, 23, .04), 0 6px 18px -8px rgba(13, 35, 34, .08);
+  --shadow-lg: 0 2px 4px rgba(13, 23, 23, .05), 0 24px 50px -24px rgba(7, 36, 36, .24);
+  --display: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  --sans: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #080d0f;
+    --paper: #0f171a;
+    --paper-glass: rgba(15, 23, 26, .78);
+    --surface: #142024;
+    --ink: #eaf3f2;
+    --soft: #96adab;
+    --faint: #637978;
+    --rule: #1d2d31;
+    --rule-strong: #2c4349;
+    --accent: #2dd4bf;
+    --accent-hover: #5eead4;
+    --accent-ink: #5eead4;
+    --accent-btn-fg: #04211f;
+    --accent-wash: rgba(45, 212, 191, .13);
+    --accent-ring: rgba(45, 212, 191, .34);
+    --ok: #34d399;
+    --ok-wash: rgba(52, 211, 153, .14);
+    --warn: #fbbf24;
+    --warn-wash: rgba(251, 191, 36, .14);
+    --bad: #f87171;
+    --bad-wash: rgba(248, 113, 113, .15);
+    --dot-field: #76dfd3;
+    --orb-1: rgba(20, 184, 166, .20);
+    --orb-2: rgba(56, 189, 248, .12);
+    --orb-opacity: .66;
+    --term: #060a0c;
+    --term-bar: #0c1417;
+    --term-border: rgba(45, 212, 191, .16);
+    --shadow-sm: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 8px 20px -12px rgba(0, 0, 0, .6);
+    --shadow-lg: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 28px 60px -24px rgba(0, 0, 0, .75);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #080d0f;
+  --paper: #0f171a;
+  --paper-glass: rgba(15, 23, 26, .78);
+  --surface: #142024;
+  --ink: #eaf3f2;
+  --soft: #96adab;
+  --faint: #637978;
+  --rule: #1d2d31;
+  --rule-strong: #2c4349;
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-ink: #5eead4;
+  --accent-btn-fg: #04211f;
+  --accent-wash: rgba(45, 212, 191, .13);
+  --accent-ring: rgba(45, 212, 191, .34);
+  --ok: #34d399;
+  --ok-wash: rgba(52, 211, 153, .14);
+  --warn: #fbbf24;
+  --warn-wash: rgba(251, 191, 36, .14);
+  --bad: #f87171;
+  --bad-wash: rgba(248, 113, 113, .15);
+  --dot-field: #76dfd3;
+  --orb-1: rgba(20, 184, 166, .20);
+  --orb-2: rgba(56, 189, 248, .12);
+  --orb-opacity: .66;
+  --term: #060a0c;
+  --term-bar: #0c1417;
+  --term-border: rgba(45, 212, 191, .16);
+  --shadow-sm: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 8px 20px -12px rgba(0, 0, 0, .6);
+  --shadow-lg: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 28px 60px -24px rgba(0, 0, 0, .75);
+}
+:root[data-theme="light"] { color-scheme: light; }
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  position: relative;
+  margin: 0;
+  isolation: isolate;
+  background-color: var(--bg);
+  color: var(--ink);
+  font: 15px/1.65 var(--sans);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: -25%;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(34% 40% at 18% 16%, var(--orb-1), transparent 70%),
+    radial-gradient(30% 34% at 84% 6%, var(--orb-2), transparent 72%),
+    radial-gradient(38% 38% at 64% 82%, var(--orb-1), transparent 72%);
+  filter: blur(80px);
+  opacity: var(--orb-opacity);
+  animation: orb-drift 28s ease-in-out infinite alternate;
+}
+.dot-field {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: var(--dot-field);
+  pointer-events: none;
+}
+a { color: inherit; }
+::selection { background: var(--accent); color: var(--accent-btn-fg); }
+
+.page {
+  position: relative;
+  z-index: 1;
+  max-width: 1200px;
+  margin: 0 auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 0 32px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 组件跨入边框双流光波纹 ── */
+.ripple-surface { position: relative; }
+.ripple-surface::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 3;
+  padding: 1.5px;
+  border-radius: inherit;
+  --ripple-core: 12deg;
+  background:
+    conic-gradient(
+      from calc(var(--ripple-start, 0deg) + var(--ripple-sweep, 0deg) - var(--ripple-core)),
+      transparent 0deg,
+      var(--accent) 4deg,
+      color-mix(in srgb, var(--accent) 72%, white) var(--ripple-core),
+      var(--accent) 19deg,
+      transparent 33deg,
+      transparent 360deg
+    ),
+    conic-gradient(
+      from calc(var(--ripple-start, 0deg) - var(--ripple-sweep, 0deg) - var(--ripple-core)),
+      transparent 0deg,
+      var(--accent) 4deg,
+      color-mix(in srgb, var(--accent) 72%, white) var(--ripple-core),
+      var(--accent) 19deg,
+      transparent 33deg,
+      transparent 360deg
+    );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  filter: drop-shadow(0 0 8px var(--accent));
+  opacity: 0;
+  pointer-events: none;
+}
+.ripple-surface.is-rippling::after { animation: card-ripple 900ms ease-in-out both; }
+
+/* ── 顶栏 ── */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 22px 0 0; }
+.brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font: 700 18px var(--mono); letter-spacing: -.02em; }
+.brand img { width: 28px; height: 28px; display: block; border-radius: 7px; box-shadow: 0 4px 12px -4px rgba(13, 148, 136, .45); }
+.brand-sub { font: 500 13px var(--sans); color: var(--faint); padding-left: 11px; margin-left: 2px; border-left: 1px solid var(--rule); letter-spacing: 0; }
+.top nav { display: flex; align-items: center; gap: 6px; font-size: 14px; flex-wrap: wrap; justify-content: flex-end; }
+.link {
+  font: 500 13.5px var(--sans); color: var(--soft); background: transparent;
+  border: 1px solid transparent; border-radius: 999px; padding: 6px 12px; text-decoration: none; cursor: pointer;
+  transition: color .15s, background .15s, border-color .15s;
+}
+.link:hover { color: var(--ink); background: var(--paper-glass); border-color: var(--rule); }
+.link.is-active { color: var(--accent-ink); background: var(--accent-wash); border-color: var(--accent-ring); font-weight: 600; }
+.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.mask-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  font: 500 13px var(--sans); color: var(--soft);
+  background: var(--paper-glass); border: 1px solid var(--rule); border-radius: 999px;
+  padding: 5px 11px; cursor: pointer;
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  transition: color .15s, background .15s, border-color .15s;
+}
+.mask-btn:hover { color: var(--ink); border-color: var(--rule-strong); }
+.mask-btn[aria-pressed="true"] {
+  color: var(--accent-btn-fg); background: var(--accent); border-color: var(--accent);
+}
+.mask-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.theme {
+  display: inline-flex; gap: 2px; margin-left: 4px; padding: 3px;
+  border: 1px solid var(--rule); border-radius: 999px;
+  background: var(--paper-glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.theme button {
+  width: 28px; height: 26px; display: grid; place-items: center;
+  color: var(--faint); background: transparent; border: 0; border-radius: 999px; cursor: pointer;
+  transition: color .15s, background .15s, box-shadow .15s;
+}
+.theme button:hover { color: var(--ink); }
+.theme button[aria-pressed="true"] {
+  color: var(--accent-ink); background: var(--paper);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .12), 0 0 0 1px var(--rule);
+}
+.theme button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ── 主体区块 ── */
+.stack { display: flex; flex-direction: column; gap: 20px; padding: 28px 0 36px; }
+.card {
+  background: var(--paper-glass);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 20px 24px;
+  box-shadow: var(--shadow-sm);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
+}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.card h1, .card h2 {
+  display: flex; align-items: center; gap: 10px; margin: 0;
+  font: 700 17px/1.3 var(--display); letter-spacing: -.015em;
+}
+.card h1 { font-size: 20px; font-weight: 800; }
+.card h1 .n, .card h2 .n {
+  display: inline-grid; place-items: center;
+  min-width: 26px; height: 22px; padding: 0 6px;
+  border-radius: 6px;
+  font: 600 11.5px var(--mono);
+  color: var(--accent-ink);
+  background: var(--accent-wash);
+  letter-spacing: .04em;
+}
+.sub-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 500 12.5px var(--sans); color: var(--soft);
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 999px;
+  padding: 5px 12px; cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.sub-btn:hover { color: var(--ink); border-color: var(--accent-ring); background: var(--surface); }
+.sub-btn:disabled { opacity: .5; cursor: not-allowed; }
+.primary-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 16px; border: 0; border-radius: 9px;
+  font: 600 13px var(--sans); color: var(--accent-btn-fg); background: var(--accent); cursor: pointer;
+  transition: background .15s, transform .12s, opacity .15s;
+}
+.primary-btn:hover { background: var(--accent-hover); }
+.primary-btn:active { transform: scale(.97); }
+.primary-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ── CF Edge Meta Strip ── */
+.edge-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  padding: 9px 14px; margin-bottom: 16px;
+  border-radius: 11px; border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  font: 500 12.5px var(--mono); color: var(--soft);
+}
+.edge-strip .tag { color: var(--faint); font-family: var(--sans); font-size: 12px; margin-right: 4px; }
+.edge-strip b { color: var(--ink); font-weight: 600; }
+.edge-sep { color: var(--rule-strong); }
+
+/* ── 3-Column Exit Grid ── */
+.exit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.exit-box {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 15px 16px; border-radius: 13px;
+  border: 1px solid var(--rule); background: var(--paper);
+  min-width: 0;
+}
+.exit-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.exit-label { display: inline-flex; align-items: center; gap: 7px; font: 600 13px var(--sans); color: var(--soft); }
+.exit-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.exit-dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-wash); }
+.exit-dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-wash); }
+.exit-dot.muted { background: var(--rule-strong); }
+.exit-ip-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.exit-ip {
+  font: 700 17px/1.3 var(--mono); color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  cursor: pointer; border-bottom: 1px dashed transparent;
+  transition: color .15s, border-color .15s;
+}
+.exit-ip:hover { color: var(--accent-ink); border-color: var(--accent-ring); }
+.exit-ip.muted { font-weight: 500; font-size: 14px; color: var(--faint); cursor: default; }
+.exit-ip.muted:hover { color: var(--faint); border-color: transparent; }
+.icon-copy {
+  flex: none; width: 26px; height: 26px; display: grid; place-items: center;
+  border-radius: 7px; border: 1px solid var(--rule); background: var(--surface);
+  color: var(--soft); cursor: pointer; transition: color .15s, border-color .15s, background .15s;
+}
+.icon-copy:hover { color: var(--ink); border-color: var(--accent-ring); }
+.icon-copy.ok { color: #fff; background: var(--ok); border-color: var(--ok); }
+.exit-meta { font-size: 12.5px; color: var(--soft); line-height: 1.5; min-height: 1.5em; }
+.exit-asn { font: 500 11.5px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  font: 600 11px var(--sans);
+  border: 1px solid var(--rule); background: var(--surface); color: var(--soft);
+}
+.badge.ok { color: var(--ok); background: var(--ok-wash); border-color: transparent; }
+.badge.warn { color: var(--warn); background: var(--warn-wash); border-color: transparent; }
+.badge.bad { color: var(--bad); background: var(--bad-wash); border-color: transparent; }
+.badge.accent { color: var(--accent-ink); background: var(--accent-wash); border-color: transparent; }
+.badge.mono { font-family: var(--mono); }
+
+/* ── 终端快捷命令 ── */
+.term-card {
+  background: var(--term);
+  border: 1px solid var(--term-border);
+  border-radius: 15px;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.term-bar {
+  display: flex; align-items: center; gap: 7px;
+  padding: 10px 16px; background: var(--term-bar); border-bottom: 1px solid var(--term-rule);
+}
+.term-bar i { width: 9px; height: 9px; border-radius: 50%; }
+.term-bar i:nth-child(1) { background: #f87171; opacity: .85; }
+.term-bar i:nth-child(2) { background: #fbbf24; opacity: .85; }
+.term-bar i:nth-child(3) { background: #34d399; opacity: .85; }
+.term-bar .title { margin-left: 8px; font: 500 12px var(--mono); color: var(--term-dim); }
+.cli-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--term-rule); }
+.cli-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 14px; background: var(--term); min-width: 0;
+}
+.cli-code {
+  flex: 1; min-width: 0;
+  font: 12.5px/1.5 var(--mono); color: var(--term-text);
+  overflow-x: auto; white-space: nowrap; scrollbar-width: none;
+}
+.cli-code::-webkit-scrollbar { display: none; }
+.cli-code .p { color: var(--term-head); font-weight: 600; }
+.cli-code .c { color: var(--term-dim); margin-left: 8px; }
+.cli-copy {
+  flex: none; padding: 4px 10px; border-radius: 6px;
+  border: 1px solid var(--term-rule); background: var(--term-bar);
+  color: var(--term-head); font: 600 11.5px var(--sans); cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.cli-copy:hover { border-color: var(--term-head); }
+.cli-copy.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+
+/* ── 分流出口测试 ── */
+.summary-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 16px; padding: 10px 12px;
+  border-radius: 12px; border: 1px dashed var(--rule-strong);
+  background: color-mix(in srgb, var(--surface) 50%, transparent);
+}
+.summary-title { font: 600 12px var(--sans); color: var(--faint); margin-right: 4px; }
+.ip-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--rule); background: var(--paper);
+  font: 500 12px var(--mono); color: var(--ink); cursor: pointer;
+  transition: border-color .15s, background .15s, transform .12s;
+}
+.ip-pill:hover { border-color: var(--accent); background: var(--accent-wash); transform: translateY(-1px); }
+.ip-pill .loc { font-family: var(--sans); color: var(--soft); font-size: 11.5px; }
+.ip-pill .cnt {
+  padding: 0 6px; border-radius: 999px;
+  background: var(--accent-wash); color: var(--accent-ink);
+  font: 700 11px var(--mono);
+}
+
+.cat-groups { display: flex; flex-direction: column; gap: 16px; }
+.cat-group h3 {
+  margin: 0 0 9px; font: 600 12.5px var(--sans); color: var(--faint);
+  letter-spacing: .04em; display: flex; align-items: center; gap: 8px;
+}
+.cat-group h3::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.site-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.site-item {
+  padding: 11px 13px; border-radius: 11px;
+  border: 1px solid var(--rule); background: var(--paper);
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+}
+.site-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.site-name { font: 600 13px var(--sans); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-dom { font: 500 11px var(--mono); color: var(--faint); }
+.site-ip {
+  font: 600 12.5px var(--mono); color: var(--accent-ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.site-ip.muted { color: var(--faint); cursor: default; font-weight: 500; }
+.site-ip.err { color: var(--bad); cursor: default; font-weight: 500; }
+.site-loc { font-size: 11.5px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1.4em; }
+
+/* ── 延迟点阵 ── */
+.lat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.lat-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 15px; border-radius: 11px;
+  border: 1px solid var(--rule); background: var(--paper);
+}
+.lat-info { min-width: 0; }
+.lat-name { font: 600 13.5px var(--sans); color: var(--ink); display: flex; align-items: center; gap: 6px; }
+.lat-tag { font: 500 10.5px var(--sans); padding: 1px 6px; border-radius: 999px; background: var(--surface); color: var(--faint); }
+.lat-dots { display: inline-flex; align-items: center; gap: 6px; }
+.lat-dot {
+  width: 11px; height: 11px; border-radius: 50%;
+  background: var(--rule); transition: transform .15s, background .2s;
+}
+.lat-dot:hover { transform: scale(1.3); }
+.lat-dot.fast { background: var(--ok); }
+.lat-dot.mid { background: var(--warn); }
+.lat-dot.slow { background: var(--bad); }
+.lat-dot.fail { background: color-mix(in srgb, var(--bad) 45%, var(--rule)); }
+.lat-ms { font: 600 12.5px var(--mono); color: var(--ink); min-width: 56px; text-align: right; }
+.lat-ms.muted { color: var(--faint); font-weight: 500; }
+
+/* ── 工具双卡 ── */
+.tools-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.lookup-form { display: flex; gap: 8px; margin-bottom: 14px; }
+.lookup-form input {
+  flex: 1; min-width: 0;
+  font: 13.5px/1.5 var(--mono); color: var(--ink);
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 9px;
+  padding: 8px 12px; transition: border-color .15s, box-shadow .15s;
+}
+.lookup-form input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+.kv {
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 16px;
+  margin: 0; font-size: 13px; border-top: 1px solid var(--rule); padding-top: 12px;
+}
+.kv dt { color: var(--faint); font-weight: 500; white-space: nowrap; }
+.kv dd { margin: 0; color: var(--ink); font-family: var(--mono); word-break: break-all; }
+.kv dd.sans { font-family: var(--sans); }
+.empty-hint { font-size: 13px; color: var(--faint); margin: 4px 0 0; }
+.err-text { font-size: 13px; color: var(--bad); margin: 6px 0 0; }
+
+.rtc-status {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 13px; border-radius: 10px; margin-bottom: 12px;
+  font: 600 13px var(--sans);
+  border: 1px solid var(--rule); background: var(--surface); color: var(--soft);
+}
+.rtc-status.ok { color: var(--ok); background: var(--ok-wash); border-color: transparent; }
+.rtc-status.warn { color: var(--warn); background: var(--warn-wash); border-color: transparent; }
+.rtc-status.bad { color: var(--bad); background: var(--bad-wash); border-color: transparent; }
+.rtc-group { margin-top: 10px; }
+.rtc-group h4 { margin: 0 0 6px; font: 600 12px var(--sans); color: var(--faint); }
+.rtc-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.rtc-chip {
+  padding: 3px 9px; border-radius: 7px;
+  border: 1px solid var(--rule); background: var(--paper);
+  font: 500 12px var(--mono); color: var(--ink);
+}
+
+footer {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  gap: 8px 20px; padding: 20px 2px 24px;
+  font: 12.5px var(--mono); color: var(--faint); margin-top: auto;
+}
+footer a { text-decoration: none; border-bottom: 1px solid transparent; transition: color .15s, border-color .15s; }
+footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
+
+@keyframes card-ripple {
+  0% { --ripple-sweep: 0deg; opacity: 0; filter: drop-shadow(0 0 8px var(--accent)); }
+  10% { opacity: 1; }
+  78% { --ripple-sweep: 180deg; opacity: 1; filter: drop-shadow(0 0 8px var(--accent)); }
+  84% { filter: drop-shadow(0 0 18px var(--accent)); }
+  88% { --ripple-sweep: 180deg; opacity: 1; filter: drop-shadow(0 0 8px var(--accent)); }
+  100% { --ripple-sweep: 180deg; opacity: 0; filter: drop-shadow(0 0 8px var(--accent)); }
+}
+@keyframes orb-drift {
+  from { transform: translate3d(-2%, -1%, 0) scale(1); }
+  50% { transform: translate3d(2%, 2%, 0) scale(1.06); }
+  to { transform: translate3d(-1%, 1%, 0) scale(1.02); }
+}
+
+@media (max-width: 1040px) {
+  .exit-grid { grid-template-columns: 1fr; }
+  .cli-list { grid-template-columns: 1fr; }
+  .site-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tools-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .page { padding: 0 18px; }
+  .lat-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .page { padding: 0 14px; }
+  .top { padding-top: 16px; }
+  .brand-sub { display: none; }
+  .card { padding: 16px 15px; }
+  .site-grid { grid-template-columns: 1fr; }
+  .link { padding: 5px 9px; font-size: 13px; }
+  .mask-btn span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body::before { animation: none; }
+  * { transition: none !important; }
+}
+</style>
+</head>
+<body>
+<canvas class="dot-field" aria-hidden="true"></canvas>
+<div class="page">
+
+<header class="top">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="">v<span class="brand-sub">IP 与分流检测</span></a>
+  <nav>
+    <a class="link" href="/">首页</a>
+    <a class="link" href="/route">分流</a>
+    <a class="link is-active" href="/ip">IP</a>
+    <button type="button" class="mask-btn" id="mask-toggle" aria-pressed="false" title="隐藏 IP（方便截图）">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+      <span>隐藏 IP</span>
+    </button>
+    <div class="theme" role="group" aria-label="主题">
+      <button type="button" data-theme-set="dark" aria-label="深色" title="深色"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
+      <button type="button" data-theme-set="system" aria-label="跟随系统" title="跟随系统"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+      <button type="button" data-theme-set="light" aria-label="浅色" title="浅色"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+    </div>
+  </nav>
+</header>
+
+<main class="stack">
+  <!-- 1. Hero Card: 当前出口总览 -->
+  <section class="card ripple-surface">
+    <div class="card-head">
+      <h1><span class="n">01</span>当前出口总览</h1>
+      <button type="button" class="sub-btn" id="retest-all">重新检测</button>
+    </div>
+    <div class="edge-strip" id="edge-strip">
+      <span><span class="tag">CF 边缘视角</span><b id="cf-ip" data-ip="">检测中…</b></span>
+      <span class="edge-sep">·</span>
+      <span><span class="tag">节点</span><b id="cf-colo">-</b></span>
+      <span class="edge-sep">·</span>
+      <span><span class="tag">协议</span><b id="cf-proto">-</b></span>
+      <span class="edge-sep">·</span>
+      <span><span class="tag">TLS</span><b id="cf-tls">-</b></span>
+    </div>
+    <div class="exit-grid">
+      <div class="exit-box" id="box-cn">
+        <div class="exit-top">
+          <span class="exit-label"><span class="exit-dot" id="dot-cn"></span>国内直连</span>
+          <button type="button" class="icon-copy" data-copy-slot="cn" title="复制 IP" aria-label="复制国内直连 IP" hidden>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+          </button>
+        </div>
+        <div class="exit-ip-row"><span class="exit-ip muted" id="ip-cn">检测中…</span></div>
+        <div class="exit-meta" id="meta-cn">并行探测 ip138 / ip.cn / ipip.net</div>
+        <div class="exit-asn" id="asn-cn"></div>
+        <div class="badges" id="badges-cn"></div>
+      </div>
+
+      <div class="exit-box" id="box-v4">
+        <div class="exit-top">
+          <span class="exit-label"><span class="exit-dot" id="dot-v4"></span>IPv4 出口</span>
+          <button type="button" class="icon-copy" data-copy-slot="v4" title="复制 IP" aria-label="复制 IPv4 出口" hidden>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+          </button>
+        </div>
+        <div class="exit-ip-row"><span class="exit-ip muted" id="ip-v4">检测中…</span></div>
+        <div class="exit-meta" id="meta-v4">探测 api.ipify.org</div>
+        <div class="exit-asn" id="asn-v4"></div>
+        <div class="badges" id="badges-v4"></div>
+      </div>
+
+      <div class="exit-box" id="box-v6">
+        <div class="exit-top">
+          <span class="exit-label"><span class="exit-dot" id="dot-v6"></span>IPv6 出口</span>
+          <button type="button" class="icon-copy" data-copy-slot="v6" title="复制 IP" aria-label="复制 IPv6 出口" hidden>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+          </button>
+        </div>
+        <div class="exit-ip-row"><span class="exit-ip muted" id="ip-v6">检测中…</span></div>
+        <div class="exit-meta" id="meta-v6">探测 api6.ipify.org</div>
+        <div class="exit-asn" id="asn-v6"></div>
+        <div class="badges" id="badges-v6"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 终端快捷命令 -->
+  <section class="term-card ripple-surface" aria-label="终端快捷命令">
+    <div class="term-bar">
+      <i></i><i></i><i></i>
+      <span class="title">CLI · 终端查询出口 IP</span>
+    </div>
+    <div class="cli-list">
+      <div class="cli-item">
+        <code class="cli-code"><span class="p">$ </span>curl sh.vauntlek.cc/ip<span class="c"># 纯 IP</span></code>
+        <button type="button" class="cli-copy" data-cmd="curl sh.vauntlek.cc/ip">复制</button>
+      </div>
+      <div class="cli-item">
+        <code class="cli-code"><span class="p">$ </span>curl sh.vauntlek.cc/ip?full<span class="c"># 详情</span></code>
+        <button type="button" class="cli-copy" data-cmd="curl sh.vauntlek.cc/ip?full">复制</button>
+      </div>
+      <div class="cli-item">
+        <code class="cli-code"><span class="p">$ </span>curl sh.vauntlek.cc/ip?json<span class="c"># JSON</span></code>
+        <button type="button" class="cli-copy" data-cmd="curl sh.vauntlek.cc/ip?json">复制</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 常用站点分流出口测试 -->
+  <section class="card ripple-surface">
+    <div class="card-head">
+      <h2><span class="n">02</span>常用站点分流出口测试</h2>
+      <button type="button" class="sub-btn" id="retest-split">重测分流</button>
+    </div>
+    <div class="summary-bar" id="split-summary">
+      <span class="summary-title">分流出口汇总</span>
+      <span class="empty-hint" style="margin:0">正在探测各站点出口…</span>
+    </div>
+    <div class="cat-groups" id="split-groups"></div>
+  </section>
+
+  <!-- 4. 网络连通性延迟点阵 -->
+  <section class="card ripple-surface">
+    <div class="card-head">
+      <h2><span class="n">03</span>网络连通性延迟点阵</h2>
+      <button type="button" class="sub-btn" id="retest-lat">重测延迟</button>
+    </div>
+    <div class="lat-grid" id="lat-grid"></div>
+  </section>
+
+  <!-- 5. 工具双卡: 任意 IP 详情查询 + WebRTC 泄露检测 -->
+  <div class="tools-grid">
+    <section class="card ripple-surface" id="lookup-card">
+      <div class="card-head">
+        <h2><span class="n">04</span>任意 IP 详情查询</h2>
+      </div>
+      <form class="lookup-form" id="lookup-form">
+        <input type="text" id="lookup-input" placeholder="输入 IPv4 或 IPv6，如 1.1.1.1" spellcheck="false" autocomplete="off">
+        <button type="submit" class="primary-btn" id="lookup-btn">查询</button>
+      </form>
+      <div id="lookup-result">
+        <p class="empty-hint">输入任意公网 IP，或点击上方任意出口 IP 直接查询归属、ASN、网络类型与风险画像。</p>
+      </div>
+    </section>
+
+    <section class="card ripple-surface">
+      <div class="card-head">
+        <h2><span class="n">05</span>WebRTC 泄露检测</h2>
+        <button type="button" class="sub-btn" id="retest-rtc">重新检测</button>
+      </div>
+      <div class="rtc-status" id="rtc-status">检测中…</div>
+      <div class="rtc-group">
+        <h4>公网 STUN 反射 IP</h4>
+        <div class="rtc-list" id="rtc-public"><span class="empty-hint" style="margin:0">收集 ICE 候选中…</span></div>
+      </div>
+      <div class="rtc-group">
+        <h4>本地 / mDNS 候选</h4>
+        <div class="rtc-list" id="rtc-local"><span class="empty-hint" style="margin:0">-</span></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <a href="/">sh.vauntlek.cc</a>
+  <span>所有探测均在浏览器本地发起，页面不记录你的 IP</span>
+</footer>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var state = {
+    hideIp: false,
+    slots: { cn: '', v4: '', v6: '', cf: '' },
+    ipCache: {},
+    inFlight: {},
+    splitResults: {}
+  };
+
+  /* ── IP 脱敏与格式化 ── */
+  function maskIp(ip) {
+    if (!ip) return '';
+    if (!state.hideIp) return ip;
+    if (ip.indexOf(':') > -1) {
+      var parts = ip.split(':');
+      var head = parts.slice(0, 2).filter(Boolean).join(':');
+      return (head || '::') + ':*';
+    }
+    var seg = ip.split('.');
+    if (seg.length === 4) return seg[0] + '.' + seg[1] + '.*.*';
+    return ip;
+  }
+
+  function setIpEl(el, ip) {
+    if (!el) return;
+    el.dataset.ip = ip || '';
+    el.textContent = ip ? maskIp(ip) : '';
+    if (ip) el.title = state.hideIp ? '已隐藏（点击查询详情）' : ip;
+  }
+
+  function refreshAllMasks() {
+    document.querySelectorAll('[data-ip]').forEach(function (el) {
+      var raw = el.dataset.ip;
+      if (!raw) return;
+      el.textContent = maskIp(raw);
+      el.title = state.hideIp ? '已隐藏' : raw;
+    });
+  }
+
+  var maskBtn = $('mask-toggle');
+  maskBtn.addEventListener('click', function () {
+    state.hideIp = !state.hideIp;
+    maskBtn.setAttribute('aria-pressed', state.hideIp ? 'true' : 'false');
+    refreshAllMasks();
+  });
+
+  /* ── 国旗 Emoji & 通用工具 ── */
+  function flagEmoji(cc) {
+    if (!cc || cc.length !== 2) return '';
+    var up = cc.toUpperCase();
+    return String.fromCodePoint(0x1F1E6 + up.charCodeAt(0) - 65, 0x1F1E6 + up.charCodeAt(1) - 65);
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function copyText(text, btn, doneLabel) {
+    if (!text) return;
+    var ok = function () {
+      btn.classList.add('ok');
+      var old = btn.textContent;
+      if (doneLabel) btn.textContent = doneLabel;
+      setTimeout(function () {
+        btn.classList.remove('ok');
+        if (doneLabel) btn.textContent = old;
+      }, 1400);
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(ok).catch(function () {});
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); ok(); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+  }
+
+  function fetchWithTimeout(url, opts, ms) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, ms || 5000);
+    var init = Object.assign({ cache: 'no-store', signal: ctrl.signal }, opts || {});
+    return fetch(url, init).finally(function () { clearTimeout(timer); });
+  }
+
+  function isValidIp(s) {
+    if (!s || typeof s !== 'string') return false;
+    var v = s.trim();
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(v)) {
+      return v.split('.').every(function (n) { return +n >= 0 && +n <= 255; });
+    }
+    return /^[0-9a-fA-F:]+$/.test(v) && v.indexOf(':') > -1 && v.length >= 3 && v.length <= 45;
+  }
+
+  function cacheKeyForIp(ip) {
+    if (ip.indexOf('.') > -1) {
+      var p = ip.split('.');
+      return p[0] + '.' + p[1] + '.' + p[2] + '.0/24';
+    }
+    return ip.toLowerCase();
+  }
+
+  function enrichIp(ip, exact) {
+    if (!isValidIp(ip)) return Promise.resolve(null);
+    var key = exact ? ip.toLowerCase() : cacheKeyForIp(ip);
+    if (state.ipCache[key]) return Promise.resolve(state.ipCache[key]);
+    if (state.inFlight[key]) return state.inFlight[key];
+    var p = fetchWithTimeout('/api/ip/' + encodeURIComponent(ip), {}, 7000)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (data && data.ip) {
+          state.ipCache[key] = data;
+          state.ipCache[ip.toLowerCase()] = data;
+        }
+        return data;
+      })
+      .catch(function () { return null; })
+      .finally(function () { delete state.inFlight[key]; });
+    state.inFlight[key] = p;
+    return p;
+  }
+
+  function formatLoc(d) {
+    if (!d) return '';
+    var parts = [];
+    var flag = flagEmoji(d.country);
+    var country = d.country_name || d.country || '';
+    if (flag || country) parts.push((flag ? flag + ' ' : '') + country);
+    if (d.region && d.region !== country) parts.push(d.region);
+    if (d.city && d.city !== d.region) parts.push(d.city);
+    return parts.join(' · ');
+  }
+
+  function riskBadgeHtml(level) {
+    if (level === 'low') return '<span class="badge ok">低风险</span>';
+    if (level === 'medium') return '<span class="badge warn">中等风险</span>';
+    if (level === 'high') return '<span class="badge bad">高风险</span>';
+    return '';
+  }
+
+  /* ── 1. Hero: CF Edge + 国内直连 + IPv4 + IPv6 ── */
+  function loadCfEdge() {
+    fetchWithTimeout('/api/ip', {}, 5000)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !d.ip) { $('cf-ip').textContent = '获取失败'; return; }
+        state.slots.cf = d.ip;
+        setIpEl($('cf-ip'), d.ip);
+        $('cf-colo').textContent = d.colo || '-';
+        $('cf-proto').textContent = d.httpProtocol || '-';
+        $('cf-tls').textContent = d.tlsVersion || '-';
+      })
+      .catch(function () { $('cf-ip').textContent = '请求失败'; });
+  }
+
+  function renderSlot(slot, ip, extraNote) {
+    var ipEl = $('ip-' + slot), metaEl = $('meta-' + slot), asnEl = $('asn-' + slot),
+        badgesEl = $('badges-' + slot), dotEl = $('dot-' + slot),
+        copyBtn = document.querySelector('[data-copy-slot="' + slot + '"]');
+    state.slots[slot] = ip || '';
+    if (!ip) {
+      ipEl.className = 'exit-ip muted';
+      ipEl.removeAttribute('data-ip');
+      ipEl.textContent = slot === 'v6' ? '未检测到 IPv6' : '检测失败';
+      metaEl.textContent = extraNote || (slot === 'v6' ? '当前网络无 IPv6 出口' : '请求超时或被拦截');
+      asnEl.textContent = '';
+      badgesEl.innerHTML = '';
+      dotEl.className = 'exit-dot muted';
+      if (copyBtn) copyBtn.hidden = true;
+      return;
+    }
+    ipEl.className = 'exit-ip';
+    setIpEl(ipEl, ip);
+    dotEl.className = 'exit-dot ok';
+    if (copyBtn) copyBtn.hidden = false;
+    metaEl.textContent = '正在查询归属信息…';
+    enrichIp(ip, true).then(function (d) {
+      if (!d) {
+        metaEl.textContent = extraNote || '归属查询暂不可用';
+        return;
+      }
+      metaEl.textContent = formatLoc(d) || '未知地区';
+      asnEl.textContent = (d.asn ? 'AS' + String(d.asn).replace(/^AS/i, '') + ' · ' : '') + (d.org || d.isp || '');
+      var html = '';
+      if (d.type_label && d.type !== 'unknown' && d.type_label !== '未知') html += '<span class="badge accent">' + esc(d.type_label) + '</span>';
+      html += riskBadgeHtml(d.risk_level);
+      if (extraNote) html += '<span class="badge warn" title="' + esc(extraNote) + '">' + esc(extraNote) + '</span>';
+      badgesEl.innerHTML = html;
+    });
+  }
+
+  function extractIpFromText(txt) {
+    if (!txt) return '';
+    var m = txt.match(/\b((?:\d{1,3}\.){3}\d{1,3})\b/);
+    return (m && isValidIp(m[1])) ? m[1] : '';
+  }
+
+  function loadDomestic() {
+    var probes = [
+      fetchWithTimeout('https://2026.ip138.com/', {}, 4500).then(function (r) { return r.text(); }).then(extractIpFromText).catch(function () { return ''; }),
+      fetchWithTimeout('https://my.ip.cn/', {}, 4500).then(function (r) { return r.text(); }).then(extractIpFromText).catch(function () { return ''; }),
+      fetchWithTimeout('https://myip.ipip.net/json', {}, 4500).then(function (r) { return r.json(); }).then(function (j) { return (j && j.data && isValidIp(j.data.ip)) ? j.data.ip : ''; }).catch(function () { return ''; })
+    ];
+    Promise.all(probes).then(function (ips) {
+      var found = ips.filter(Boolean);
+      if (!found.length) { renderSlot('cn', ''); return; }
+      var uniq = [];
+      found.forEach(function (x) { if (uniq.indexOf(x) < 0) uniq.push(x); });
+      var note = uniq.length > 1 ? ('多出口 · 另见 ' + uniq[1]) : '';
+      renderSlot('cn', uniq[0], note);
+    });
+  }
+
+  function loadV4() {
+    fetchWithTimeout('https://api.ipify.org?format=json', {}, 4500)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { return (j && isValidIp(j.ip)) ? j.ip : ''; })
+      .catch(function () { return ''; })
+      .then(function (ip) {
+        if (ip) return ip;
+        return fetchWithTimeout('https://ipv4.icanhazip.com', {}, 4500)
+          .then(function (r) { return r.ok ? r.text() : ''; })
+          .then(function (t) { var v = t.trim(); return isValidIp(v) ? v : ''; })
+          .catch(function () { return ''; });
+      })
+      .then(function (ip) { renderSlot('v4', ip); });
+  }
+
+  function loadV6() {
+    fetchWithTimeout('https://api6.ipify.org?format=json', {}, 3500)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { return (j && j.ip && j.ip.indexOf(':') > -1 && isValidIp(j.ip)) ? j.ip : ''; })
+      .catch(function () { return ''; })
+      .then(function (ip) {
+        if (ip) return ip;
+        return fetchWithTimeout('https://ipv6.icanhazip.com', {}, 3500)
+          .then(function (r) { return r.ok ? r.text() : ''; })
+          .then(function (t) { var v = t.trim(); return (v.indexOf(':') > -1 && isValidIp(v)) ? v : ''; })
+          .catch(function () { return ''; });
+      })
+      .then(function (ip) { renderSlot('v6', ip); });
+  }
+
+  document.querySelectorAll('[data-copy-slot]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var ip = state.slots[btn.dataset.copySlot];
+      if (ip) copyText(ip, btn);
+    });
+  });
+
+  ['cn', 'v4', 'v6'].forEach(function (slot) {
+    $('ip-' + slot).addEventListener('click', function () {
+      var ip = state.slots[slot];
+      if (ip) triggerLookup(ip);
+    });
+  });
+
+  /* ── 2. 终端快捷命令复制 ── */
+  document.querySelectorAll('.cli-copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      copyText(btn.dataset.cmd, btn, '已复制');
+    });
+  });
+
+  /* ── 3. 常用站点分流出口测试 ── */
+  var SPLIT_CATS = [
+    {
+      title: '国内',
+      sites: [
+        { id: 'netease', name: '网易', domain: 'nosdn.127.net', type: 'head', url: 'https://necaptcha.nosdn.127.net/ab7f4275c1744aa28e0a8f3a1c58c532.png', header: 'cdn-user-ip' },
+        { id: 'bytedance', name: '字节跳动', domain: 'byte-test.com', type: 'head', url: 'https://perfops.byte-test.com/500b-bench.jpg', header: 'x-request-ip' }
+      ]
+    },
+    {
+      title: 'AI',
+      sites: [
+        { id: 'chatgpt', name: 'ChatGPT', domain: 'chatgpt.com', type: 'cf' },
+        { id: 'claude', name: 'Claude', domain: 'claude.ai', type: 'cf' },
+        { id: 'grok', name: 'Grok', domain: 'grok.com', type: 'cf' },
+        { id: 'perplexity', name: 'Perplexity', domain: 'www.perplexity.ai', type: 'cf' }
+      ]
+    },
+    {
+      title: '社交 / 社区',
+      sites: [
+        { id: 'x', name: 'X', domain: 'x.com', type: 'cf' },
+        { id: 'notion', name: 'Notion', domain: 'www.notion.so', type: 'cf' },
+        { id: 'medium', name: 'Medium', domain: 'medium.com', type: 'cf' },
+        { id: 'v2ex', name: 'V2EX', domain: 'v2ex.com', type: 'cf' }
+      ]
+    },
+    {
+      title: '开发 / 工具',
+      sites: [
+        { id: 'cf', name: 'Cloudflare', domain: '1.1.1.1', type: 'cf' },
+        { id: 'npm', name: 'NPM', domain: 'www.npmjs.com', type: 'cf' },
+        { id: 'gitlab', name: 'GitLab', domain: 'gitlab.com', type: 'cf' },
+        { id: 'docker', name: 'Docker Hub', domain: 'hub.docker.com', type: 'cf' }
+      ]
+    }
+  ];
+
+  function buildSplitDom() {
+    var wrap = $('split-groups');
+    wrap.innerHTML = '';
+    SPLIT_CATS.forEach(function (cat) {
+      var g = document.createElement('div');
+      g.className = 'cat-group';
+      g.innerHTML = '<h3>' + esc(cat.title) + '</h3>';
+      var grid = document.createElement('div');
+      grid.className = 'site-grid';
+      cat.sites.forEach(function (s) {
+        var el = document.createElement('div');
+        el.className = 'site-item';
+        el.innerHTML =
+          '<div class="site-head"><span class="site-name">' + esc(s.name) + '</span><span class="site-dom">' + esc(s.domain) + '</span></div>' +
+          '<div class="site-ip muted" id="sip-' + s.id + '">检测中…</div>' +
+          '<div class="site-loc" id="sloc-' + s.id + '"></div>';
+        grid.appendChild(el);
+      });
+      g.appendChild(grid);
+      wrap.appendChild(g);
+    });
+  }
+
+  function renderSplitSummary() {
+    var bar = $('split-summary');
+    var counts = {};
+    Object.keys(state.splitResults).forEach(function (id) {
+      var item = state.splitResults[id];
+      if (!item || !item.ip) return;
+      if (!counts[item.ip]) counts[item.ip] = { ip: item.ip, count: 0, loc: item.loc || '' };
+      counts[item.ip].count++;
+      if (item.loc && !counts[item.ip].loc) counts[item.ip].loc = item.loc;
+    });
+    var list = Object.keys(counts).map(function (k) { return counts[k]; }).sort(function (a, b) { return b.count - a.count; });
+    bar.innerHTML = '<span class="summary-title">分流出口汇总</span>';
+    if (!list.length) {
+      bar.innerHTML += '<span class="empty-hint" style="margin:0">暂无可用出口结果</span>';
+      return;
+    }
+    list.forEach(function (it) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ip-pill';
+      var ipSpan = document.createElement('span');
+      setIpEl(ipSpan, it.ip);
+      btn.appendChild(ipSpan);
+      if (it.loc) {
+        var locSpan = document.createElement('span');
+        locSpan.className = 'loc';
+        locSpan.textContent = it.loc;
+        btn.appendChild(locSpan);
+      }
+      var cntSpan = document.createElement('span');
+      cntSpan.className = 'cnt';
+      cntSpan.textContent = it.count;
+      btn.appendChild(cntSpan);
+      btn.addEventListener('click', function () { triggerLookup(it.ip); });
+      bar.appendChild(btn);
+    });
+  }
+
+  function probeSiteOnce(s) {
+    if (s.type === 'head') {
+      return fetchWithTimeout(s.url, { method: 'HEAD' }, 5000).then(function (r) {
+        var ip = (r.headers.get(s.header) || '').split(',')[0].trim();
+        return isValidIp(ip) ? ip : '';
+      });
+    }
+    return fetchWithTimeout('https://' + s.domain + '/cdn-cgi/trace', {}, 5000)
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (txt) {
+        var m = txt.match(/^ip=(.+)$/m);
+        var ip = m ? m[1].trim() : '';
+        return isValidIp(ip) ? ip : '';
+      });
+  }
+
+  function probeSite(s) {
+    return probeSiteOnce(s).catch(function () { return ''; }).then(function (ip) {
+      if (ip) return ip;
+      return probeSiteOnce(s).catch(function () { return ''; });
+    });
+  }
+
+  function runSplitTests() {
+    state.splitResults = {};
+    buildSplitDom();
+    $('split-summary').innerHTML = '<span class="summary-title">分流出口汇总</span><span class="empty-hint" style="margin:0">正在探测各站点出口…</span>';
+    var queue = [];
+    SPLIT_CATS.forEach(function (c) { c.sites.forEach(function (s) { queue.push(s); }); });
+    var idx = 0, concurrency = 6;
+
+    function worker() {
+      if (idx >= queue.length) return Promise.resolve();
+      var s = queue[idx++];
+      return probeSite(s).then(function (ip) {
+        var ipEl = $('sip-' + s.id), locEl = $('sloc-' + s.id);
+        if (!ip) {
+          ipEl.className = 'site-ip err';
+          ipEl.textContent = '不可达 / 被拦截';
+          return;
+        }
+        ipEl.className = 'site-ip';
+        setIpEl(ipEl, ip);
+        ipEl.onclick = function () { triggerLookup(ip); };
+        state.splitResults[s.id] = { ip: ip, loc: '' };
+        renderSplitSummary();
+        return enrichIp(ip, false).then(function (d) {
+          var loc = formatLoc(d);
+          if (loc) {
+            locEl.textContent = loc;
+            state.splitResults[s.id].loc = loc;
+            renderSplitSummary();
+          }
+        });
+      }).then(worker);
+    }
+
+    var workers = [];
+    for (var i = 0; i < concurrency; i++) workers.push(worker());
+    Promise.all(workers).then(renderSplitSummary);
+  }
+
+  /* ── 4. 网络连通性延迟点阵 ── */
+  var LAT_TARGETS = [
+    { id: 'byte', name: '字节跳动', tag: '国内', url: 'https://perfops.byte-test.com/500b-bench.jpg' },
+    { id: 'taobao', name: '淘宝', tag: '国内', url: 'https://www.taobao.com/favicon.ico' },
+    { id: 'wechat', name: '微信', tag: '国内', url: 'https://res.wx.qq.com/a/wx_fed/assets/res/NTI4MWU5.ico' },
+    { id: 'github', name: 'GitHub', tag: '国际', url: 'https://github.com/generate_204' },
+    { id: 'cf', name: 'Cloudflare', tag: '国际', url: 'https://1.1.1.1/cdn-cgi/trace' },
+    { id: 'youtube', name: 'YouTube', tag: '国际', url: 'https://www.youtube.com/generate_204' }
+  ];
+
+  function buildLatDom() {
+    var grid = $('lat-grid');
+    grid.innerHTML = '';
+    LAT_TARGETS.forEach(function (t) {
+      var row = document.createElement('div');
+      row.className = 'lat-row';
+      var dotsHtml = '';
+      for (var i = 0; i < 8; i++) dotsHtml += '<span class="lat-dot" id="ld-' + t.id + '-' + i + '" title="等待探测"></span>';
+      row.innerHTML =
+        '<div class="lat-info"><div class="lat-name">' + esc(t.name) + '<span class="lat-tag">' + esc(t.tag) + '</span></div></div>' +
+        '<div class="lat-dots">' + dotsHtml + '<span class="lat-ms muted" id="lm-' + t.id + '">…</span></div>';
+      grid.appendChild(row);
+    });
+  }
+
+  function pingOnce(url) {
+    var t0 = performance.now();
+    var sep = url.indexOf('?') > -1 ? '&' : '?';
+    return fetchWithTimeout(url + sep + '_t=' + Date.now() + Math.random(), { mode: 'no-cors' }, 2500)
+      .then(function () { return Math.max(1, Math.round(performance.now() - t0)); })
+      .catch(function () { return -1; });
+  }
+
+  function runLatencyTests() {
+    buildLatDom();
+    LAT_TARGETS.forEach(function (t) {
+      var samples = [];
+      // 1 次隐藏预热 + 8 次测量
+      pingOnce(t.url).then(function () {
+        var chain = Promise.resolve();
+        for (var i = 0; i < 8; i++) {
+          (function (idx) {
+            chain = chain.then(function () {
+              return pingOnce(t.url).then(function (ms) {
+                var dot = $('ld-' + t.id + '-' + idx);
+                if (!dot) return;
+                if (ms < 0) {
+                  dot.className = 'lat-dot fail';
+                  dot.title = '第 ' + (idx + 1) + ' 次：超时';
+                } else {
+                  samples.push(ms);
+                  dot.className = 'lat-dot ' + (ms < 100 ? 'fast' : (ms < 350 ? 'mid' : 'slow'));
+                  dot.title = '第 ' + (idx + 1) + ' 次：' + ms + ' ms';
+                }
+                var msEl = $('lm-' + t.id);
+                if (samples.length) {
+                  var sorted = samples.slice().sort(function (a, b) { return a - b; });
+                  var med = sorted[Math.floor(sorted.length / 2)];
+                  msEl.className = 'lat-ms';
+                  msEl.textContent = med + ' ms';
+                } else if (idx === 7) {
+                  msEl.className = 'lat-ms muted';
+                  msEl.textContent = '超时';
+                }
+              });
+            });
+          })(i);
+        }
+      });
+    });
+  }
+
+  /* ── 5a. 任意 IP 详情查询 ── */
+  function triggerLookup(ip) {
+    var input = $('lookup-input');
+    input.value = ip;
+    runLookup(ip);
+    $('lookup-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function runLookup(raw) {
+    var target = (raw || '').trim();
+    var out = $('lookup-result');
+    if (!isValidIp(target)) {
+      out.innerHTML = '<p class="err-text">请输入合法的 IPv4 或 IPv6 地址。</p>';
+      return;
+    }
+    out.innerHTML = '<p class="empty-hint">正在查询…</p>';
+    enrichIp(target, true).then(function (d) {
+      if (!d || d.error) {
+        out.innerHTML = '<p class="err-text">查询失败，请检查 IP 格式或稍后重试。</p>';
+        return;
+      }
+      var flags = d.flags || {};
+      var flagMap = [
+        ['vpn', 'VPN', 'warn'], ['proxy', '代理', 'warn'], ['tor', 'Tor', 'bad'],
+        ['datacenter', '机房', ''], ['residential', '住宅', 'ok'], ['mobile', '移动网络', 'accent'],
+        ['crawler', '爬虫', 'warn'], ['abuser', '滥用记录', 'bad'], ['bogon', '保留地址', '']
+      ];
+      var flagHtml = '';
+      flagMap.forEach(function (f) {
+        if (flags[f[0]]) flagHtml += '<span class="badge ' + f[2] + '">' + f[1] + '</span>';
+      });
+      if (!flagHtml) {
+        if (d.risk_level === 'low') flagHtml = '<span class="badge ok">无异常标记</span>';
+        else flagHtml = '<span class="badge">无风控数据</span>';
+      }
+
+      var hasKnownType = d.type_label && d.type !== 'unknown' && d.type_label !== '未知';
+      var asnStr = (d.asn ? 'AS' + String(d.asn).replace(/^AS/i, '') + ' · ' : '') + (d.org || d.isp || '-');
+      out.innerHTML =
+        '<div class="badges" style="margin-bottom:10px">' +
+          (hasKnownType ? '<span class="badge accent">' + esc(d.type_label) + '</span>' : '') +
+          riskBadgeHtml(d.risk_level) +
+          (d.abuser_score != null ? '<span class="badge mono">Abuser: ' + esc(d.abuser_score) + '</span>' : '') +
+        '</div>' +
+        '<dl class="kv">' +
+          '<dt>IP 地址</dt><dd><span id="lookup-ip-val" data-ip="' + esc(d.ip) + '">' + esc(maskIp(d.ip)) + '</span></dd>' +
+          '<dt>地理位置</dt><dd class="sans">' + esc(formatLoc(d) || '-') + '</dd>' +
+          '<dt>ASN / 组织</dt><dd>' + esc(asnStr) + '</dd>' +
+          '<dt>时区</dt><dd>' + esc(d.timezone || '-') + '</dd>' +
+          '<dt>画像标记</dt><dd class="sans"><div class="badges" style="margin:0">' + flagHtml + '</div></dd>' +
+        '</dl>';
+    });
+  }
+
+  $('lookup-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    runLookup($('lookup-input').value);
+  });
+
+  /* ── 5b. WebRTC 泄露检测 ── */
+  function isPrivateIp(ip) {
+    if (ip.indexOf(':') > -1) return /^(fe80:|fc|fd|::1$)/i.test(ip);
+    return /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+  }
+
+  function runWebRtcTest() {
+    var statusEl = $('rtc-status'), pubEl = $('rtc-public'), locEl = $('rtc-local');
+    statusEl.className = 'rtc-status';
+    statusEl.textContent = '正在通过 STUN 收集 ICE 候选…';
+    pubEl.innerHTML = '<span class="empty-hint" style="margin:0">检测中…</span>';
+    locEl.innerHTML = '<span class="empty-hint" style="margin:0">-</span>';
+
+    var RTCPC = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
+    if (!RTCPC) {
+      statusEl.className = 'rtc-status ok';
+      statusEl.textContent = '浏览器已禁用 WebRTC（无泄露风险）';
+      pubEl.innerHTML = '<span class="empty-hint" style="margin:0">无</span>';
+      return;
+    }
+
+    var pc;
+    try {
+      pc = new RTCPC({
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' }
+        ]
+      });
+    } catch (e) {
+      statusEl.className = 'rtc-status ok';
+      statusEl.textContent = 'WebRTC 已被策略阻止（无泄露风险）';
+      pubEl.innerHTML = '<span class="empty-hint" style="margin:0">无</span>';
+      return;
+    }
+
+    var pubSet = {}, locSet = {}, done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      try { pc.close(); } catch (e) {}
+      var pubs = Object.keys(pubSet), locs = Object.keys(locSet);
+      pubEl.innerHTML = '';
+      locEl.innerHTML = '';
+      if (!pubs.length) {
+        pubEl.innerHTML = '<span class="empty-hint" style="margin:0">未暴露公网 IP</span>';
+      } else {
+        pubs.forEach(function (ip) {
+          var s = document.createElement('span');
+          s.className = 'rtc-chip';
+          setIpEl(s, ip);
+          s.style.cursor = 'pointer';
+          s.onclick = function () { triggerLookup(ip); };
+          pubEl.appendChild(s);
+        });
+      }
+      if (!locs.length) {
+        locEl.innerHTML = '<span class="empty-hint" style="margin:0">无</span>';
+      } else {
+        locs.forEach(function (v) {
+          var s = document.createElement('span');
+          s.className = 'rtc-chip';
+          s.textContent = v;
+          locEl.appendChild(s);
+        });
+      }
+
+      if (!pubs.length) {
+        statusEl.className = 'rtc-status ok';
+        statusEl.textContent = '未检测到公网 WebRTC IP（安全）';
+      } else {
+        var knownExit = [state.slots.v4, state.slots.v6, state.slots.cf].filter(Boolean);
+        var leak = knownExit.length > 0 && pubs.some(function (ip) { return knownExit.indexOf(ip) < 0; });
+        if (leak) {
+          statusEl.className = 'rtc-status bad';
+          statusEl.textContent = '检测到与当前代理出口不一致的公网 IP，存在 WebRTC 泄露风险';
+        } else {
+          statusEl.className = 'rtc-status warn';
+          statusEl.textContent = '暴露了 ' + pubs.length + ' 个公网 IP（与当前出口一致）';
+        }
+      }
+    }
+
+    var timer = setTimeout(finish, 4000);
+    pc.onicecandidate = function (e) {
+      if (!e || !e.candidate) { clearTimeout(timer); finish(); return; }
+      var c = e.candidate.candidate || '';
+      var parts = c.split(' ');
+      var addr = parts[4];
+      if (!addr) return;
+      if (/\.local$/i.test(addr)) {
+        locSet[addr] = true;
+      } else if (isValidIp(addr)) {
+        if (isPrivateIp(addr)) locSet[addr] = true;
+        else pubSet[addr] = true;
+      }
+    };
+    try {
+      pc.createDataChannel('probe');
+      pc.createOffer().then(function (offer) { return pc.setLocalDescription(offer); }).catch(function () { clearTimeout(timer); finish(); });
+    } catch (e) {
+      clearTimeout(timer); finish();
+    }
+  }
+
+  /* ── 绑定按钮与启动 ── */
+  function runHero() { loadCfEdge(); loadDomestic(); loadV4(); loadV6(); }
+  $('retest-all').addEventListener('click', runHero);
+  $('retest-split').addEventListener('click', runSplitTests);
+  $('retest-lat').addEventListener('click', runLatencyTests);
+  $('retest-rtc').addEventListener('click', runWebRtcTest);
+
+  runHero();
+  runSplitTests();
+  runLatencyTests();
+  setTimeout(runWebRtcTest, 600);
+
+  /* ── 主题切换 ── */
+  var root = document.documentElement, themeBtns = document.querySelectorAll('[data-theme-set]');
+  var metas = document.querySelectorAll('meta[name="theme-color"]');
+  var applyTheme = function (t) {
+    if (t === 'dark' || t === 'light') root.dataset.theme = t; else delete root.dataset.theme;
+    themeBtns.forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.themeSet === (root.dataset.theme || 'system') ? 'true' : 'false'); });
+    metas.forEach(function (m) {
+      if (!m.dataset.media) m.dataset.media = m.media;
+      m.media = root.dataset.theme ? (m.dataset.media.indexOf(root.dataset.theme) > -1 ? 'all' : 'not all') : m.dataset.media;
+    });
+  };
+  applyTheme(root.dataset.theme);
+  themeBtns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = b.dataset.themeSet; applyTheme(t);
+      try { if (t === 'system') localStorage.removeItem('theme'); else localStorage.setItem('theme', t); } catch (e) {}
+    });
+  });
+
+  /* ── 动态点阵背景 + 组件跨入波纹 ── */
+  var motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var scheme = window.matchMedia('(prefers-color-scheme: dark)');
+
+  function mountDotField() {
+    var canvas = document.querySelector('.dot-field');
+    var ctx = canvas && canvas.getContext('2d');
+    if (!canvas || !ctx) return { splash: function () {} };
+
+    var gap = 24, reach = 280;
+    var surfaceSel = '.ripple-surface';
+    var width = 0, height = 0, color = '#1e5f5a';
+    var raf = 0, resizeRaf = 0, lastMove = 0;
+    var pointerX = 0, pointerY = 0, targetX = 0, targetY = 0;
+    var presence = 0, presenceTarget = 0;
+    var splashes = [];
+
+    function paint(now) {
+      now = now || performance.now();
+      for (var i = splashes.length - 1; i >= 0; i--) {
+        var w = splashes[i];
+        var age = (now - w.start) / w.duration;
+        if (age >= 1) { splashes.splice(i, 1); continue; }
+        w.ring = w.radius * (1 - Math.pow(1 - age, 3));
+        w.fade = age < 0 ? 0 : Math.pow(1 - age, 2);
+        w.coreFade = age < 0 ? 0 : Math.max(0, 1 - age * 7);
+      }
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = color;
+      for (var y = gap / 2, row = 0; y < height; y += gap, row++) {
+        for (var x = gap / 2, col = 0; x < width; x += gap, col++) {
+          var dx = x - pointerX, dy = y - pointerY;
+          var strength = 0, nx = x, ny = y;
+          if (presence > 0 && dx * dx + dy * dy < reach * reach) {
+            var dist = Math.hypot(dx, dy);
+            strength = Math.pow(1 - dist / reach, 2) * presence;
+            if (dist > 0.001) {
+              nx += (dx / dist) * strength * 4.2;
+              ny += (dy / dist) * strength * 4.2;
+            }
+          }
+          var isMajor = (row % 5 === 0 && col % 5 === 0);
+          var alpha = (isMajor ? 0.28 : 0.17) + strength * 0.62;
+          var radius = (isMajor ? 1.3 : 1.0) + strength * 1.6;
+          for (var j = 0; j < splashes.length; j++) {
+            var sw = splashes[j];
+            if (sw.fade === 0) continue;
+            var wx = x - sw.x, wy = y - sw.y;
+            var wd = Math.hypot(wx, wy);
+            var main = Math.exp(-Math.pow((wd - sw.ring) / sw.band, 2));
+            var echo = Math.exp(-Math.pow((wd - sw.ring * 0.72) / (sw.band * 0.7), 2)) * 0.4;
+            var kick = (main + echo) * sw.fade;
+            var core = sw.coreFade === 0 ? 0 : Math.exp(-Math.pow(wd / (sw.band * 0.6), 2)) * sw.coreFade;
+            if (wd > 0.001) {
+              nx += (wx / wd) * kick * sw.amplitude;
+              ny += (wy / wd) * kick * sw.amplitude;
+            }
+            alpha += kick * 0.9 + core * 0.4;
+            radius += kick * 1.8 + core * 0.8;
+          }
+          ctx.globalAlpha = Math.min(1, alpha);
+          ctx.beginPath();
+          ctx.arc(nx, ny, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function readColor() { color = getComputedStyle(canvas).color; }
+
+    function layout() {
+      if (document.hidden) return;
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      var pw = Math.round(width * dpr), ph = Math.round(height * dpr);
+      if (canvas.width !== pw) canvas.width = pw;
+      if (canvas.height !== ph) canvas.height = ph;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      readColor();
+      paint();
+    }
+
+    function animate(now) {
+      raf = 0;
+      if (document.hidden) return;
+      pointerX += (targetX - pointerX) * 0.18;
+      pointerY += (targetY - pointerY) * 0.18;
+      presence += (presenceTarget - presence) * 0.14;
+      paint(now);
+      if (now - lastMove < 1200 || Math.abs(presenceTarget - presence) > 0.01 || splashes.length > 0) {
+        raf = requestAnimationFrame(animate);
+      }
+    }
+
+    function start() {
+      if (document.hidden) return;
+      if (motion.matches) { paint(); return; }
+      lastMove = performance.now();
+      if (!raf) raf = requestAnimationFrame(animate);
+    }
+
+    function splash(x, y, strength) {
+      if (motion.matches || document.hidden) return;
+      var weight = Math.min(1, Math.max(0, strength == null ? 0.5 : strength));
+      var radius = 48 + weight * 160;
+      splashes.push({
+        x: x, y: y, start: performance.now(),
+        duration: 640 + weight * 360,
+        radius: radius,
+        amplitude: 7 + weight * 16,
+        band: 16 + radius * 0.13,
+        ring: 0, fade: 1, coreFade: 1
+      });
+      start();
+    }
+
+    window.addEventListener('pointermove', function (e) {
+      var over = e.target instanceof Element && e.target.closest(surfaceSel) !== null;
+      if (over) {
+        if (presenceTarget !== 0) { presenceTarget = 0; start(); }
+        return;
+      }
+      targetX = e.clientX;
+      targetY = e.clientY;
+      if (presence < 0.01) { pointerX = targetX; pointerY = targetY; }
+      presenceTarget = 1;
+      start();
+    }, { passive: true });
+
+    var leave = function () { presenceTarget = 0; start(); };
+    document.addEventListener('pointerleave', leave);
+    window.addEventListener('blur', leave);
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        if (raf) cancelAnimationFrame(raf);
+        if (resizeRaf) cancelAnimationFrame(resizeRaf);
+        raf = 0; resizeRaf = 0;
+        canvas.width = 0; canvas.height = 0;
+      } else {
+        layout();
+        if (Math.abs(presenceTarget - presence) > 0.01 || splashes.length > 0) start();
+      }
+    });
+
+    window.addEventListener('resize', function () {
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(function () {
+        resizeRaf = 0;
+        layout();
+        if (presence > 0.01 || splashes.length > 0) start();
+      });
+    }, { passive: true });
+
+    new MutationObserver(function () { readColor(); paint(); }).observe(document.documentElement, {
+      attributes: true, attributeFilter: ['data-theme']
+    });
+    scheme.addEventListener('change', function () { readColor(); paint(); });
+    motion.addEventListener('change', function () {
+      if (motion.matches) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0; presence = 0; presenceTarget = 0; splashes = [];
+        paint();
+      }
+    });
+
+    layout();
+    return { splash: splash };
+  }
+
+  function entryAngle(rect, x, y) {
+    var a = Math.atan2(y - (rect.top + rect.height / 2), x - (rect.left + rect.width / 2)) * 180 / Math.PI + 90;
+    return (a + 360) % 360;
+  }
+  function oppositePoint(rect, startDeg) {
+    var a = (startDeg + 180) * Math.PI / 180;
+    var dx = Math.sin(a), dy = -Math.cos(a);
+    var scale = Math.min(
+      Math.abs(dx) < 1e-6 ? Infinity : rect.width / 2 / Math.abs(dx),
+      Math.abs(dy) < 1e-6 ? Infinity : rect.height / 2 / Math.abs(dy)
+    );
+    return {
+      x: rect.left + rect.width / 2 + dx * scale,
+      y: rect.top + rect.height / 2 + dy * scale
+    };
+  }
+  function mountCardRipples(splash) {
+    var RIPPLE_MS = 900, CONVERGE_RATIO = 0.78, SPEED_WINDOW = 160;
+    var lastX = 0, lastY = 0, lastAt = 0, speed = 0;
+    window.addEventListener('pointermove', function (e) {
+      var now = performance.now(), dt = now - lastAt;
+      if (lastAt && dt > 0 && dt < 120) {
+        var cur = Math.hypot(e.clientX - lastX, e.clientY - lastY) / dt;
+        speed = speed ? speed * 0.65 + cur * 0.35 : cur;
+      } else speed = 0;
+      lastX = e.clientX; lastY = e.clientY; lastAt = now;
+    }, { passive: true });
+
+    document.querySelectorAll('.ripple-surface').forEach(function (card) {
+      var meetTimer = 0;
+      card.addEventListener('pointerenter', function (e) {
+        if (motion.matches) return;
+        var now = performance.now();
+        var entrySpeed = now - lastAt < SPEED_WINDOW ? speed : 0;
+        var weight = Math.min(1, 0.25 + entrySpeed / 2.5);
+        var rect = card.getBoundingClientRect();
+        var startDeg = entryAngle(rect, e.clientX, e.clientY);
+        var meet = oppositePoint(rect, startDeg);
+
+        card.style.setProperty('--ripple-start', startDeg + 'deg');
+        if (card.classList.contains('is-rippling')) {
+          card.classList.remove('is-rippling');
+          void card.offsetWidth;
+        }
+        card.classList.add('is-rippling');
+
+        splash(e.clientX, e.clientY, weight * 0.8);
+        clearTimeout(meetTimer);
+        meetTimer = setTimeout(function () {
+          splash(meet.x, meet.y, weight);
+        }, RIPPLE_MS * CONVERGE_RATIO);
+      });
+      card.addEventListener('animationend', function (e) {
+        if (e.animationName === 'card-ripple') card.classList.remove('is-rippling');
+      });
+    });
+  }
+
+  var dotField = mountDotField();
+  mountCardRipples(dotField.splash);
+})();
+</script>
+</body>
+</html>
