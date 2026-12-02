@@ -15,7 +15,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 - **SSH 加固** — 端口、公钥、禁用密码登录；变更未确认时自动回滚
 - **系统防护** — Fail2ban、UFW（按监听端口自动同步规则）、自动安全更新、sysctl 加固、BBR
 - **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要、3x-ui 代理用户滥用（扫描、BT / 邮件、共享、流量）；AI 巡检（受限公钥只能取只读摘要、滥用告警全文、按用户的访问日志统计）
-- **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、分流（[规则生成器](https://sh.vauntlek.cc/route)）
+- **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、[分流](#分流)
 - **Reality 目标网站** — VPS 在美西 / 日本 / 香港 / 新加坡时，从预设库（当地大学、本地企业官网，不走 CDN）测速，自动挑延迟最低的作默认值；sing-box 节点、3x-ui 通用
 - **3x-ui** — Reality 四种部署：自己的域名做伪装站 + 订阅；只借别人的网站、给分享链接；借别人的网站当节点 + 自己的域名发订阅；443 按 SNI 分流（自己的伪装站和借来的网站都在 443，只开 80 / 443）；拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿），规则库每天自动更新（Geodata Auto-Update）
 - **EasyTier** — 私有组网 / 中继
@@ -29,11 +29,40 @@ v nat            # 节点管理
 v nat --info     # 节点链接与客户端配置
 sb               # 同 v nat（部署节点后自动安装；sb --info 同 v nat --info）
 v --relay        # 设为中转
-v --route '…'    # 分流（命令在 sh.vauntlek.cc/route 生成）
+v --route '…'    # 添加分流规则组；不带参数打开分流菜单
 v --status       # 安全状态
 v --ufw-sync     # UFW 按监听端口放行，清掉没服务的端口
 v --help         # 全部参数
 ```
+
+## 分流
+
+在 [sh.vauntlek.cc/route](https://sh.vauntlek.cc/route) 勾选要分流的服务，复制生成的结果：
+
+- **sing-box（`v nat` 节点）** — 生成 `v --route` 命令，在服务器上运行后粘贴出口节点链接，或选 WARP / 直连 / 拦截
+- **3x-ui** — 生成 Xray 路由规则 JSON，粘贴到面板的 `routing.rules`
+
+可选的 geosite / geoip 按分类排好，每类最前面是 `category` 合集；默认什么都不勾。
+「节点测速 / 延迟测试」一类包含 FlClash、Bettbox、Clash、sing-box、v2rayN 的默认测速地址，勾上后客户端测出的是这个出口的延迟和速度。
+
+```sh
+v --route 'name:流媒体 geosite:netflix,disney geoip:jp suffix:example.com exit:warp'
+```
+
+| 写法 | 匹配 |
+|---|---|
+| `geosite:名称` | 社区规则集（SagerNet sing-geosite / v2fly） |
+| `geoip:国家代码` | 目标 IP 所在国家 |
+| `suffix:域名` | 域名及子域名 |
+| `domain:域名` | 完整域名 |
+| `keyword:词` | 域名包含该词 |
+| `ip:网段` | IP / CIDR |
+| `name:组名` | 规则组名称，菜单里显示 |
+| `exit:direct\|warp\|block` | 出口；不写则运行时粘贴节点链接 |
+
+可以添加多组，每组一个出口；没命中的流量走默认出站。
+sing-box 节点的 geosite / geoip 规则集每天 04:00（系统时区）自动更新，下载失败时沿用本机已有的版本；3x-ui 用面板自带的规则库。
+旧版的 `template:` 站点模板已下线，运行 `v` 时会自动从已有规则组里去掉。
 
 ## 支持系统
 
