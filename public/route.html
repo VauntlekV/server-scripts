@@ -16,10 +16,21 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Noto+Sans+SC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
 <style>
+@property --ripple-start {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
+@property --ripple-sweep {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
 :root {
   --bg: #f3f7f6;
   --paper: #ffffff;
-  --paper-glass: rgba(255, 255, 255, .84);
+  --paper-glass: rgba(255, 255, 255, .82);
   --surface: #ebf2f0;
   --ink: #0d1717;
   --soft: #485b59;
@@ -34,10 +45,10 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
   --accent-ring: rgba(13, 148, 136, .30);
   --ok: #059669;
   --bad: #dc2626;
-  --dot: rgba(15, 48, 46, .18);
-  --dot-major: rgba(13, 148, 136, .34);
-  --glow-a: rgba(20, 184, 166, .15);
-  --glow-b: rgba(14, 165, 233, .10);
+  --dot-field: #1e5f5a;
+  --orb-1: rgba(20, 184, 166, .16);
+  --orb-2: rgba(14, 165, 233, .11);
+  --orb-opacity: .72;
   --term: #0c1316;
   --term-bar: #121c20;
   --term-border: rgba(15, 36, 38, .18);
@@ -59,7 +70,7 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
     color-scheme: dark;
     --bg: #080d0f;
     --paper: #0f171a;
-    --paper-glass: rgba(15, 23, 26, .80);
+    --paper-glass: rgba(15, 23, 26, .78);
     --surface: #142024;
     --ink: #eaf3f2;
     --soft: #96adab;
@@ -74,10 +85,10 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
     --accent-ring: rgba(45, 212, 191, .34);
     --ok: #34d399;
     --bad: #f87171;
-    --dot: rgba(148, 214, 208, .15);
-    --dot-major: rgba(45, 212, 191, .36);
-    --glow-a: rgba(20, 184, 166, .14);
-    --glow-b: rgba(56, 189, 248, .08);
+    --dot-field: #76dfd3;
+    --orb-1: rgba(20, 184, 166, .20);
+    --orb-2: rgba(56, 189, 248, .12);
+    --orb-opacity: .66;
     --term: #060a0c;
     --term-bar: #0c1417;
     --term-border: rgba(45, 212, 191, .16);
@@ -89,7 +100,7 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
   color-scheme: dark;
   --bg: #080d0f;
   --paper: #0f171a;
-  --paper-glass: rgba(15, 23, 26, .80);
+  --paper-glass: rgba(15, 23, 26, .78);
   --surface: #142024;
   --ink: #eaf3f2;
   --soft: #96adab;
@@ -104,10 +115,10 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
   --accent-ring: rgba(45, 212, 191, .34);
   --ok: #34d399;
   --bad: #f87171;
-  --dot: rgba(148, 214, 208, .15);
-  --dot-major: rgba(45, 212, 191, .36);
-  --glow-a: rgba(20, 184, 166, .14);
-  --glow-b: rgba(56, 189, 248, .08);
+  --dot-field: #76dfd3;
+  --orb-1: rgba(20, 184, 166, .20);
+  --orb-2: rgba(56, 189, 248, .12);
+  --orb-opacity: .66;
   --term: #060a0c;
   --term-bar: #0c1417;
   --term-border: rgba(45, 212, 191, .16);
@@ -121,6 +132,7 @@ html { -webkit-text-size-adjust: 100%; }
 body {
   position: relative;
   margin: 0;
+  isolation: isolate;
   background-color: var(--bg);
   color: var(--ink);
   font: 15px/1.65 var(--sans);
@@ -130,28 +142,72 @@ body {
 body::before {
   content: "";
   position: fixed;
-  inset: 0;
+  inset: -25%;
   z-index: -2;
   pointer-events: none;
-  background-image:
-    radial-gradient(circle at 1px 1px, var(--dot-major) 1.45px, transparent 1.65px),
-    radial-gradient(circle at 1px 1px, var(--dot) 1.15px, transparent 1.35px);
-  background-size: 120px 120px, 24px 24px;
+  background:
+    radial-gradient(34% 40% at 18% 16%, var(--orb-1), transparent 70%),
+    radial-gradient(30% 34% at 84% 6%, var(--orb-2), transparent 72%),
+    radial-gradient(38% 38% at 64% 82%, var(--orb-1), transparent 72%);
+  filter: blur(80px);
+  opacity: var(--orb-opacity);
+  animation: orb-drift 28s ease-in-out infinite alternate;
 }
-body::after {
-  content: "";
+.dot-field {
   position: fixed;
   inset: 0;
   z-index: -1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: var(--dot-field);
   pointer-events: none;
-  background:
-    radial-gradient(72% 52% at 18% -6%, var(--glow-a), transparent 72%),
-    radial-gradient(56% 46% at 86% 6%, var(--glow-b), transparent 70%);
 }
 a { color: inherit; }
 ::selection { background: var(--accent); color: var(--accent-btn-fg); }
 
-.page { max-width: 1200px; margin: 0 auto; min-height: 100dvh; padding: 0 32px; display: flex; flex-direction: column; }
+.page { position: relative; z-index: 1; max-width: 1200px; margin: 0 auto; min-height: 100dvh; padding: 0 32px; display: flex; flex-direction: column; }
+
+/* ── 组件跨入边框双流光波纹 ── */
+.ripple-surface { position: relative; }
+.ripple-surface::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 3;
+  padding: 1.5px;
+  border-radius: inherit;
+  --ripple-core: 12deg;
+  background:
+    conic-gradient(
+      from calc(var(--ripple-start, 0deg) + var(--ripple-sweep, 0deg) - var(--ripple-core)),
+      transparent 0deg,
+      var(--accent) 4deg,
+      color-mix(in srgb, var(--accent) 72%, white) var(--ripple-core),
+      var(--accent) 19deg,
+      transparent 33deg,
+      transparent 360deg
+    ),
+    conic-gradient(
+      from calc(var(--ripple-start, 0deg) - var(--ripple-sweep, 0deg) - var(--ripple-core)),
+      transparent 0deg,
+      var(--accent) 4deg,
+      color-mix(in srgb, var(--accent) 72%, white) var(--ripple-core),
+      var(--accent) 19deg,
+      transparent 33deg,
+      transparent 360deg
+    );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  filter: drop-shadow(0 0 8px var(--accent));
+  opacity: 0;
+  pointer-events: none;
+}
+.ripple-surface.is-rippling::after {
+  animation: card-ripple 900ms ease-in-out both;
+}
 
 /* ── 顶栏 ── */
 .top { display: flex; align-items: center; justify-content: space-between; padding: 22px 0 0; }
@@ -168,7 +224,7 @@ a { color: inherit; }
 .theme {
   display: inline-flex; gap: 2px; margin-left: 6px; padding: 3px;
   border: 1px solid var(--rule); border-radius: 999px;
-  background: var(--paper-glass); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  background: var(--paper-glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
 }
 .theme button {
   width: 28px; height: 26px; display: grid; place-items: center;
@@ -202,7 +258,7 @@ h1 {
 .target {
   display: inline-flex; gap: 4px; margin-top: 22px; padding: 4px;
   border: 1px solid var(--rule); border-radius: 12px;
-  background: var(--paper-glass); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  background: var(--paper-glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
   box-shadow: var(--shadow-sm);
 }
 .target button {
@@ -226,8 +282,8 @@ body[data-target="sb"] [data-for]:not([data-for~="sb"]), body[data-target="xr"] 
   border-radius: 16px;
   padding: 22px 24px;
   box-shadow: var(--shadow-sm);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
 }
 .card + .card { margin-top: 18px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
@@ -307,7 +363,8 @@ textarea:focus, input[type="text"]:focus {
 
 /* ── 右侧输出卡片 ── */
 .out { position: sticky; top: 20px; }
-.out .card { padding: 0; overflow: hidden; box-shadow: var(--shadow-lg); }
+.out .card { padding: 0; box-shadow: var(--shadow-lg); }
+.out-inner { border-radius: inherit; overflow: hidden; }
 .out-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 16px 20px 12px;
@@ -388,6 +445,8 @@ textarea:focus, input[type="text"]:focus {
   border: 1px solid var(--rule);
   border-radius: 12px;
   background: var(--paper-glass);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   font-size: 13px; color: var(--soft);
 }
 .how summary { cursor: pointer; color: var(--ink); font-weight: 600; }
@@ -400,6 +459,20 @@ footer {
 }
 footer a { text-decoration: none; border-bottom: 1px solid transparent; transition: color .15s, border-color .15s; }
 footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
+
+@keyframes card-ripple {
+  0% { --ripple-sweep: 0deg; opacity: 0; filter: drop-shadow(0 0 8px var(--accent)); }
+  10% { opacity: 1; }
+  78% { --ripple-sweep: 180deg; opacity: 1; filter: drop-shadow(0 0 8px var(--accent)); }
+  84% { filter: drop-shadow(0 0 18px var(--accent)); }
+  88% { --ripple-sweep: 180deg; opacity: 1; filter: drop-shadow(0 0 8px var(--accent)); }
+  100% { --ripple-sweep: 180deg; opacity: 0; filter: drop-shadow(0 0 8px var(--accent)); }
+}
+@keyframes orb-drift {
+  from { transform: translate3d(-2%, -1%, 0) scale(1); }
+  50% { transform: translate3d(2%, 2%, 0) scale(1.06); }
+  to { transform: translate3d(-1%, 1%, 0) scale(1.02); }
+}
 
 @media (max-width: 920px) {
   .page { padding: 0 20px; }
@@ -416,10 +489,11 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
   .target { width: 100%; }
   .target button { flex: 1; padding: 8px 10px; font-size: 13px; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { body::before { animation: none; } * { transition: none !important; } }
 </style>
 </head>
 <body data-target="sb">
+<canvas class="dot-field" aria-hidden="true"></canvas>
 <div class="page">
 
 <header class="top">
@@ -447,7 +521,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
 
 <div class="grid">
   <main>
-    <section class="card">
+    <section class="card ripple-surface">
       <div class="card-head">
         <h2><span class="n">01</span>geosite / geoip</h2>
         <button type="button" class="clear-btn" id="clear" hidden>清空已选</button>
@@ -457,7 +531,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
       <div id="presets"></div>
     </section>
 
-    <section class="card">
+    <section class="card ripple-surface">
       <div class="card-head">
         <h2><span class="n">02</span>自定义</h2>
       </div>
@@ -467,7 +541,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
       <ul class="errs" id="errs"></ul>
     </section>
 
-    <section class="card">
+    <section class="card ripple-surface">
       <div class="card-head">
         <h2><span class="n">03</span><span data-for="sb">名称与出口</span><span data-for="xr">出站标签</span></h2>
       </div>
@@ -503,40 +577,42 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
   </main>
 
   <aside class="out">
-    <section class="card">
-      <div class="out-head">
-        <h2 data-for="sb">生成命令</h2>
-        <h2 data-for="xr">路由规则 JSON</h2>
-        <span class="out-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-      </div>
-      <div class="tabs" role="tablist" data-for="sb">
-        <button type="button" role="tab" aria-selected="true" data-mode="v">已装快捷命令 v</button>
-        <button type="button" role="tab" aria-selected="false" data-mode="full">首次运行</button>
-      </div>
-      <div class="cmd" id="cmd" aria-live="polite"></div>
-      <div class="actions">
-        <span class="stat" id="stat"></span>
-        <button class="copy" type="button" id="copy">
-          <svg class="ic-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
-          <svg class="ic-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
-          <span>复制</span>
-        </button>
-      </div>
-      <div class="after" data-for="xr">
-        <ol>
-          <li>面板 → <b>Xray 设置 → 高级</b>，在 <code>routing.rules</code> 数组里粘贴这些规则（不带最外层的 <code>[ ]</code>，与相邻规则用逗号隔开），保存后<b>重启 Xray</b>。</li>
-          <li>规则从上到下匹配，放在 <code>api</code> 规则之后；不想让拦截规则失效就放在 <code>server-harden-</code> 拦截规则之后。</li>
-          <li>同一条规则里的 domain 与 ip 是「同时满足」，所以域名和 IP 分成了两条。</li>
-          <li id="xr-ip-note">含 geoip / ip 时，把路由的<b>域名策略</b>设为 <code>IPIfNonMatch</code>，域名请求才会按解析出的 IP 匹配。</li>
-        </ol>
-      </div>
-      <div class="after" data-for="sb">
-        <ol>
-          <li>以 root 在服务器上运行命令，按提示粘贴<b>出口节点链接</b>。</li>
-          <li>脚本会先测试出口能否连通、显示出口 IP 与地区，再下载规则集并重启节点。</li>
-          <li>命中规则的流量走这个出口，其余仍走默认出站（直连或 WARP）。</li>
-          <li>规则集每天<b>日本时间 05:00</b> 自动更新；<code>v --route</code> 查看、删除或手动更新。</li>
-        </ol>
+    <section class="card ripple-surface">
+      <div class="out-inner">
+        <div class="out-head">
+          <h2 data-for="sb">生成命令</h2>
+          <h2 data-for="xr">路由规则 JSON</h2>
+          <span class="out-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        </div>
+        <div class="tabs" role="tablist" data-for="sb">
+          <button type="button" role="tab" aria-selected="true" data-mode="v">已装快捷命令 v</button>
+          <button type="button" role="tab" aria-selected="false" data-mode="full">首次运行</button>
+        </div>
+        <div class="cmd" id="cmd" aria-live="polite"></div>
+        <div class="actions">
+          <span class="stat" id="stat"></span>
+          <button class="copy" type="button" id="copy">
+            <svg class="ic-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+            <svg class="ic-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+            <span>复制</span>
+          </button>
+        </div>
+        <div class="after" data-for="xr">
+          <ol>
+            <li>面板 → <b>Xray 设置 → 高级</b>，在 <code>routing.rules</code> 数组里粘贴这些规则（不带最外层的 <code>[ ]</code>，与相邻规则用逗号隔开），保存后<b>重启 Xray</b>。</li>
+            <li>规则从上到下匹配，放在 <code>api</code> 规则之后；不想让拦截规则失效就放在 <code>server-harden-</code> 拦截规则之后。</li>
+            <li>同一条规则里的 domain 与 ip 是「同时满足」，所以域名和 IP 分成了两条。</li>
+            <li id="xr-ip-note">含 geoip / ip 时，把路由的<b>域名策略</b>设为 <code>IPIfNonMatch</code>，域名请求才会按解析出的 IP 匹配。</li>
+          </ol>
+        </div>
+        <div class="after" data-for="sb">
+          <ol>
+            <li>以 root 在服务器上运行命令，按提示粘贴<b>出口节点链接</b>。</li>
+            <li>脚本会先测试出口能否连通、显示出口 IP 与地区，再下载规则集并重启节点。</li>
+            <li>命中规则的流量走这个出口，其余仍走默认出站（直连或 WARP）。</li>
+            <li>规则集每天<b>日本时间 05:00</b> 自动更新；<code>v --route</code> 查看、删除或手动更新。</li>
+          </ol>
+        </div>
       </div>
     </section>
     <details class="how" data-for="sb">
@@ -633,7 +709,6 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     var add = function (t, v) { (m[t] = m[t] || []).indexOf(v) < 0 && m[t].push(v); };
     var toks = [];
     box.querySelectorAll('input:checked').forEach(function (i) {
-      // 预设「类型:值1,值2」展开成单个值，和自定义框同一套解析
       i.dataset.rules.split(' ').forEach(function (r) {
         var k = r.indexOf(':');
         r.slice(k + 1).split(',').forEach(function (v) { toks.push(r.slice(0, k + 1) + v); });
@@ -642,7 +717,6 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     toks.concat($('custom').value.split(/[\s,，]+/)).forEach(function (tok) {
       if (!tok) return;
       var t, v, k = tok.indexOf(':');
-      // 「类型:值」的类型名里一定有 g-z 字母，借此和 IPv6 地址（只有十六进制和冒号）区分
       if (k > 0 && /[g-z]/i.test(tok.slice(0, k)) && !/^https?:/i.test(tok)) {
         var key = tok.slice(0, k).toLowerCase();
         if (!TYPES[key]) { bad.push('未知类型：' + tok); return; }
@@ -653,7 +727,6 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         t = 'suffix'; v = tok;
       }
       if (t === 'geosite' || t === 'geoip') v = v.toLowerCase();
-      // 粘贴的网址只取主机名
       if (t === 'suffix' || t === 'domain') v = v.replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '');
       if (!RE[t].test(v)) { bad.push('格式不对：' + tok); return; }
       add(t, v);
@@ -670,7 +743,6 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     });
   }
 
-  // 3x-ui：转成 Xray 路由规则数组；domain 与 ip 分两条（同一条规则内各字段是「且」）
   function renderXray(r) {
     var dom = [], ip = [], m = r.m;
     var push = function (a, v) { a.indexOf(v) < 0 && a.push(v); };
@@ -793,6 +865,239 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
   });
 
   setTarget(/^#(3x-?ui|xray)$/i.test(location.hash) ? 'xr' : 'sb');
+
+  /* ── 动态点阵背景 + 组件跨入波纹（参考 mihomo-forge） ── */
+  var motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var scheme = window.matchMedia('(prefers-color-scheme: dark)');
+
+  function mountDotField() {
+    var canvas = document.querySelector('.dot-field');
+    var ctx = canvas && canvas.getContext('2d');
+    if (!canvas || !ctx) return { splash: function () {} };
+
+    var gap = 24, reach = 280;
+    var surfaceSel = '.ripple-surface';
+    var width = 0, height = 0, color = '#1e5f5a';
+    var raf = 0, resizeRaf = 0, lastMove = 0;
+    var pointerX = 0, pointerY = 0, targetX = 0, targetY = 0;
+    var presence = 0, presenceTarget = 0;
+    var splashes = [];
+
+    function paint(now) {
+      now = now || performance.now();
+      for (var i = splashes.length - 1; i >= 0; i--) {
+        var w = splashes[i];
+        var age = (now - w.start) / w.duration;
+        if (age >= 1) { splashes.splice(i, 1); continue; }
+        w.ring = w.radius * (1 - Math.pow(1 - age, 3));
+        w.fade = age < 0 ? 0 : Math.pow(1 - age, 2);
+        w.coreFade = age < 0 ? 0 : Math.max(0, 1 - age * 7);
+      }
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = color;
+      for (var y = gap / 2, row = 0; y < height; y += gap, row++) {
+        for (var x = gap / 2, col = 0; x < width; x += gap, col++) {
+          var dx = x - pointerX, dy = y - pointerY;
+          var strength = 0, nx = x, ny = y;
+          if (presence > 0 && dx * dx + dy * dy < reach * reach) {
+            var dist = Math.hypot(dx, dy);
+            strength = Math.pow(1 - dist / reach, 2) * presence;
+            if (dist > 0.001) {
+              nx += (dx / dist) * strength * 4.2;
+              ny += (dy / dist) * strength * 4.2;
+            }
+          }
+          var isMajor = (row % 5 === 0 && col % 5 === 0);
+          var alpha = (isMajor ? 0.28 : 0.17) + strength * 0.62;
+          var radius = (isMajor ? 1.3 : 1.0) + strength * 1.6;
+          for (var j = 0; j < splashes.length; j++) {
+            var sw = splashes[j];
+            if (sw.fade === 0) continue;
+            var wx = x - sw.x, wy = y - sw.y;
+            var wd = Math.hypot(wx, wy);
+            var main = Math.exp(-Math.pow((wd - sw.ring) / sw.band, 2));
+            var echo = Math.exp(-Math.pow((wd - sw.ring * 0.72) / (sw.band * 0.7), 2)) * 0.4;
+            var kick = (main + echo) * sw.fade;
+            var core = sw.coreFade === 0 ? 0 : Math.exp(-Math.pow(wd / (sw.band * 0.6), 2)) * sw.coreFade;
+            if (wd > 0.001) {
+              nx += (wx / wd) * kick * sw.amplitude;
+              ny += (wy / wd) * kick * sw.amplitude;
+            }
+            alpha += kick * 0.9 + core * 0.4;
+            radius += kick * 1.8 + core * 0.8;
+          }
+          ctx.globalAlpha = Math.min(1, alpha);
+          ctx.beginPath();
+          ctx.arc(nx, ny, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function readColor() { color = getComputedStyle(canvas).color; }
+
+    function layout() {
+      if (document.hidden) return;
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      var pw = Math.round(width * dpr), ph = Math.round(height * dpr);
+      if (canvas.width !== pw) canvas.width = pw;
+      if (canvas.height !== ph) canvas.height = ph;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      readColor();
+      paint();
+    }
+
+    function animate(now) {
+      raf = 0;
+      if (document.hidden) return;
+      pointerX += (targetX - pointerX) * 0.18;
+      pointerY += (targetY - pointerY) * 0.18;
+      presence += (presenceTarget - presence) * 0.14;
+      paint(now);
+      if (now - lastMove < 1200 || Math.abs(presenceTarget - presence) > 0.01 || splashes.length > 0) {
+        raf = requestAnimationFrame(animate);
+      }
+    }
+
+    function start() {
+      if (document.hidden) return;
+      if (motion.matches) { paint(); return; }
+      lastMove = performance.now();
+      if (!raf) raf = requestAnimationFrame(animate);
+    }
+
+    function splash(x, y, strength) {
+      if (motion.matches || document.hidden) return;
+      var weight = Math.min(1, Math.max(0, strength == null ? 0.5 : strength));
+      var radius = 48 + weight * 160;
+      splashes.push({
+        x: x, y: y, start: performance.now(),
+        duration: 640 + weight * 360,
+        radius: radius,
+        amplitude: 7 + weight * 16,
+        band: 16 + radius * 0.13,
+        ring: 0, fade: 1, coreFade: 1
+      });
+      start();
+    }
+
+    window.addEventListener('pointermove', function (e) {
+      var over = e.target instanceof Element && e.target.closest(surfaceSel) !== null;
+      if (over) {
+        if (presenceTarget !== 0) { presenceTarget = 0; start(); }
+        return;
+      }
+      targetX = e.clientX;
+      targetY = e.clientY;
+      if (presence < 0.01) { pointerX = targetX; pointerY = targetY; }
+      presenceTarget = 1;
+      start();
+    }, { passive: true });
+
+    var leave = function () { presenceTarget = 0; start(); };
+    document.addEventListener('pointerleave', leave);
+    window.addEventListener('blur', leave);
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        if (raf) cancelAnimationFrame(raf);
+        if (resizeRaf) cancelAnimationFrame(resizeRaf);
+        raf = 0; resizeRaf = 0;
+        canvas.width = 0; canvas.height = 0;
+      } else {
+        layout();
+        if (Math.abs(presenceTarget - presence) > 0.01 || splashes.length > 0) start();
+      }
+    });
+
+    window.addEventListener('resize', function () {
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(function () {
+        resizeRaf = 0;
+        layout();
+        if (presence > 0.01 || splashes.length > 0) start();
+      });
+    }, { passive: true });
+
+    new MutationObserver(function () { readColor(); paint(); }).observe(document.documentElement, {
+      attributes: true, attributeFilter: ['data-theme']
+    });
+    scheme.addEventListener('change', function () { readColor(); paint(); });
+    motion.addEventListener('change', function () {
+      if (motion.matches) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0; presence = 0; presenceTarget = 0; splashes = [];
+        paint();
+      }
+    });
+
+    layout();
+    return { splash: splash };
+  }
+
+  function entryAngle(rect, x, y) {
+    var a = Math.atan2(y - (rect.top + rect.height / 2), x - (rect.left + rect.width / 2)) * 180 / Math.PI + 90;
+    return (a + 360) % 360;
+  }
+  function oppositePoint(rect, startDeg) {
+    var a = (startDeg + 180) * Math.PI / 180;
+    var dx = Math.sin(a), dy = -Math.cos(a);
+    var scale = Math.min(
+      Math.abs(dx) < 1e-6 ? Infinity : rect.width / 2 / Math.abs(dx),
+      Math.abs(dy) < 1e-6 ? Infinity : rect.height / 2 / Math.abs(dy)
+    );
+    return {
+      x: rect.left + rect.width / 2 + dx * scale,
+      y: rect.top + rect.height / 2 + dy * scale
+    };
+  }
+  function mountCardRipples(splash) {
+    var RIPPLE_MS = 900, CONVERGE_RATIO = 0.78, SPEED_WINDOW = 160;
+    var lastX = 0, lastY = 0, lastAt = 0, speed = 0;
+    window.addEventListener('pointermove', function (e) {
+      var now = performance.now(), dt = now - lastAt;
+      if (lastAt && dt > 0 && dt < 120) {
+        var cur = Math.hypot(e.clientX - lastX, e.clientY - lastY) / dt;
+        speed = speed ? speed * 0.65 + cur * 0.35 : cur;
+      } else speed = 0;
+      lastX = e.clientX; lastY = e.clientY; lastAt = now;
+    }, { passive: true });
+
+    document.querySelectorAll('.ripple-surface').forEach(function (card) {
+      var meetTimer = 0;
+      card.addEventListener('pointerenter', function (e) {
+        if (motion.matches) return;
+        var now = performance.now();
+        var entrySpeed = now - lastAt < SPEED_WINDOW ? speed : 0;
+        var weight = Math.min(1, 0.25 + entrySpeed / 2.5);
+        var rect = card.getBoundingClientRect();
+        var startDeg = entryAngle(rect, e.clientX, e.clientY);
+        var meet = oppositePoint(rect, startDeg);
+
+        card.style.setProperty('--ripple-start', startDeg + 'deg');
+        if (card.classList.contains('is-rippling')) {
+          card.classList.remove('is-rippling');
+          void card.offsetWidth;
+        }
+        card.classList.add('is-rippling');
+
+        splash(e.clientX, e.clientY, weight * 0.8);
+        clearTimeout(meetTimer);
+        meetTimer = setTimeout(function () {
+          splash(meet.x, meet.y, weight);
+        }, RIPPLE_MS * CONVERGE_RATIO);
+      });
+      card.addEventListener('animationend', function (e) {
+        if (e.animationName === 'card-ripple') card.classList.remove('is-rippling');
+      });
+    });
+  }
+
+  var dotField = mountDotField();
+  mountCardRipples(dotField.splash);
 })();
 </script>
 </body>
