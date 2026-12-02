@@ -241,7 +241,7 @@ eq "非微软域名不误伤" "" "$good"
 
 # Reality 预设库：域名格式对、不含微软系、不重复
 bad="" seen=" "
-for d in "${LD_SNI_US_WEST[@]}" "${LD_SNI_JP[@]}" "${LD_SNI_HK[@]}" "${LD_SNI_SG[@]}"; do
+for d in "${LD_SNI_LONG[@]}" "${LD_SNI_US_WEST[@]}" "${LD_SNI_JP[@]}" "${LD_SNI_HK[@]}" "${LD_SNI_SG[@]}"; do
   { valid_domain "$d" && ! ld_sni_banned "$d" && [[ $seen != *" $d "* ]]; } || bad+=" $d"
   seen+="$d "
 done

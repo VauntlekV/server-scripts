@@ -7277,10 +7277,19 @@ ld_port_conflict() {
 
 # Reality 目标网站检查：TLS1.3（+ HTTP/2，curl 支持时），顺带测本机到它的 TCP 连接耗时
 # 微软系域名用的人太多、特征明显，不允许用；走 Cloudflare 的网站不推荐（Reality 握手转发到 CF 节点，与本机 IP 段对不上）。
-# 本机在美西 / 日本 / 香港 / 新加坡（及周边）时，从对应预设库并发测速，挑延迟最低的作默认值；其它地区默认 Sony 日本官网。
+# 长流量库（各地都测）+ 本机在美西 / 日本 / 香港 / 新加坡（及周边）时的就近库，一起并发测速，挑延迟最低的作默认值；
+# 都连不上时默认 Sony 日本官网。
 readonly LD_SNI_DEFAULT=www.sony.jp
-readonly LD_SNI_CANDS=(www.sony.jp www.apple.com addons.mozilla.org www.amazon.com dl.google.com www.nvidia.com)
-# 预设库：大学 / 研究机构 / 当地企业官网，不走 CDN（Cloudflare、Akamai、Fastly、CloudFront、Imperva、EdgeOne 等都排除），
+# 长流量库：大公司 / 开源项目的下载与更新站，长时间大流量连接是常态；可以走 CDN（Fastly、Akamai、CloudFront 等），
+# 但不走 Cloudflare。2026-12 在东京、洛杉矶、香港、新加坡、法兰克福实测都是 TLS1.3 + H2 + X25519、无 Cloudflare。
+readonly LD_SNI_LONG=(
+  addons.mozilla.org download-installer.cdn.mozilla.net archive.mozilla.org www.mozilla.org support.mozilla.org
+  steamcdn-a.akamaihd.net epicgames-download1.akamaized.net gamedownloads-rockstargames-com.akamaized.net
+  vod-secure.twitch.tv download.nvidia.com swdist.apple.com dl.dell.com downloadmirror.intel.com
+  ardownload2.adobe.com download.docker.com files.pythonhosted.org deb.debian.org dl-cdn.alpinelinux.org
+  dlcdn.apache.org static.rust-lang.org dl.k8s.io dl.flathub.org cdn.openbsd.org
+)
+# 就近库：大学 / 研究机构 / 当地企业官网，不走 CDN（Cloudflare、Akamai、Fastly、CloudFront、Imperva、EdgeOne 等都排除），
 # 服务器在当地机房或当地云区域，TLS1.3 + H2，不含微软 / 谷歌 / 苹果这类跨国大厂。2026-11 在当地实测；延迟相同时排前面的优先。
 readonly LD_SNI_US_WEST=(
   www.sdsc.edu www.ics.uci.edu www.sandiego.edu www.washington.edu www.reed.edu www.up.edu
@@ -7371,23 +7380,27 @@ ld_sni_rank() {
   rm -f "$dir"/*
   rmdir "$dir"
 }
-# 按本机地区从预设库测速：LD_SNI_RANK 是可用的「毫秒 域名」（按延迟排序），LD_SNI_BEST 是最快且不走 Cloudflare 的
+# 测速长流量库 + 本机地区的就近库：LD_SNI_RANK 是可用的「毫秒 域名」（按延迟排序，同延迟长流量库在前），
+# LD_SNI_BEST 是最快且不走 Cloudflare 的
 LD_SNI_RANK="" LD_SNI_BEST=""
 ld_sni_auto() {
-  local region name ms d
-  local -a pool=()
+  local region name="" ms d
+  local -a near=()
   LD_SNI_RANK="" LD_SNI_BEST=""
   region=$(ld_sni_region)
   case $region in
-    us-west) name=美西; pool=("${LD_SNI_US_WEST[@]}") ;;
-    jp) name=日本; pool=("${LD_SNI_JP[@]}") ;;
-    hk) name=香港; pool=("${LD_SNI_HK[@]}") ;;
-    sg) name=新加坡; pool=("${LD_SNI_SG[@]}") ;;
-    *) info "本机不在预设地区，默认 $LD_SNI_DEFAULT"; return 1 ;;
+    us-west) name=美西; near=("${LD_SNI_US_WEST[@]}") ;;
+    jp) name=日本; near=("${LD_SNI_JP[@]}") ;;
+    hk) name=香港; near=("${LD_SNI_HK[@]}") ;;
+    sg) name=新加坡; near=("${LD_SNI_SG[@]}") ;;
   esac
-  info "本机在${name}，从预设库测速 ${#pool[@]} 个网站 ..."
-  LD_SNI_RANK=$(ld_sni_rank "${pool[@]}")
-  [[ -n $LD_SNI_RANK ]] || { warn "预设库网站都连不上，默认 $LD_SNI_DEFAULT"; return 1; }
+  if [[ -n $name ]]; then
+    info "本机在${name}，测速 ${#LD_SNI_LONG[@]} 个长流量网站 + ${#near[@]} 个就近网站 ..."
+  else
+    info "本机不在就近库地区，测速 ${#LD_SNI_LONG[@]} 个长流量网站 ..."
+  fi
+  LD_SNI_RANK=$(ld_sni_rank "${LD_SNI_LONG[@]}" "${near[@]}")
+  [[ -n $LD_SNI_RANK ]] || { warn "预设网站都连不上，默认 $LD_SNI_DEFAULT"; return 1; }
   while read -r ms d; do
     ld_sni_cf "$d" && continue
     LD_SNI_BEST=$d
@@ -7408,24 +7421,18 @@ ld_sni_pick_default() {
   fi
   return 0
 }
+# 测速结果按长流量库 / 就近库分开，各列延迟最低的 5 个
 ld_sni_suggest() {
-  local h2=0 d r ms
-  if [[ -n $LD_SNI_RANK ]]; then
-    info "预设库延迟最低的："
-    while read -r ms d; do echo "    $d  ${ms}ms"; done < <(head -n 5 <<<"$LD_SNI_RANK")
-    return 0
-  fi
-  ld_curl_h2 && h2=1
-  info "备选网站延迟："
-  for d in "${LD_SNI_CANDS[@]}"; do
-    if r=$(ld_sni_probe "$d" "$h2") && { ((!h2)) || [[ ${r%% *} == 2 ]]; }; then
-      echo "    $d  ${r#* }ms"
-    else
-      echo "    $d  不可用"
-    fi
-  done
+  local d ms long="" near=""
+  [[ -n $LD_SNI_RANK ]] || return 0
+  while read -r ms d; do
+    if [[ " ${LD_SNI_LONG[*]} " == *" $d "* ]]; then long+="    $d  ${ms}ms"$'\n'; else near+="    $d  ${ms}ms"$'\n'; fi
+  done <<<"$LD_SNI_RANK"
+  [[ -n $long ]] && { info "长流量网站："; printf '%s' "$long" | head -n 5; }
+  [[ -n $near ]] && { info "就近网站："; printf '%s' "$near" | head -n 5; }
+  return 0
 }
-# Reality 目标测试（3x-ui 和节点菜单里单独用，不改配置）：先测当前目标，再按地区测预设库，然后逐个测输入的网站
+# Reality 目标测试（3x-ui 和节点菜单里单独用，不改配置）：先测当前目标，再测预设网站，然后逐个测输入的网站
 ld_sni_test() {
   local cur=${1:-} v
   title "Reality 目标测试"

@@ -16,7 +16,7 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 - **系统防护** — Fail2ban、UFW（按监听端口自动同步规则）、自动安全更新、sysctl 加固、BBR
 - **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要、3x-ui 代理用户滥用（扫描、BT / 邮件、共享、流量）；AI 巡检（受限公钥只能取只读摘要、滥用告警全文、按用户的访问日志统计）
 - **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、[分流](#分流)
-- **Reality 目标网站** — VPS 在美西 / 日本 / 香港 / 新加坡时，从预设库（当地大学、本地企业官网，不走 CDN）测速，自动挑延迟最低的作默认值；sing-box 节点、3x-ui 通用
+- **Reality 目标网站** — 测速长流量库（Mozilla、Steam、NVIDIA、Debian 等下载站，可走 CDN 但不走 Cloudflare），VPS 在美西 / 日本 / 香港 / 新加坡时再加上就近库（当地大学、本地企业官网，不走 CDN），自动挑延迟最低的作默认值；sing-box 节点、3x-ui 通用，菜单 19 / 20 里可单独测试
 - **3x-ui** — Reality 四种部署：自己的域名做伪装站 + 订阅；只借别人的网站、给分享链接；借别人的网站当节点 + 自己的域名发订阅；443 按 SNI 分流（自己的伪装站和借来的网站都在 443，只开 80 / 443）；拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿），规则库每天自动更新（Geodata Auto-Update）
 - **EasyTier** — 私有组网 / 中继
 - **其它** — Swap、日志大小上限、IPv6 管理、重装 Debian 13
