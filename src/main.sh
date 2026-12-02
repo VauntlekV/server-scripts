@@ -4,6 +4,7 @@ main() {
   tz_ensure
   tz_migrate_timers
   notify_sync
+  ld_routes_migrate
   local fn
   case ${1:-} in
     "") menu ;;

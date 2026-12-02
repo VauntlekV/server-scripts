@@ -325,23 +325,23 @@ ld_parse_exit "foo://bar" &>/dev/null && F "出口：未知协议拒绝" "没有
 
 # 规则组 → 配置：每种出口各一组，外加 direct / warp / block
 jq -n --argjson outs "$outs" '[($outs | to_entries[] | {name: ("g" + (.key | tostring)), match: {domain_suffix: ["e\(.key).com"]}, exit: .value}),
-  {name: "tpl", match: {template: ["stream"], geosite: ["netflix"]}, exit: "direct"},
+  {name: "gs", match: {geosite: ["netflix"]}, exit: "direct"},
   {name: "ai", match: {domain_keyword: ["openai"], ip_cidr: ["1.2.3.0/24"], geoip: ["jp"]}, exit: "warp"},
   {name: "ads", match: {domain: ["ads.example.com"]}, exit: "block"}]' >"$LD_ROUTES"
 eq "规则组：用到 WARP" "0" "$(ld_routes_use_warp; echo $?)"
 mkdir -p "$LD_RULES"
-printf '%s\n' '{"version": 2, "rules": [{"domain_suffix": ["netflix.com"]}]}' >"$LD_RULES/template-stream.json"
 rj=$(ld_route_json ipv4_only)
 eq "规则组：出站数（每个链接出口一个）" "7" "$(jq '.outbounds | length' <<<"$rj")"
 eq "规则组：IP 规则前先 resolve" "resolve" "$(jq -r '[.rules[] | select(.action == "resolve")][0].action' <<<"$rj")"
-eq "规则组：规则集 template / geosite / geoip" "template-stream,geosite-netflix,geoip-jp" "$(jq -r '[.rule_set[].tag] | join(",")' <<<"$rj")"
-eq "规则组：同步时下载失败沿用旧文件" "0|1" "$(
-  ld_rules_fetch() { [[ $1 != template ]] && : >"$LD_RULES/$1-$2.srs"; }
-  ld_rules_sync force >/dev/null; printf '%s|' $?; [[ -s $LD_RULES/template-stream.json ]] && echo 1)"
+eq "规则组：规则集 geosite / geoip" "geosite-netflix,geoip-jp" "$(jq -r '[.rule_set[].tag] | join(",")' <<<"$rj")"
+printf 'cached\n' >"$LD_RULES/geosite-netflix.srs"
+eq "规则组：同步时下载失败沿用旧文件" "0|cached" "$(
+  ld_rules_fetch() { [[ $1 == geoip ]] && printf 'x\n' >"$LD_RULES/$1-$2.srs"; }
+  ld_rules_sync force >/dev/null; printf '%s|' $?; cat "$LD_RULES/geosite-netflix.srs")"
 eq "规则组：同步时下载失败且没有旧文件则报错" "1" "$(
-  ld_rules_fetch() { [[ $1 != template ]] && : >"$LD_RULES/$1-$2.srs"; }
-  mv "$LD_RULES/template-stream.json" "$LD_RULES/.keep"; ld_rules_sync force >/dev/null; echo $?
-  mv "$LD_RULES/.keep" "$LD_RULES/template-stream.json")"
+  ld_rules_fetch() { [[ $1 == geoip ]] && printf 'x\n' >"$LD_RULES/$1-$2.srs"; }
+  mv "$LD_RULES/geosite-netflix.srs" "$LD_RULES/.keep"; ld_rules_sync force >/dev/null; echo $?
+  mv "$LD_RULES/.keep" "$LD_RULES/geosite-netflix.srs")"
 eq "规则组：block 用 reject" "reject" "$(jq -r '.rules[] | select(.domain == ["ads.example.com"]) | .action' <<<"$rj")"
 # 内网拦截不能被域名绕过：直连的域名规则前先解析再拦，链式出口的不在本机解析
 rj=$(ld_route_json ipv4_only "$(ld_private_guard)")
@@ -357,8 +357,8 @@ if [[ -n ${SB:-} && -x $SB ]]; then
   done
   ld_fill "vl hy warp"
   rm -f "$LD_CERT" "$LD_CERT_KEY"; ld_ensure_cert && ld_config >"$TEST_TMP/srv.json"
-  if out=$("$SB" check -c "$TEST_TMP/srv.json" 2>&1); then T "sing-box 配置：分流（7 种出口 + 模板 / geosite / geoip + WARP）"
-  else F "sing-box 配置：分流（7 种出口 + 模板 / geosite / geoip + WARP）" "$out"; fi
+  if out=$("$SB" check -c "$TEST_TMP/srv.json" 2>&1); then T "sing-box 配置：分流（7 种出口 + geosite / geoip + WARP）"
+  else F "sing-box 配置：分流（7 种出口 + geosite / geoip + WARP）" "$out"; fi
   ld_fill "vl"   # WARP 未开为默认出站，但分流用到 warp：仍要有端点，final 仍是 direct
   LD_WARP_PRIV=aGVsbG8gd29ybGQgdGhpcyBpcyAzMiBieXRlcyEhISE= LD_WARP_PEER=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
   LD_WARP_EP=162.159.192.1 LD_WARP_PORT=2408 LD_WARP_V4=172.16.0.2 LD_WARP_RES=1,2,3
@@ -370,21 +370,31 @@ else
 fi
 rm -f "$LD_ROUTES"
 
+# 旧版站点模板迁移：去掉 template，只剩模板的组删除；没装节点时只改规则文件
+jq -n '[{name: "a", match: {template: ["stream"], geosite: ["netflix"]}, exit: "warp"},
+        {name: "b", match: {template: ["stream"]}, exit: "direct"},
+        {name: "c", match: {domain: ["x.com"]}, exit: "block"}]' >"$LD_ROUTES"
+out=$(ld_installed() { return 1; }; ld_routes_migrate 2>&1)
+eq "分流迁移：去掉模板、删空组" 'a:{"geosite":["netflix"]}|c:{"domain":["x.com"]}' \
+  "$(jq -r 'map(.name + ":" + (.match | tojson)) | join("|")' "$LD_ROUTES")"
+eq "分流迁移：提示删了几组" "1" "$(grep -c '1 组只有模板' <<<"$out")"
+eq "分流迁移：没有模板时不动" "" "$(ld_routes_migrate 2>&1)"
+rm -f "$LD_ROUTES"
+
 # 规则集每日更新脚本：用本地 file:// 源，验证「有变化才替换、校验失败恢复」
 upd=$TEST_TMP/upd
 mkdir -p "$upd/rules" "$upd/src/rules"
 printf 'old\n' >"$upd/rules/geosite-netflix.srs"
 printf 'same\n' >"$upd/rules/geoip-jp.srs"; printf 'same\n' >"$upd/src/geoip-jp.srs"
 printf 'new\n' >"$upd/src/geosite-netflix.srs"
-printf '{"version": 2, "rules": [{"domain_suffix": ["a.com"]}]}\n' >"$upd/rules/template-stream.json"
-printf '# c\na.com\n.b.com\nbad line\n' >"$upd/src/rules/stream.txt"
+printf 'keep\n' >"$upd/rules/template-stream.json"
 printf '#!/bin/sh\n[ -f %q ] || exit 0\nexit 1\n' "$upd/fail" >"$upd/sb"; chmod +x "$upd/sb"
 tpl_render landing_rules_update RULES="$upd/rules" JSON=/dev/null BIN="$upd/sb" USER="$(id -gn)" \
-  GEOSITE_URL="file://$upd/src" GEOIP_URL="file://$upd/src" TPL_URL="file://$upd/src/rules" \
+  GEOSITE_URL="file://$upd/src" GEOIP_URL="file://$upd/src" \
   RESTART="touch $upd/restarted" >"$upd/run.sh"
 out=$(sh "$upd/run.sh" 2>&1)
-eq "规则更新：有变化替换并重启" "new|same|a.com,b.com|1" \
-  "$(cat "$upd/rules/geosite-netflix.srs")|$(cat "$upd/rules/geoip-jp.srs")|$(jq -r '.rules[0].domain_suffix | join(",")' "$upd/rules/template-stream.json")|$([[ -f $upd/restarted ]] && echo 1)"
+eq "规则更新：有变化替换并重启，不认识的文件不动" "new|same|keep|1" \
+  "$(cat "$upd/rules/geosite-netflix.srs")|$(cat "$upd/rules/geoip-jp.srs")|$(cat "$upd/rules/template-stream.json")|$([[ -f $upd/restarted ]] && echo 1)"
 rm -f "$upd/restarted"; out=$(sh "$upd/run.sh" 2>&1)
 eq "规则更新：没变化不重启" "" "$([[ -f $upd/restarted ]] && echo 1)"
 printf 'newer\n' >"$upd/src/geosite-netflix.srs"; touch "$upd/fail"

@@ -7973,15 +7973,12 @@ ld_warp_reregister() {
 # 规则组存 $LD_ROUTES（JSON 数组，root 600）：[{name, match: {domain, domain_suffix, domain_keyword,
 #   geosite, geoip, ip_cidr}, exit}]，exit 是 sing-box 出站对象（不含 tag），或 "direct" / "warp" / "block"。
 # geosite / geoip 规则集（.srs）由本脚本下载到 $LD_RULES，配置里作本地 rule_set，sing-box 运行时不联网拉规则。
-# template:名称 是旧版的站点域名模板（$LD_TPL_URL/名称.txt）。站点已不再提供、也不能再添加；
-#   已有规则组里的 template 继续用本机缓存的规则集，下载失败时沿用旧文件。
 # 命令：v --route '<规则>'，规则可在 $LD_ROUTE_WEB 勾选生成；v --route 不带规则打开管理菜单。
 readonly LD_ROUTES=$STATE_DIR/landing-routes.json
 readonly LD_RULES=$LD_DIR/rules
 readonly LD_GEOSITE_URL=https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set
 readonly LD_GEOIP_URL=https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set
 readonly LD_ROUTE_WEB=https://sh.vauntlek.cc/route
-readonly LD_TPL_URL=https://sh.vauntlek.cc/rules
 # 每天日本时间 05:00 自动更新规则集（有分流规则组时才装定时任务）；systemd 定时器错过时开机补跑
 readonly LD_RULES_AT=04:00   # 系统时区（$SYS_TZ）
 readonly LD_RULES_UNIT=landing-rules-update
@@ -8023,17 +8020,16 @@ ld_route_parse() {
     done
   done
   R_MATCH=$(jq -n --arg d "${m[domain]:-}" --arg s "${m[domain_suffix]:-}" --arg k "${m[domain_keyword]:-}" \
-    --arg g "${m[geosite]:-}" --arg i "${m[geoip]:-}" --arg c "${m[ip_cidr]:-}" --arg t "${m[template]:-}" '
+    --arg g "${m[geosite]:-}" --arg i "${m[geoip]:-}" --arg c "${m[ip_cidr]:-}" '
     def l: split("\n") | map(select(. != "")) | unique;
-    {template: ($t | l), domain: ($d | l), domain_suffix: ($s | l), domain_keyword: ($k | l), geosite: ($g | l), geoip: ($i | l), ip_cidr: ($c | l)}
+    {domain: ($d | l), domain_suffix: ($s | l), domain_keyword: ($k | l), geosite: ($g | l), geoip: ($i | l), ip_cidr: ($c | l)}
     | with_entries(select(.value | length > 0))')
   [[ $R_MATCH != "{}" ]] || { err "没有任何规则"; return 1; }
 }
 
 # 规则 / 出口的一行说明
 ld_route_desc() {
-  jq -r '[(.template // [] | if length > 0 then "模板 " + join(",") else empty end),
-          (.domain // [] | if length > 0 then "域名 " + join(",") else empty end),
+  jq -r '[(.domain // [] | if length > 0 then "域名 " + join(",") else empty end),
           (.domain_suffix // [] | if length > 0 then "后缀 " + join(",") else empty end),
           (.domain_keyword // [] | if length > 0 then "关键词 " + join(",") else empty end),
           (.geosite // [] | if length > 0 then "geosite " + join(",") else empty end),
@@ -8158,28 +8154,18 @@ ld_sb_probe() (
   fi
 )
 
-# 规则集：ld_rules_fetch geosite|geoip|template 名称 [force]
+# 规则集：ld_rules_fetch geosite|geoip 名称 [force]
 ld_rules_fetch() {
   local f url tmp
   case $1 in
     geosite) f=$LD_RULES/geosite-$2.srs url=$LD_GEOSITE_URL/geosite-$2.srs ;;
     geoip) f=$LD_RULES/geoip-$2.srs url=$LD_GEOIP_URL/geoip-$2.srs ;;
-    template) f=$LD_RULES/template-$2.json url=$LD_TPL_URL/$2.txt ;;
   esac
   [[ -s $f && ${3:-} != force ]] && return 0
   mkdir -p "$LD_RULES"
   tmp=$(mktemp) || return 1
   if ! curl -fsSL --retry 2 --max-time 60 -o "$tmp" "$url" || ! [[ -s $tmp ]]; then
     rm -f "$tmp"; err "下载 $1:$2 失败"; return 1
-  fi
-  if [[ $1 == template ]]; then
-    # 每行一个域名后缀 → sing-box source 规则集；格式不对的行跳过
-    if ! tr -d '\r' <"$tmp" | grep -E '^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$' |
-        jq -Rn '{version: 2, rules: [{domain_suffix: [inputs | ltrimstr(".")] | unique}]}' >"$tmp.json" ||
-        [[ $(jq '.rules[0].domain_suffix | length' "$tmp.json") == 0 ]]; then
-      rm -f "$tmp" "$tmp.json"; err "模板 $2 内容无法识别"; return 1
-    fi
-    mv -f "$tmp.json" "$tmp"
   fi
   mv -f "$tmp" "$f"
   # 服务以 $LD_USER 运行，需要能读
@@ -8191,15 +8177,14 @@ ld_rules_sync() {
   local kind name want=" " f
   while read -r kind name; do
     [[ -n $name ]] || continue
-    if [[ $kind == template ]]; then f=$kind-$name.json; else f=$kind-$name.srs; fi
+    f=$kind-$name.srs
     want+="$f "
     if ! ld_rules_fetch "$kind" "$name" "${1:-}"; then
-      # 已有旧文件就沿用（例如旧版模板已从站点下线），一个下载失败不影响其它规则集
+      # 已有旧文件就沿用，一个下载失败不影响其它规则集
       [[ -s $LD_RULES/$f ]] || return 1
       warn "沿用本机已有的 $kind:$name"
     fi
-  done < <(ld_routes | jq -r '.[].match | ((.geosite // [])[] | "geosite " + .), ((.geoip // [])[] | "geoip " + .),
-                                         ((.template // [])[] | "template " + .)')
+  done < <(ld_routes | jq -r '.[].match | ((.geosite // [])[] | "geosite " + .), ((.geoip // [])[] | "geoip " + .)')
   for f in "$LD_RULES"/*; do
     [[ -e $f && $want != *" ${f##*/} "* ]] && rm -f "$f"
   done
@@ -8216,11 +8201,9 @@ ld_route_json() {
     def nonempty: with_entries(select(.value != null and (.value | length) > 0));
     ([$g[] | .value.match.geosite // [] | .[]] | unique) as $gs |
     ([$g[] | .value.match.geoip // [] | .[]] | unique) as $gi |
-    ([$g[] | .value.match.template // [] | .[]] | unique) as $tp |
     ([$g[] | act(.key; .value.exit) as $a | .value.match |
       ({domain, domain_suffix, domain_keyword} | nonempty | if length > 0 then . + $a else empty end),
-      (((.template // []) | map("template-" + .)) + ((.geosite // []) | map("geosite-" + .))
-        | if length > 0 then {rule_set: .} + $a else empty end)]) as $dom |
+      ((.geosite // []) | map("geosite-" + .) | if length > 0 then {rule_set: .} + $a else empty end)]) as $dom |
     ([$g[] | act(.key; .value.exit) as $a | .value.match |
       ((.ip_cidr // []) | if length > 0 then {ip_cidr: .} + $a else empty end),
       ((.geoip // []) | map("geoip-" + .) | if length > 0 then {rule_set: .} + $a else empty end)]) as $ip |
@@ -8230,8 +8213,7 @@ ld_route_json() {
       # 直连的域名规则同理：同样的匹配条件先解析、拦内网，再直连
       rules: ([$dom[] | if .outbound == "direct" then (del(.outbound) + {action: "resolve", strategy: $strategy}), $guard[], . else . end]
               + (if ($ip | length) > 0 then [{action: "resolve", strategy: $strategy}] + $guard + $ip else [] end)),
-      rule_set: ([$tp[] | {type: "local", tag: ("template-" + .), format: "source", path: ($dir + "/template-" + . + ".json")}] +
-                 [$gs[] | {type: "local", tag: ("geosite-" + .), format: "binary", path: ($dir + "/geosite-" + . + ".srs")}] +
+      rule_set: ([$gs[] | {type: "local", tag: ("geosite-" + .), format: "binary", path: ($dir + "/geosite-" + . + ".srs")}] +
                  [$gi[] | {type: "local", tag: ("geoip-" + .), format: "binary", path: ($dir + "/geoip-" + . + ".srs")}])
     }'
 }
@@ -8254,7 +8236,7 @@ ld_route_list() {
 tpl_landing_rules_update() {
   cat <<'__TPL__'
 #!/bin/sh
-# 由 v（server-harden） 生成：每天更新分流规则集（geosite / geoip / 站点模板），有变化才校验并重启 sing-box
+# 由 v（server-harden） 生成：每天更新分流规则集（geosite / geoip），有变化才校验并重启 sing-box
 # 只更新 @@RULES@@ 里已有的文件；下载失败的保留旧文件；新配置校验不过则全部恢复
 set -u
 rules=@@RULES@@
@@ -8269,17 +8251,10 @@ for f in "$rules"/*; do
   case $name in
     geosite-*.srs) url=@@GEOSITE_URL@@/$name ;;
     geoip-*.srs) url=@@GEOIP_URL@@/$name ;;
-    template-*.json) url=@@TPL_URL@@/${name#template-}; url=${url%.json}.txt ;;
     *) continue ;;
   esac
   curl -fsSL --retry 2 --max-time 60 -o "$tmp/dl" "$url" && [ -s "$tmp/dl" ] || { echo "下载失败：$url" >&2; continue; }
-  case $name in
-    template-*.json)
-      tr -d '\r' <"$tmp/dl" | grep -E '^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$' |
-        jq -Rn '{version: 2, rules: [{domain_suffix: [inputs | ltrimstr(".")] | unique}]}' >"$tmp/new" || continue
-      [ "$(jq '.rules[0].domain_suffix | length' "$tmp/new")" -gt 0 ] || continue ;;
-    *) mv -f "$tmp/dl" "$tmp/new" ;;
-  esac
+  mv -f "$tmp/dl" "$tmp/new"
   cmp -s "$tmp/new" "$f" && continue
   cp -p "$f" "$tmp/$name.bak"
   mv -f "$tmp/new" "$f"
@@ -8309,7 +8284,7 @@ ld_rules_timer() {
     return 0
   fi
   tpl_write "$LD_RULES_UPDATER" tpl_render landing_rules_update RULES="$LD_RULES" JSON="$LD_JSON" BIN="$LD_BIN" \
-    USER="$LD_USER" GEOSITE_URL="$LD_GEOSITE_URL" GEOIP_URL="$LD_GEOIP_URL" TPL_URL="$LD_TPL_URL" \
+    USER="$LD_USER" GEOSITE_URL="$LD_GEOSITE_URL" GEOIP_URL="$LD_GEOIP_URL" \
     RESTART="$( ((IS_ALPINE)) && echo "rc-service --ifstarted $LD_UNIT restart" || echo "systemctl try-restart $LD_UNIT")" || return 1
   chmod 700 "$LD_RULES_UPDATER"
   if ((IS_ALPINE)); then
@@ -8341,6 +8316,17 @@ WantedBy=timers.target
 EOF
   svc_daemon_reload
   systemctl enable --now "$LD_RULES_UNIT.timer" &>/dev/null
+}
+
+# 旧版的站点域名模板（match.template）已下线：每次运行 v 时从规则组里去掉，去掉后没有规则的组整组删除
+ld_routes_migrate() {
+  [[ -s $LD_ROUTES ]] && jq -e 'any(.[]; .match | has("template"))' "$LD_ROUTES" >/dev/null 2>&1 || return 0
+  local new n
+  new=$(jq 'map(.match |= del(.template)) | map(select(.match | length > 0))' "$LD_ROUTES") || return 0
+  n=$(( $(jq length "$LD_ROUTES") - $(jq length <<<"$new") ))
+  warn "分流：旧版站点模板已下线，已从规则组移除$( ((n)) && echo "（$n 组只有模板，已删除）")"
+  if ld_installed; then ld_routes_commit "$new" >/dev/null || return 0
+  else (umask 077; printf '%s\n' "$new" >"$LD_ROUTES"); fi
 }
 
 # 写入新规则组列表并应用；失败回滚
@@ -9786,6 +9772,7 @@ main() {
   tz_ensure
   tz_migrate_timers
   notify_sync
+  ld_routes_migrate
   local fn
   case ${1:-} in
     "") menu ;;
