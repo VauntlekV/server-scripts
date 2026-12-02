@@ -72,14 +72,10 @@ h1 { margin: 0 0 14px; font: 900 clamp(32px, 5vw, 48px)/1.15 var(--serif); lette
 .card h2 .n { font: 600 12px var(--mono); color: var(--accent); letter-spacing: .06em; }
 .card > p { margin: 0 0 14px; font-size: 13.5px; color: var(--soft); }
 
-.tpl { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 10px; cursor: pointer; }
-.tpl:has(input:checked) { border-color: var(--accent); background: var(--accent-wash); }
-.tpl input { margin-top: 4px; accent-color: var(--accent); }
-.tpl b { display: block; font-weight: 600; }
-.tpl span { font-size: 13px; color: var(--soft); }
 
 .group + .group { margin-top: 14px; }
 .group h3 { margin: 0 0 8px; font: 600 12.5px var(--sans); color: var(--faint); letter-spacing: .04em; }
+.group .note { margin: -4px 0 8px; font-size: 12.5px; color: var(--faint); }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { position: relative; }
 .chip input { position: absolute; opacity: 0; pointer-events: none; }
@@ -181,24 +177,14 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 <div class="grid">
   <main>
     <section class="card">
-      <h2><span class="n">01</span>默认模板</h2>
-      <p data-for="sb">维护在本站的域名名单，含子域名。服务器每天自动同步，名单更新后不用重新添加。</p>
-      <p data-for="xr">维护在本站的域名名单，含子域名。3x-ui 里是把名单展开写进规则，名单更新后需要重新复制。</p>
-      <label class="tpl">
-        <input type="checkbox" id="tpl-stream" checked>
-        <div><b>流媒体 · 社交 · AI · IP 检测</b><span>Netflix、Disney+、TikTok、Telegram、X、ChatGPT、Claude、Gemini 等 <span id="tpl-count">475</span> 个域名 · <a href="/rules/stream.txt" target="_blank" rel="noopener">查看名单</a></span></div>
-      </label>
-    </section>
-
-    <section class="card">
-      <h2><span class="n">02</span>geosite / geoip</h2>
-      <p data-for="sb">社区维护的规则集（SagerNet sing-geosite / sing-geoip），按服务归类。</p>
-      <p data-for="xr">用 3x-ui 自带的 geosite.dat / geoip.dat（v2fly 社区规则），按服务归类。</p>
+      <h2><span class="n">01</span>geosite / geoip</h2>
+      <p data-for="sb">社区维护的规则集（SagerNet sing-geosite / sing-geoip），按服务归类，没有默认勾选。鼠标停在选项上可看实际规则。</p>
+      <p data-for="xr">用 3x-ui 自带的 geosite.dat / geoip.dat（v2fly 社区规则），按服务归类，没有默认勾选。鼠标停在选项上可看实际规则。</p>
       <div id="presets"></div>
     </section>
 
     <section class="card">
-      <h2><span class="n">03</span>自定义</h2>
+      <h2><span class="n">02</span>自定义</h2>
       <p>每行一条，或用空格分开。直接写域名时按后缀匹配（含子域名）。</p>
       <textarea id="custom" rows="5" spellcheck="false" placeholder="example.com&#10;domain:api.example.com&#10;keyword:openai&#10;geosite:bilibili&#10;ip:1.2.3.0/24"></textarea>
       <p class="hint">类型：<code>suffix:</code> 域名后缀 · <code>domain:</code> 完整域名 · <code>keyword:</code> 关键词 · <code>geosite:</code> · <code>geoip:</code> 国家代码 · <code>ip:</code> 网段</p>
@@ -206,7 +192,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     </section>
 
     <section class="card">
-      <h2><span class="n">04</span><span data-for="sb">名称与出口</span><span data-for="xr">出站标签</span></h2>
+      <h2><span class="n">03</span><span data-for="sb">名称与出口</span><span data-for="xr">出站标签</span></h2>
       <div class="row2" data-for="xr">
         <div class="field">
           <label class="t" for="xr-tag">出站标签（outboundTag，和面板「出站」列表里的标签一致）</label>
@@ -273,7 +259,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     <details class="how" data-for="sb">
       <summary>sing-box 分流是怎么工作的</summary>
       <p>每个连接先嗅探出目标域名，再从上到下匹配路由规则：命中某组就交给该组的出口，都没命中就走默认出站。可以添加多组，例如流媒体走一个出口、AI 走另一个。</p>
-      <p>geosite / 模板按域名匹配；geoip / ip 按目标 IP 匹配，会先把域名解析成 IP。</p>
+      <p>geosite / 域名规则按域名匹配；geoip / ip 按目标 IP 匹配，会先把域名解析成 IP。</p>
     </details>
   </aside>
 </div>
@@ -287,16 +273,44 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 <script>
 (function () {
   var PRESETS = [
-    { title: '流媒体', type: 'geosite', items: [
-      ['netflix', 'Netflix'], ['disney', 'Disney+'], ['hbo', 'HBO Max'], ['primevideo', 'Prime Video'], ['hulu', 'Hulu'],
-      ['youtube', 'YouTube'], ['spotify', 'Spotify'], ['tiktok', 'TikTok'], ['dazn', 'DAZN'], ['abema', 'ABEMA'],
-      ['dmm', 'DMM'], ['niconico', 'niconico'], ['bahamut', '巴哈姆特']] },
-    { title: 'AI', type: 'geosite', items: [
-      ['openai', 'OpenAI'], ['anthropic', 'Claude'], ['google-gemini', 'Gemini'], ['perplexity', 'Perplexity'], ['category-ai-!cn', '海外 AI 合集']] },
-    { title: '社交与其它', type: 'geosite', items: [
-      ['telegram', 'Telegram'], ['twitter', 'X / Twitter'], ['facebook', 'Facebook'], ['instagram', 'Instagram'],
-      ['github', 'GitHub'], ['google', 'Google']] },
-    { title: '按国家 IP（geoip）', type: 'geoip', items: [['jp', '日本'], ['us', '美国'], ['hk', '香港'], ['sg', '新加坡'], ['tw', '台湾']] }
+    { title: '流媒体', items: [
+      ['Netflix', 'geosite:netflix'], ['Disney+', 'geosite:disney'], ['HBO Max', 'geosite:hbo'], ['Prime Video', 'geosite:primevideo'],
+      ['Hulu', 'geosite:hulu'], ['YouTube', 'geosite:youtube'], ['Apple TV+', 'geosite:apple-tvplus'], ['Twitch', 'geosite:twitch'],
+      ['TikTok', 'geosite:tiktok'], ['DAZN', 'geosite:dazn'], ['BBC', 'geosite:bbc'], ['Hotstar', 'geosite:hotstar'],
+      ['Viu', 'geosite:viu'], ['TVB', 'geosite:tvb'], ['myTV SUPER', 'geosite:mytvsuper'], ['ABEMA', 'geosite:abema'],
+      ['DMM', 'geosite:dmm'], ['niconico', 'geosite:niconico'], ['TVer', 'geosite:tver'], ['U-NEXT', 'geosite:unext'],
+      ['巴哈姆特', 'geosite:bahamut'], ['KKTV', 'geosite:kktv'], ['LiTV', 'geosite:litv'], ['Hami Video', 'geosite:hamivideo'],
+      ['CATCHPLAY', 'geosite:catchplay']] },
+    { title: '音乐', items: [
+      ['Spotify', 'geosite:spotify'], ['KKBOX', 'geosite:kkbox'], ['TIDAL', 'geosite:tidal'], ['Deezer', 'geosite:deezer'],
+      ['SoundCloud', 'geosite:soundcloud']] },
+    { title: 'AI', items: [
+      ['OpenAI', 'geosite:openai'], ['Claude', 'geosite:anthropic'], ['Gemini', 'geosite:google-gemini'], ['Grok', 'geosite:xai'],
+      ['Perplexity', 'geosite:perplexity'], ['GitHub Copilot', 'geosite:github-copilot'], ['Cursor', 'geosite:cursor'],
+      ['Poe', 'geosite:poe'], ['Groq', 'geosite:groq'], ['Hugging Face', 'geosite:huggingface'], ['ElevenLabs', 'geosite:elevenlabs'],
+      ['海外 AI 合集', 'geosite:category-ai-!cn']] },
+    { title: '社交与通讯', items: [
+      ['Telegram', 'geosite:telegram'], ['X / Twitter', 'geosite:twitter'], ['Facebook', 'geosite:facebook'], ['Instagram', 'geosite:instagram'],
+      ['Threads', 'geosite:threads'], ['WhatsApp', 'geosite:whatsapp'], ['Discord', 'geosite:discord'], ['Reddit', 'geosite:reddit'],
+      ['LINE', 'geosite:line'], ['Signal', 'geosite:signal'], ['LinkedIn', 'geosite:linkedin'], ['Pinterest', 'geosite:pinterest']] },
+    { title: '游戏', items: [
+      ['Steam', 'geosite:steam'], ['Epic', 'geosite:epicgames'], ['PlayStation', 'geosite:playstation'], ['Xbox', 'geosite:xbox'],
+      ['Nintendo', 'geosite:nintendo'], ['EA', 'geosite:ea'], ['Blizzard', 'geosite:blizzard'], ['Riot', 'geosite:riot'],
+      ['Ubisoft', 'geosite:ubisoft']] },
+    { title: '开发与常用服务', items: [
+      ['Google', 'geosite:google'], ['GitHub', 'geosite:github'], ['GitLab', 'geosite:gitlab'], ['Docker', 'geosite:docker'],
+      ['npm', 'geosite:npmjs'], ['Microsoft', 'geosite:microsoft'], ['Apple', 'geosite:apple'], ['Amazon', 'geosite:amazon'],
+      ['Cloudflare', 'geosite:cloudflare'], ['Dropbox', 'geosite:dropbox'], ['维基百科', 'geosite:wikimedia'], ['PayPal', 'geosite:paypal']] },
+    { title: '节点测速 / 延迟测试', note: '让客户端测出的延迟和速度反映这个出口，而不是本机直连。', items: [
+      ['FlClash · Bettbox · Clash · sing-box 延迟', 'geosite:connectivity-check domain:g.cn,www.google.com'],
+      ['v2rayN 延迟', 'domain:www.google.com,www.youtube.com,www.googlevideo.com,www.gstatic.com'],
+      ['v2rayN 下载测速', 'suffix:cachefly.net domain:speed.cloudflare.com'],
+      ['测速网站（Speedtest、fast.com 等）', 'geosite:category-speedtest'],
+      ['IP 查询（ip.sb、ipinfo、ping0 等）', 'geosite:category-ip-geo-detect']] },
+    { title: '按国家 IP（geoip）', items: [
+      ['日本', 'geoip:jp'], ['美国', 'geoip:us'], ['香港', 'geoip:hk'], ['新加坡', 'geoip:sg'], ['台湾', 'geoip:tw'],
+      ['韩国', 'geoip:kr'], ['英国', 'geoip:gb'], ['德国', 'geoip:de'], ['荷兰', 'geoip:nl'], ['法国', 'geoip:fr'],
+      ['加拿大', 'geoip:ca'], ['澳大利亚', 'geoip:au']] }
   ];
   var TYPES = { domain: 'domain', full: 'domain', suffix: 'suffix', 'domain-suffix': 'suffix', domain_suffix: 'suffix',
     keyword: 'keyword', geosite: 'geosite', geoip: 'geoip', ip: 'ip', cidr: 'ip' };
@@ -304,19 +318,20 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     domain: /^[A-Za-z0-9.-]+\.[A-Za-z0-9-]+$/, suffix: /^\.?[A-Za-z0-9.-]+$/, keyword: /^[A-Za-z0-9.-]+$/,
     geosite: /^[a-z0-9@!._-]+$/, geoip: /^[a-z]{2}$/, ip: /^[0-9A-Fa-f:.]+(\/[0-9]{1,3})?$/
   };
-  var ORDER = ['template', 'geosite', 'geoip', 'suffix', 'domain', 'keyword', 'ip'];
+  var ORDER = ['geosite', 'geoip', 'suffix', 'domain', 'keyword', 'ip'];
 
   var box = document.getElementById('presets');
   PRESETS.forEach(function (g, gi) {
     var d = document.createElement('div'); d.className = 'group';
     var h = document.createElement('h3'); h.textContent = g.title; d.appendChild(h);
+    if (g.note) { var nt = document.createElement('p'); nt.className = 'note'; nt.textContent = g.note; d.appendChild(nt); }
     var c = document.createElement('div'); c.className = 'chips';
     g.items.forEach(function (it, i) {
       var id = 'p' + gi + '-' + i;
       var s = document.createElement('span'); s.className = 'chip';
       var inp = document.createElement('input'); inp.type = 'checkbox'; inp.id = id;
-      inp.dataset.type = g.type; inp.dataset.value = it[0];
-      var lb = document.createElement('label'); lb.htmlFor = id; lb.textContent = it[1]; lb.title = g.type + ':' + it[0];
+      inp.dataset.rules = it[1];
+      var lb = document.createElement('label'); lb.htmlFor = id; lb.textContent = it[0]; lb.title = it[1].split(' ').join('\n');
       s.appendChild(inp); s.appendChild(lb); c.appendChild(s);
     });
     d.appendChild(c); box.appendChild(d);
@@ -324,14 +339,20 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 
   var $ = function (id) { return document.getElementById(id); };
   var cmd = $('cmd'), stat = $('stat'), errs = $('errs'), copyBtn = $('copy');
-  var mode = 'v', text = '', target = 'sb', streamList = null;
+  var mode = 'v', text = '', target = 'sb';
 
   function collect() {
     var m = {}, bad = [];
     var add = function (t, v) { (m[t] = m[t] || []).indexOf(v) < 0 && m[t].push(v); };
-    if ($('tpl-stream').checked) add('template', 'stream');
-    box.querySelectorAll('input:checked').forEach(function (i) { add(i.dataset.type, i.dataset.value); });
-    $('custom').value.split(/[\s,，]+/).forEach(function (tok) {
+    var toks = [];
+    box.querySelectorAll('input:checked').forEach(function (i) {
+      // 预设「类型:值1,值2」展开成单个值，和自定义框同一套解析
+      i.dataset.rules.split(' ').forEach(function (r) {
+        var k = r.indexOf(':');
+        r.slice(k + 1).split(',').forEach(function (v) { toks.push(r.slice(0, k + 1) + v); });
+      });
+    });
+    toks.concat($('custom').value.split(/[\s,，]+/)).forEach(function (tok) {
       if (!tok) return;
       var t, v, k = tok.indexOf(':');
       // 「类型:值」的类型名里一定有 g-z 字母，借此和 IPv6 地址（只有十六进制和冒号）区分
@@ -359,10 +380,6 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
   function renderXray(r) {
     var dom = [], ip = [], m = r.m;
     var push = function (a, v) { a.indexOf(v) < 0 && a.push(v); };
-    if (m.template) {
-      if (!streamList) { text = ''; cmd.className = 'cmd empty'; cmd.textContent = '正在加载默认模板名单…'; copyBtn.disabled = true; stat.textContent = ''; return; }
-      streamList.forEach(function (d) { push(dom, 'domain:' + d); });
-    }
     (m.geosite || []).forEach(function (v) { push(dom, 'geosite:' + v); });
     (m.suffix || []).forEach(function (v) { push(dom, 'domain:' + v.replace(/^\./, '')); });
     (m.domain || []).forEach(function (v) { push(dom, 'full:' + v); });
@@ -374,7 +391,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     if (ip.length) rules.push({ type: 'field', ip: ip, outboundTag: tag });
     $('xr-ip-note').style.display = ip.length ? '' : 'none';
     if (!rules.length) {
-      text = ''; cmd.className = 'cmd empty'; cmd.textContent = '先勾选模板、规则集或填写自定义规则';
+      text = ''; cmd.className = 'cmd empty'; cmd.textContent = '先勾选规则集或填写自定义规则';
       copyBtn.disabled = true; stat.textContent = ''; return;
     }
     text = JSON.stringify(rules, null, 2);
@@ -394,7 +411,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     if (!parts.length) {
       text = '';
       cmd.className = 'cmd empty';
-      cmd.textContent = '先勾选模板、规则集或填写自定义规则';
+      cmd.textContent = '先勾选规则集或填写自定义规则';
       copyBtn.disabled = true; stat.textContent = '';
       return;
     }
@@ -407,10 +424,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
     cmd.innerHTML = '<span class="p"># </span>' + esc(pre) + " <span class=\"q\">'</span>" +
       parts.map(function (p) { var k = p.indexOf(':'); return '<span class="k">' + esc(p.slice(0, k + 1)) + '</span>' + esc(p.slice(k + 1)); }).join(' ') +
       "<span class=\"q\">'</span>";
-    var k = n - (r.m.template ? 1 : 0), s = [];
-    if (r.m.template) s.push('默认模板');
-    if (k) s.push(k + ' 项规则');
-    stat.textContent = s.join(' + ') + (r.bad.length ? ' · ' + r.bad.length + ' 项有误已忽略' : '');
+    stat.textContent = n + ' 项规则' + (r.bad.length ? ' · ' + r.bad.length + ' 项有误已忽略' : '');
     copyBtn.disabled = false;
   }
 
@@ -457,13 +471,6 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
       document.body.removeChild(ta);
     }
   });
-
-  fetch('/rules/stream.txt').then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
-    streamList = t.split('\n').map(function (l) { return l.trim().toLowerCase(); })
-      .filter(function (l) { return l && l[0] !== '#' && RE.suffix.test(l); });
-    if (streamList.length) $('tpl-count').textContent = streamList.length;
-    render();
-  }).catch(function () { streamList = []; render(); });
 
   var root = document.documentElement, themeBtns = document.querySelectorAll('[data-theme-set]');
   var metas = document.querySelectorAll('meta[name="theme-color"]');
