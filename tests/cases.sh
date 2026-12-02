@@ -281,10 +281,11 @@ fi
 
 # ---------- 分流规则
 mkdir -p "$STATE_DIR" "$LD_DIR"
-ld_route_parse 'name:流媒体 template:stream geosite:netflix,Disney suffix:.example.com,foo.org keyword:openai ip:1.2.3.0/24 geoip:JP exit:warp'
-eq "分流：解析规则" 'template=stream|domain_suffix=.example.com,foo.org|domain_keyword=openai|geosite=disney,netflix|geoip=jp|ip_cidr=1.2.3.0/24|流媒体|warp' \
+ld_route_parse 'name:流媒体 geosite:netflix,Disney suffix:.example.com,foo.org keyword:openai ip:1.2.3.0/24 geoip:JP exit:warp'
+eq "分流：解析规则" 'domain_suffix=.example.com,foo.org|domain_keyword=openai|geosite=disney,netflix|geoip=jp|ip_cidr=1.2.3.0/24|流媒体|warp' \
   "$(jq -r 'to_entries | map(.key + "=" + (.value | join(","))) | join("|")' <<<"$R_MATCH")|$R_NAME|$R_EXIT"
 ld_route_parse 'foo:bar' 2>/dev/null && F "分流：未知类型报错" "没有报错" || T "分流：未知类型报错"
+ld_route_parse 'template:stream' 2>/dev/null && F "分流：不再接受 template" "没有报错" || T "分流：不再接受 template"
 ld_route_parse 'domain:a;rm' 2>/dev/null && F "分流：非法字符报错" "没有报错" || T "分流：非法字符报错"
 ld_route_parse 'exit:ss://x' 2>/dev/null && F "分流：exit 只收关键字" "没有报错" || T "分流：exit 只收关键字"
 ld_route_parse 'name:x' 2>/dev/null && F "分流：没有规则报错" "没有报错" || T "分流：没有规则报错"
@@ -334,6 +335,13 @@ rj=$(ld_route_json ipv4_only)
 eq "规则组：出站数（每个链接出口一个）" "7" "$(jq '.outbounds | length' <<<"$rj")"
 eq "规则组：IP 规则前先 resolve" "resolve" "$(jq -r '[.rules[] | select(.action == "resolve")][0].action' <<<"$rj")"
 eq "规则组：规则集 template / geosite / geoip" "template-stream,geosite-netflix,geoip-jp" "$(jq -r '[.rule_set[].tag] | join(",")' <<<"$rj")"
+eq "规则组：同步时下载失败沿用旧文件" "0|1" "$(
+  ld_rules_fetch() { [[ $1 != template ]] && : >"$LD_RULES/$1-$2.srs"; }
+  ld_rules_sync force >/dev/null; printf '%s|' $?; [[ -s $LD_RULES/template-stream.json ]] && echo 1)"
+eq "规则组：同步时下载失败且没有旧文件则报错" "1" "$(
+  ld_rules_fetch() { [[ $1 != template ]] && : >"$LD_RULES/$1-$2.srs"; }
+  mv "$LD_RULES/template-stream.json" "$LD_RULES/.keep"; ld_rules_sync force >/dev/null; echo $?
+  mv "$LD_RULES/.keep" "$LD_RULES/template-stream.json")"
 eq "规则组：block 用 reject" "reject" "$(jq -r '.rules[] | select(.domain == ["ads.example.com"]) | .action' <<<"$rj")"
 # 内网拦截不能被域名绕过：直连的域名规则前先解析再拦，链式出口的不在本机解析
 rj=$(ld_route_json ipv4_only "$(ld_private_guard)")

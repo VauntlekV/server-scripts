@@ -7973,8 +7973,8 @@ ld_warp_reregister() {
 # 规则组存 $LD_ROUTES（JSON 数组，root 600）：[{name, match: {domain, domain_suffix, domain_keyword,
 #   geosite, geoip, ip_cidr}, exit}]，exit 是 sing-box 出站对象（不含 tag），或 "direct" / "warp" / "block"。
 # geosite / geoip 规则集（.srs）由本脚本下载到 $LD_RULES，配置里作本地 rule_set，sing-box 运行时不联网拉规则。
-# template:名称 引用站点上的域名模板（$LD_TPL_URL/名称.txt，每行一个域名后缀），下载后转成本地 source 规则集；
-#   「更新规则集」时重新下载，模板改了不用重新添加。
+# template:名称 是旧版的站点域名模板（$LD_TPL_URL/名称.txt）。站点已不再提供、也不能再添加；
+#   已有规则组里的 template 继续用本机缓存的规则集，下载失败时沿用旧文件。
 # 命令：v --route '<规则>'，规则可在 $LD_ROUTE_WEB 勾选生成；v --route 不带规则打开管理菜单。
 readonly LD_ROUTES=$STATE_DIR/landing-routes.json
 readonly LD_RULES=$LD_DIR/rules
@@ -7991,7 +7991,7 @@ ld_routes() { if [[ -s $LD_ROUTES ]]; then cat "$LD_ROUTES"; else echo '[]'; fi;
 ld_routes_use_warp() { ld_routes | jq -e 'any(.[]; .exit == "warp")' >/dev/null; }
 
 # ld_route_parse '规则'：类型:值1,值2 …，空格分隔 → R_MATCH（JSON）、R_NAME、R_EXIT
-#   domain 完整域名 / suffix 域名后缀 / keyword 关键词 / geosite / geoip 国家代码 / ip 网段 / template 站点模板，
+#   domain 完整域名 / suffix 域名后缀 / keyword 关键词 / geosite / geoip 国家代码 / ip 网段，
 #   另有 name:组名、exit:direct|warp|block（不写则运行时询问出口）
 ld_route_parse() {
   local tok key k re v toks=() vs=()
@@ -8011,14 +8011,13 @@ ld_route_parse() {
       keyword|domain_keyword|domain-keyword) k=domain_keyword re='^[A-Za-z0-9.-]+$' ;;
       geosite) k=geosite re='^[a-z0-9@!._-]+$' ;;
       geoip) k=geoip re='^[a-z]{2}$' ;;
-      template|tpl) k=template re='^[a-z0-9-]+$' ;;
       ip|cidr|ip_cidr|ip-cidr) k=ip_cidr re='^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$' ;;
       *) err "未知类型：$key"; return 1 ;;
     esac
     IFS=, read -ra vs <<<"${tok#*:}"
     for v in "${vs[@]}"; do
       [[ -n $v ]] || continue
-      [[ $k == geosite || $k == geoip || $k == template ]] && v=${v,,}
+      [[ $k == geosite || $k == geoip ]] && v=${v,,}
       [[ $v =~ $re ]] || { err "$key 的值无效：$v"; return 1; }
       m[$k]+="$v"$'\n'
     done
@@ -8192,8 +8191,13 @@ ld_rules_sync() {
   local kind name want=" " f
   while read -r kind name; do
     [[ -n $name ]] || continue
-    ld_rules_fetch "$kind" "$name" "${1:-}" || return 1
-    if [[ $kind == template ]]; then want+="$kind-$name.json "; else want+="$kind-$name.srs "; fi
+    if [[ $kind == template ]]; then f=$kind-$name.json; else f=$kind-$name.srs; fi
+    want+="$f "
+    if ! ld_rules_fetch "$kind" "$name" "${1:-}"; then
+      # 已有旧文件就沿用（例如旧版模板已从站点下线），一个下载失败不影响其它规则集
+      [[ -s $LD_RULES/$f ]] || return 1
+      warn "沿用本机已有的 $kind:$name"
+    fi
   done < <(ld_routes | jq -r '.[].match | ((.geosite // [])[] | "geosite " + .), ((.geoip // [])[] | "geoip " + .),
                                          ((.template // [])[] | "template " + .)')
   for f in "$LD_RULES"/*; do
@@ -8399,7 +8403,7 @@ ld_route_menu() {
   local c v n
   ui_prompt c
   case $c in
-    1) echo "  类型：domain suffix keyword geosite geoip ip template，可加 name:组名"
+    1) echo "  类型：domain suffix keyword geosite geoip ip，可加 name:组名"
        read -rp "规则（如 geosite:netflix suffix:example.com）: " v || return 1
        ld_route_add "$v" ;;
     2) n=$(ld_routes | jq length)
