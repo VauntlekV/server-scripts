@@ -5851,8 +5851,8 @@ xui_access_log_set() {  # 路径 | none：写进模板后重启 x-ui 生效
   xui_active
 }
 
-# 订阅里节点显示的名字：入站备注 + 剩余流量
-readonly XUI_REMARK_TPL='{{INBOUND}}|🫠{{TRAFFIC_LEFT}}'
+# 订阅里节点显示的名字：只用入站备注，不带流量
+readonly XUI_REMARK_TPL='{{INBOUND}}|🫠'
 
 # 面板 / 订阅只听本机，订阅地址用伪装站域名 + 公网订阅端口 + 随机路径（不要伪装站时订阅关闭）
 xui_apply_settings() {
