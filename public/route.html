@@ -274,6 +274,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 (function () {
   var PRESETS = [
     { title: '流媒体', items: [
+      ['海外影音娱乐合集', 'geosite:category-entertainment'],
       ['Netflix', 'geosite:netflix'], ['Disney+', 'geosite:disney'], ['HBO Max', 'geosite:hbo'], ['Prime Video', 'geosite:primevideo'],
       ['Hulu', 'geosite:hulu'], ['YouTube', 'geosite:youtube'], ['Apple TV+', 'geosite:apple-tvplus'], ['Twitch', 'geosite:twitch'],
       ['TikTok', 'geosite:tiktok'], ['DAZN', 'geosite:dazn'], ['BBC', 'geosite:bbc'], ['Hotstar', 'geosite:hotstar'],
@@ -285,28 +286,31 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
       ['Spotify', 'geosite:spotify'], ['KKBOX', 'geosite:kkbox'], ['TIDAL', 'geosite:tidal'], ['Deezer', 'geosite:deezer'],
       ['SoundCloud', 'geosite:soundcloud']] },
     { title: 'AI', items: [
+      ['海外 AI 合集', 'geosite:category-ai-!cn'],
       ['OpenAI', 'geosite:openai'], ['Claude', 'geosite:anthropic'], ['Gemini', 'geosite:google-gemini'], ['Grok', 'geosite:xai'],
       ['Perplexity', 'geosite:perplexity'], ['GitHub Copilot', 'geosite:github-copilot'], ['Cursor', 'geosite:cursor'],
-      ['Poe', 'geosite:poe'], ['Groq', 'geosite:groq'], ['Hugging Face', 'geosite:huggingface'], ['ElevenLabs', 'geosite:elevenlabs'],
-      ['海外 AI 合集', 'geosite:category-ai-!cn']] },
+      ['Poe', 'geosite:poe'], ['Groq', 'geosite:groq'], ['Hugging Face', 'geosite:huggingface'], ['ElevenLabs', 'geosite:elevenlabs']] },
     { title: '社交与通讯', items: [
+      ['海外社交合集', 'geosite:category-social-media-!cn'], ['通讯合集', 'geosite:category-communication'],
       ['Telegram', 'geosite:telegram'], ['X / Twitter', 'geosite:twitter'], ['Facebook', 'geosite:facebook'], ['Instagram', 'geosite:instagram'],
       ['Threads', 'geosite:threads'], ['WhatsApp', 'geosite:whatsapp'], ['Discord', 'geosite:discord'], ['Reddit', 'geosite:reddit'],
       ['LINE', 'geosite:line'], ['Signal', 'geosite:signal'], ['LinkedIn', 'geosite:linkedin'], ['Pinterest', 'geosite:pinterest']] },
     { title: '游戏', items: [
+      ['海外游戏合集', 'geosite:category-games-!cn'],
       ['Steam', 'geosite:steam'], ['Epic', 'geosite:epicgames'], ['PlayStation', 'geosite:playstation'], ['Xbox', 'geosite:xbox'],
       ['Nintendo', 'geosite:nintendo'], ['EA', 'geosite:ea'], ['Blizzard', 'geosite:blizzard'], ['Riot', 'geosite:riot'],
       ['Ubisoft', 'geosite:ubisoft']] },
     { title: '开发与常用服务', items: [
+      ['开发合集', 'geosite:category-dev'],
       ['Google', 'geosite:google'], ['GitHub', 'geosite:github'], ['GitLab', 'geosite:gitlab'], ['Docker', 'geosite:docker'],
       ['npm', 'geosite:npmjs'], ['Microsoft', 'geosite:microsoft'], ['Apple', 'geosite:apple'], ['Amazon', 'geosite:amazon'],
       ['Cloudflare', 'geosite:cloudflare'], ['Dropbox', 'geosite:dropbox'], ['维基百科', 'geosite:wikimedia'], ['PayPal', 'geosite:paypal']] },
     { title: '节点测速 / 延迟测试', note: '让客户端测出的延迟和速度反映这个出口，而不是本机直连。', items: [
+      ['测速网站合集（Speedtest、fast.com 等）', 'geosite:category-speedtest'],
+      ['IP 查询合集（ip.sb、ipinfo、ping0 等）', 'geosite:category-ip-geo-detect'],
       ['FlClash · Bettbox · Clash · sing-box 延迟', 'geosite:connectivity-check domain:g.cn,www.google.com'],
       ['v2rayN 延迟', 'domain:www.google.com,www.youtube.com,www.googlevideo.com,www.gstatic.com'],
-      ['v2rayN 下载测速', 'suffix:cachefly.net domain:speed.cloudflare.com'],
-      ['测速网站（Speedtest、fast.com 等）', 'geosite:category-speedtest'],
-      ['IP 查询（ip.sb、ipinfo、ping0 等）', 'geosite:category-ip-geo-detect']] },
+      ['v2rayN 下载测速', 'suffix:cachefly.net domain:speed.cloudflare.com']] },
     { title: '按国家 IP（geoip）', items: [
       ['日本', 'geoip:jp'], ['美国', 'geoip:us'], ['香港', 'geoip:hk'], ['新加坡', 'geoip:sg'], ['台湾', 'geoip:tw'],
       ['韩国', 'geoip:kr'], ['英国', 'geoip:gb'], ['德国', 'geoip:de'], ['荷兰', 'geoip:nl'], ['法国', 'geoip:fr'],
