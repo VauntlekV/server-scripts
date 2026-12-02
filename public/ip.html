@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IP 与分流检测 · v</title>
-<meta name="description" content="本机出口 IP、常用站点分流出口测试、网络延迟点阵、任意 IP 详情查询与 WebRTC 泄露检测">
+<meta name="description" content="任意 IP 详情查询、本机出口 IP、常用站点分流出口测试、网络延迟点阵与 WebRTC 泄露检测">
 <meta name="color-scheme" content="light dark">
 <script>
 try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -55,16 +55,6 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
   --orb-1: rgba(20, 184, 166, .16);
   --orb-2: rgba(14, 165, 233, .11);
   --orb-opacity: .72;
-  --term: #0c1316;
-  --term-bar: #121c20;
-  --term-border: rgba(15, 36, 38, .18);
-  --term-text: #e4eeed;
-  --term-dim: #738a8c;
-  --term-rule: #213237;
-  --term-head: #2dd4bf;
-  --term-key: #6ee7b7;
-  --term-acc: #fbbf24;
-  --term-cmd: #7dd3fc;
   --shadow-sm: 0 1px 2px rgba(13, 23, 23, .04), 0 6px 18px -8px rgba(13, 35, 34, .08);
   --shadow-lg: 0 2px 4px rgba(13, 23, 23, .05), 0 24px 50px -24px rgba(7, 36, 36, .24);
   --display: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
@@ -101,9 +91,6 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
     --orb-1: rgba(20, 184, 166, .20);
     --orb-2: rgba(56, 189, 248, .12);
     --orb-opacity: .66;
-    --term: #060a0c;
-    --term-bar: #0c1417;
-    --term-border: rgba(45, 212, 191, .16);
     --shadow-sm: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 8px 20px -12px rgba(0, 0, 0, .6);
     --shadow-lg: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 28px 60px -24px rgba(0, 0, 0, .75);
   }
@@ -137,9 +124,6 @@ try { var t = localStorage.getItem('theme'); if (t === 'dark' || t === 'light') 
   --orb-1: rgba(20, 184, 166, .20);
   --orb-2: rgba(56, 189, 248, .12);
   --orb-opacity: .66;
-  --term: #060a0c;
-  --term-bar: #0c1417;
-  --term-border: rgba(45, 212, 191, .16);
   --shadow-sm: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 8px 20px -12px rgba(0, 0, 0, .6);
   --shadow-lg: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 28px 60px -24px rgba(0, 0, 0, .75);
 }
@@ -320,6 +304,16 @@ a { color: inherit; }
   color: var(--ink);
 }
 .brand-icon svg { width: 17px; height: 17px; display: block; }
+.flag-svg {
+  display: inline-block;
+  width: 18px;
+  height: 13px;
+  border-radius: 2px;
+  object-fit: cover;
+  vertical-align: -2px;
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, .22);
+  flex-shrink: 0;
+}
 
 .sub-btn {
   display: inline-flex; align-items: center; gap: 6px;
@@ -398,45 +392,6 @@ a { color: inherit; }
 .badge.accent { color: var(--accent-ink); background: var(--accent-wash); border-color: transparent; }
 .badge.mono { font-family: var(--mono); }
 
-/* ── 终端快捷命令 ── */
-.term-card {
-  background: var(--term);
-  border: 1px solid var(--term-border);
-  border-radius: 15px;
-  box-shadow: var(--shadow-sm);
-  overflow: hidden;
-}
-.term-bar {
-  display: flex; align-items: center; gap: 7px;
-  padding: 10px 16px; background: var(--term-bar); border-bottom: 1px solid var(--term-rule);
-}
-.term-bar i { width: 9px; height: 9px; border-radius: 50%; }
-.term-bar i:nth-child(1) { background: #f87171; opacity: .85; }
-.term-bar i:nth-child(2) { background: #fbbf24; opacity: .85; }
-.term-bar i:nth-child(3) { background: #34d399; opacity: .85; }
-.term-bar .title { margin-left: 8px; font: 500 12px var(--mono); color: var(--term-dim); }
-.cli-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--term-rule); }
-.cli-item {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 11px 14px; background: var(--term); min-width: 0;
-}
-.cli-code {
-  flex: 1; min-width: 0;
-  font: 12.5px/1.5 var(--mono); color: var(--term-text);
-  overflow-x: auto; white-space: nowrap; scrollbar-width: none;
-}
-.cli-code::-webkit-scrollbar { display: none; }
-.cli-code .p { color: var(--term-head); font-weight: 600; }
-.cli-code .c { color: var(--term-dim); margin-left: 8px; }
-.cli-copy {
-  flex: none; padding: 4px 10px; border-radius: 6px;
-  border: 1px solid var(--term-rule); background: var(--term-bar);
-  color: var(--term-head); font: 600 11.5px var(--sans); cursor: pointer;
-  transition: background .15s, color .15s, border-color .15s;
-}
-.cli-copy:hover { border-color: var(--term-head); }
-.cli-copy.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
-
 /* ── 分流出口测试 ── */
 .summary-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
@@ -497,11 +452,28 @@ a { color: inherit; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px 15px; border-radius: 11px;
   border: 1px solid var(--rule); background: var(--paper);
+  min-width: 0;
 }
-.lat-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.lat-name { font: 600 13.5px var(--sans); color: var(--ink); display: flex; align-items: center; gap: 6px; }
-.lat-tag { font: 500 10.5px var(--sans); padding: 1px 6px; border-radius: 999px; background: var(--surface); color: var(--faint); }
-.lat-dots { display: inline-flex; align-items: center; gap: 6px; }
+.lat-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.lat-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lat-name { font: 600 13.5px/1.25 var(--sans); color: var(--ink); display: flex; align-items: center; gap: 6px; }
+.lat-tag { font: 500 10.5px var(--sans); padding: 1px 6px; border-radius: 999px; background: var(--surface); color: var(--faint); flex: none; }
+.lat-ip-tag {
+  display: inline-flex; align-items: center; gap: 5px;
+  align-self: flex-start; max-width: 100%;
+  padding: 2px 7px; border-radius: 6px;
+  border: 1px solid var(--rule); background: var(--surface);
+  color: var(--soft); font: 500 11px/1.35 var(--mono);
+  cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.lat-ip-tag:hover { color: var(--accent-ink); border-color: var(--accent-ring); background: var(--accent-wash); }
+.lat-ip-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lat-ip-tag.is-pending { cursor: default; color: var(--faint); opacity: .78; }
+.lat-ip-tag.is-pending:hover { color: var(--faint); border-color: var(--rule); background: var(--surface); }
+.lat-ip-tag .flag-svg { width: 15px; height: 11px; vertical-align: 0; }
+.lat-ip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 152px; }
+.lat-dots { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .lat-dot {
   width: 11px; height: 11px; border-radius: 50%;
   background: var(--rule); transition: transform .15s, background .2s;
@@ -514,25 +486,29 @@ a { color: inherit; }
 .lat-ms { font: 600 12.5px var(--mono); color: var(--ink); min-width: 56px; text-align: right; }
 .lat-ms.muted { color: var(--faint); font-weight: 500; }
 
-/* ── 工具双卡 ── */
-.tools-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
-.lookup-form { display: flex; gap: 8px; margin-bottom: 14px; }
+/* ── 任意 IP 详情查询 & WebRTC ── */
+#lookup-card { scroll-margin-top: 20px; }
+.lookup-form { display: flex; gap: 8px; margin-bottom: 0; }
 .lookup-form input {
   flex: 1; min-width: 0;
   font: 13.5px/1.5 var(--mono); color: var(--ink);
   background: var(--paper); border: 1px solid var(--rule); border-radius: 9px;
-  padding: 8px 12px; transition: border-color .15s, box-shadow .15s;
+  padding: 9px 13px; transition: border-color .15s, box-shadow .15s;
 }
 .lookup-form input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+.lookup-result { margin-top: 14px; }
+.lookup-result:empty { display: none; margin-top: 0; }
 .kv {
-  display: grid; grid-template-columns: auto 1fr; gap: 6px 16px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 24px;
   margin: 0; font-size: 13px; border-top: 1px solid var(--rule); padding-top: 12px;
 }
+.kv-item { display: grid; grid-template-columns: 76px 1fr; gap: 10px; align-items: baseline; min-width: 0; }
+.kv-item.kv-full { grid-column: 1 / -1; }
 .kv dt { color: var(--faint); font-weight: 500; white-space: nowrap; }
 .kv dd { margin: 0; color: var(--ink); font-family: var(--mono); word-break: break-all; }
 .kv dd.sans { font-family: var(--sans); }
 .empty-hint { font-size: 13px; color: var(--faint); margin: 4px 0 0; }
-.err-text { font-size: 13px; color: var(--bad); margin: 6px 0 0; }
+.err-text { font-size: 13px; color: var(--bad); margin: 4px 0 0; }
 
 .rtc-status {
   display: flex; align-items: center; gap: 8px;
@@ -543,7 +519,8 @@ a { color: inherit; }
 .rtc-status.ok { color: var(--ok); background: var(--ok-wash); border-color: transparent; }
 .rtc-status.warn { color: var(--warn); background: var(--warn-wash); border-color: transparent; }
 .rtc-status.bad { color: var(--bad); background: var(--bad-wash); border-color: transparent; }
-.rtc-group { margin-top: 10px; }
+.rtc-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.rtc-group { margin-top: 0; }
 .rtc-group h4 { margin: 0 0 6px; font: 600 12px var(--sans); color: var(--faint); }
 .rtc-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .rtc-chip {
@@ -576,13 +553,13 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
 
 @media (max-width: 1040px) {
   .exit-grid { grid-template-columns: 1fr; }
-  .cli-list { grid-template-columns: 1fr; }
   .site-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tools-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
   .page { padding: 0 18px; }
   .lat-grid { grid-template-columns: 1fr; }
+  .kv { grid-template-columns: 1fr; }
+  .rtc-groups { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
   .page { padding: 0 14px; }
@@ -590,6 +567,8 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
   .brand-sub { display: none; }
   .card { padding: 16px 15px; }
   .site-grid { grid-template-columns: 1fr; }
+  .lat-row { flex-wrap: wrap; gap: 10px; }
+  .lat-dots { margin-left: auto; }
   .link { padding: 5px 9px; font-size: 13px; }
   .mask-btn span { display: none; }
 }
@@ -622,10 +601,23 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
 </header>
 
 <main class="stack">
-  <!-- 1. Hero Card: 当前出口总览 -->
+  <!-- 1. 任意 IP 详情查询 -->
+  <section class="card ripple-surface" id="lookup-card">
+    <div class="card-head">
+      <h1><span class="n">01</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>任意 IP 详情查询</h1>
+      <button type="button" class="sub-btn" id="lookup-clear" hidden>清空</button>
+    </div>
+    <form class="lookup-form" id="lookup-form">
+      <input type="text" id="lookup-input" placeholder="输入 IPv4 / IPv6 查询归属、ASN、网络类型与风险画像，或点击下方任意 IP" spellcheck="false" autocomplete="off">
+      <button type="submit" class="primary-btn" id="lookup-btn"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>查询</button>
+    </form>
+    <div class="lookup-result" id="lookup-result"></div>
+  </section>
+
+  <!-- 2. 当前出口总览 -->
   <section class="card ripple-surface">
     <div class="card-head">
-      <h1><span class="n">01</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>当前出口总览</h1>
+      <h2><span class="n">02</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>当前出口总览</h2>
       <button type="button" class="sub-btn" id="retest-all"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>重新检测</button>
     </div>
     <div class="edge-strip" id="edge-strip">
@@ -679,32 +671,10 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     </div>
   </section>
 
-  <!-- 2. 终端快捷命令 -->
-  <section class="term-card ripple-surface" aria-label="终端快捷命令">
-    <div class="term-bar">
-      <i></i><i></i><i></i>
-      <span class="title">CLI · 终端查询出口 IP</span>
-    </div>
-    <div class="cli-list">
-      <div class="cli-item">
-        <code class="cli-code"><span class="p">$ </span>curl sh.vauntlek.cc/ip<span class="c"># 纯 IP</span></code>
-        <button type="button" class="cli-copy" data-cmd="curl sh.vauntlek.cc/ip">复制</button>
-      </div>
-      <div class="cli-item">
-        <code class="cli-code"><span class="p">$ </span>curl sh.vauntlek.cc/ip?full<span class="c"># 详情</span></code>
-        <button type="button" class="cli-copy" data-cmd="curl sh.vauntlek.cc/ip?full">复制</button>
-      </div>
-      <div class="cli-item">
-        <code class="cli-code"><span class="p">$ </span>curl sh.vauntlek.cc/ip?json<span class="c"># JSON</span></code>
-        <button type="button" class="cli-copy" data-cmd="curl sh.vauntlek.cc/ip?json">复制</button>
-      </div>
-    </div>
-  </section>
-
   <!-- 3. 常用站点分流出口测试 -->
   <section class="card ripple-surface">
     <div class="card-head">
-      <h2><span class="n">02</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>常用站点分流出口测试</h2>
+      <h2><span class="n">03</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>常用站点分流出口测试</h2>
       <button type="button" class="sub-btn" id="retest-split"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>重测分流</button>
     </div>
     <div class="summary-bar" id="split-summary">
@@ -717,33 +687,20 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
   <!-- 4. 网络连通性延迟点阵 -->
   <section class="card ripple-surface">
     <div class="card-head">
-      <h2><span class="n">03</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>网络连通性延迟点阵</h2>
+      <h2><span class="n">04</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>网络连通性延迟点阵</h2>
       <button type="button" class="sub-btn" id="retest-lat"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>重测延迟</button>
     </div>
     <div class="lat-grid" id="lat-grid"></div>
   </section>
 
-  <!-- 5. 工具双卡: 任意 IP 详情查询 + WebRTC 泄露检测 -->
-  <div class="tools-grid">
-    <section class="card ripple-surface" id="lookup-card">
-      <div class="card-head">
-        <h2><span class="n">04</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>任意 IP 详情查询</h2>
-      </div>
-      <form class="lookup-form" id="lookup-form">
-        <input type="text" id="lookup-input" placeholder="输入 IPv4 或 IPv6，如 1.1.1.1" spellcheck="false" autocomplete="off">
-        <button type="submit" class="primary-btn" id="lookup-btn"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>查询</button>
-      </form>
-      <div id="lookup-result">
-        <p class="empty-hint">输入任意公网 IP，或点击上方任意出口 IP 直接查询归属、ASN、网络类型与风险画像。</p>
-      </div>
-    </section>
-
-    <section class="card ripple-surface">
-      <div class="card-head">
-        <h2><span class="n">05</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>WebRTC 泄露检测</h2>
-        <button type="button" class="sub-btn" id="retest-rtc"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>重新检测</button>
-      </div>
-      <div class="rtc-status" id="rtc-status">检测中…</div>
+  <!-- 5. WebRTC 泄露检测 -->
+  <section class="card ripple-surface">
+    <div class="card-head">
+      <h2><span class="n">05</span><svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>WebRTC 泄露检测</h2>
+      <button type="button" class="sub-btn" id="retest-rtc"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>重新检测</button>
+    </div>
+    <div class="rtc-status" id="rtc-status">检测中…</div>
+    <div class="rtc-groups">
       <div class="rtc-group">
         <h4>公网 STUN 反射 IP</h4>
         <div class="rtc-list" id="rtc-public"><span class="empty-hint" style="margin:0">收集 ICE 候选中…</span></div>
@@ -752,8 +709,8 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         <h4>本地 / mDNS 候选</h4>
         <div class="rtc-list" id="rtc-local"><span class="empty-hint" style="margin:0">-</span></div>
       </div>
-    </section>
-  </div>
+    </div>
+  </section>
 </main>
 
 <footer>
@@ -770,7 +727,9 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     slots: { cn: '', v4: '', v6: '', cf: '' },
     ipCache: {},
     inFlight: {},
-    splitResults: {}
+    splitResults: {},
+    googleEcs: '',
+    latDirectIps: { byte: '', cf: '' }
   };
 
   /* ── IP 脱敏与格式化 ── */
@@ -804,6 +763,11 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
       el.textContent = maskIp(raw);
       el.title = state.hideIp ? '已隐藏' : raw;
     });
+    document.querySelectorAll('.lat-ip-tag[data-raw-ip]').forEach(function (btn) {
+      var note = btn.dataset.note || '';
+      var raw = btn.dataset.rawIp || '';
+      btn.title = state.hideIp ? (note + ' · 已隐藏（点击查询详情）') : (note + ' · ' + raw + '（点击查询详情）');
+    });
   }
 
   var maskBtn = $('mask-toggle');
@@ -813,11 +777,11 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     refreshAllMasks();
   });
 
-  /* ── 国旗 Emoji & 通用工具 ── */
-  function flagEmoji(cc) {
-    if (!cc || cc.length !== 2) return '';
-    var up = cc.toUpperCase();
-    return String.fromCodePoint(0x1F1E6 + up.charCodeAt(0) - 65, 0x1F1E6 + up.charCodeAt(1) - 65);
+  /* ── 国旗 SVG & 通用工具 ── */
+  function flagHtml(cc) {
+    var code = String(cc || '').trim().toLowerCase();
+    if (!/^[a-z]{2}$/.test(code)) return '';
+    return '<img class="flag-svg" src="/flags/' + code + '.svg" alt="' + code.toUpperCase() + '" width="18" height="13" loading="lazy" onerror="this.style.display=\'none\'">';
   }
 
   function esc(s) {
@@ -889,14 +853,14 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     return p;
   }
 
-  function formatLoc(d) {
+  function formatLocHtml(d) {
     if (!d) return '';
     var parts = [];
-    var flag = flagEmoji(d.country);
+    var flag = flagHtml(d.country);
     var country = d.country_name || d.country || '';
-    if (flag || country) parts.push((flag ? flag + ' ' : '') + country);
-    if (d.region && d.region !== country) parts.push(d.region);
-    if (d.city && d.city !== d.region) parts.push(d.city);
+    if (flag || country) parts.push((flag ? flag + ' ' : '') + esc(country));
+    if (d.region && d.region !== country) parts.push(esc(d.region));
+    if (d.city && d.city !== d.region) parts.push(esc(d.city));
     return parts.join(' · ');
   }
 
@@ -907,17 +871,22 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     return '';
   }
 
-  /* ── 1. Hero: CF Edge + 国内直连 + IPv4 + IPv6 ── */
+  /* ── 2. 当前出口总览: CF Edge + 国内直连 + IPv4 + IPv6 ── */
   function loadCfEdge() {
     fetchWithTimeout('/api/ip', {}, 5000)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
         if (!d || !d.ip) { $('cf-ip').textContent = '获取失败'; return; }
         state.slots.cf = d.ip;
-        setIpEl($('cf-ip'), d.ip);
+        var cfEl = $('cf-ip');
+        setIpEl(cfEl, d.ip);
+        cfEl.style.cursor = 'pointer';
+        cfEl.onclick = function () { triggerLookup(d.ip); };
         $('cf-colo').textContent = d.colo || '-';
         $('cf-proto').textContent = d.httpProtocol || '-';
         $('cf-tls').textContent = d.tlsVersion || '-';
+        refreshLatencyIpTags();
+        enrichIp(d.ip, false).then(refreshLatencyIpTags);
       })
       .catch(function () { $('cf-ip').textContent = '请求失败'; });
   }
@@ -927,6 +896,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         badgesEl = $('badges-' + slot), dotEl = $('dot-' + slot),
         copyBtn = document.querySelector('[data-copy-slot="' + slot + '"]');
     state.slots[slot] = ip || '';
+    refreshLatencyIpTags();
     if (!ip) {
       ipEl.className = 'exit-ip muted';
       ipEl.removeAttribute('data-ip');
@@ -948,13 +918,14 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         metaEl.textContent = extraNote || '归属查询暂不可用';
         return;
       }
-      metaEl.textContent = formatLoc(d) || '未知地区';
+      metaEl.innerHTML = formatLocHtml(d) || '未知地区';
       asnEl.textContent = (d.asn ? 'AS' + String(d.asn).replace(/^AS/i, '') + ' · ' : '') + (d.org || d.isp || '');
       var html = '';
       if (d.type_label && d.type !== 'unknown' && d.type_label !== '未知') html += '<span class="badge accent">' + esc(d.type_label) + '</span>';
       html += riskBadgeHtml(d.risk_level);
       if (extraNote) html += '<span class="badge warn" title="' + esc(extraNote) + '">' + esc(extraNote) + '</span>';
       badgesEl.innerHTML = html;
+      refreshLatencyIpTags();
     });
   }
 
@@ -1024,13 +995,6 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     });
   });
 
-  /* ── 2. 终端快捷命令复制 ── */
-  document.querySelectorAll('.cli-copy').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      copyText(btn.dataset.cmd, btn, '已复制');
-    });
-  });
-
   /* ── 品牌内联 SVG 图标（零外部依赖，深浅双色自适应） ── */
   var BRAND_ICONS = {
     netease: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5.5" fill="#E60026"/><path d="M7.5 16.5V7.8l7 8.4V7.5" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -1048,7 +1012,6 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     x: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.2 3h3.1l-6.8 7.8L22.5 21h-6.3l-4.9-6.4L5.7 21H2.6l7.3-8.3L2.2 3h6.4l4.4 5.9L18.2 3zm-1.1 16.2h1.7L7.6 4.7H5.8l11.3 14.5z"/></svg>',
     notion: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M8.5 16.5v-9l7 9v-9"/></svg>',
     medium: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="7" cy="12" r="4.8"/><ellipse cx="15.2" cy="12" rx="2.5" ry="4.5"/><ellipse cx="20" cy="12" rx="1.1" ry="4"/></svg>',
-    v2ex: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.2" y="4" width="19.6" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><text x="12" y="15.3" text-anchor="middle" fill="currentColor" font-family="ui-monospace,monospace" font-size="9.5" font-weight="800">V2</text></svg>',
     cf: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 17.5H6.8a3.8 3.8 0 0 1-.5-7.6A5.2 5.2 0 0 1 16.2 9a3.5 3.5 0 0 1 1.3 8.5z" fill="#F38020"/><path d="M18.6 12.2a2.5 2.5 0 0 1 2.4 2.6 2.5 2.5 0 0 1-2.5 2.7h-2.2" fill="#FAAE40"/></svg>',
     npm: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2" fill="#CB3837"/><path d="M6.2 15.5v-7h3.2v5.3h1.6V8.5h1.6v7H6.2zm8.2 0v-7h3.4v5.3h-1.7v-3.6h-.1v5.3h-1.6z" fill="#fff"/></svg>',
     gitlab: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.8l3.7-11.2H8.3L12 20.8z" fill="#E24329"/><path d="M12 20.8L8.3 9.6H3.2L12 20.8z" fill="#FC6D26"/><path d="M3.2 9.6L2 13.3a.8.8 0 0 0 .3.9L12 20.8 3.2 9.6z" fill="#FCA326"/><path d="M3.2 9.6h5.1L6.1 3.1a.4.4 0 0 0-.8 0L3.2 9.6z" fill="#E24329"/><path d="M12 20.8l3.7-11.2h5.1L12 20.8z" fill="#FC6D26"/><path d="M20.8 9.6L22 13.3a.8.8 0 0 1-.3.9L12 20.8l8.8-11.2z" fill="#FCA326"/><path d="M20.8 9.6h-5.1l2.2-6.5a.4.4 0 0 1 .8 0l2.1 6.5z" fill="#E24329"/></svg>',
@@ -1082,9 +1045,8 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
       ]
     },
     {
-      title: 'Google & Antigravity',
+      title: 'Antigravity & Gemini',
       sites: [
-        { id: 'google', name: 'Google', domain: 'www.google.com', type: 'google-ecs' },
         { id: 'antigravity', name: 'Antigravity', domain: 'antigravity.google', type: 'reach', url: 'https://antigravity.google/', note: '连通性检测（不支持浏览器读 IP）' },
         { id: 'antigravity-api', name: 'Antigravity API', domain: 'cloudcode-pa.googleapis.com', type: 'reach', url: 'https://cloudcode-pa.googleapis.com/', note: 'Antigravity 核心接口连通性' },
         { id: 'gemini', name: 'Gemini', domain: 'gemini.google.com', type: 'reach', url: 'https://gemini.google.com/', note: '连通性检测（不支持浏览器读 IP）' }
@@ -1095,8 +1057,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
       sites: [
         { id: 'x', name: 'X', domain: 'x.com', type: 'cf' },
         { id: 'notion', name: 'Notion', domain: 'www.notion.so', type: 'cf' },
-        { id: 'medium', name: 'Medium', domain: 'medium.com', type: 'cf' },
-        { id: 'v2ex', name: 'V2EX', domain: 'v2ex.com', type: 'cf' }
+        { id: 'medium', name: 'Medium', domain: 'medium.com', type: 'cf' }
       ]
     },
     {
@@ -1142,9 +1103,9 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     Object.keys(state.splitResults).forEach(function (id) {
       var item = state.splitResults[id];
       if (!item || !item.ip) return;
-      if (!counts[item.ip]) counts[item.ip] = { ip: item.ip, count: 0, loc: item.loc || '' };
+      if (!counts[item.ip]) counts[item.ip] = { ip: item.ip, count: 0, locHtml: item.locHtml || '' };
       counts[item.ip].count++;
-      if (item.loc && !counts[item.ip].loc) counts[item.ip].loc = item.loc;
+      if (item.locHtml && !counts[item.ip].locHtml) counts[item.ip].locHtml = item.locHtml;
     });
     var list = Object.keys(counts).map(function (k) { return counts[k]; }).sort(function (a, b) { return b.count - a.count; });
     bar.innerHTML = '<span class="summary-title">分流出口汇总</span>';
@@ -1159,10 +1120,10 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
       var ipSpan = document.createElement('span');
       setIpEl(ipSpan, it.ip);
       btn.appendChild(ipSpan);
-      if (it.loc) {
+      if (it.locHtml) {
         var locSpan = document.createElement('span');
         locSpan.className = 'loc';
-        locSpan.textContent = it.loc;
+        locSpan.innerHTML = it.locHtml;
         btn.appendChild(locSpan);
       }
       var cntSpan = document.createElement('span');
@@ -1183,8 +1144,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
   }
 
   function probeGoogleEcs() {
-    var reachP = reachOnce('https://www.google.com/generate_204', 2500);
-    var ecsP = fetchWithTimeout('https://dns.google/resolve?name=o-o.myaddr.l.google.com&type=TXT', {}, 3500)
+    return fetchWithTimeout('https://dns.google/resolve?name=o-o.myaddr.l.google.com&type=TXT', {}, 3500)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j) {
         if (!j || !Array.isArray(j.Answer)) return '';
@@ -1199,9 +1159,6 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         return '';
       })
       .catch(function () { return ''; });
-    return Promise.all([reachP, ecsP]).then(function (res) {
-      return { reach: res[0], ecs: res[1] };
-    });
   }
 
   function probeReach(url) {
@@ -1243,38 +1200,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     var idx = 0, concurrency = 6;
 
     function handleSite(s) {
-      var ipEl = $('sip-' + s.id), locEl = $('sloc-' + s.id), lineEl = $('sipline-' + s.id);
-      if (s.type === 'google-ecs') {
-        return probeGoogleEcs().then(function (res) {
-          var reach = res.reach, ecs = res.ecs;
-          if (ecs) {
-            var baseIp = ecs.split('/')[0];
-            ipEl.className = 'site-ip';
-            setIpEl(ipEl, ecs);
-            ipEl.onclick = function () { triggerLookup(baseIp); };
-            if (lineEl) {
-              var tag = document.createElement('span');
-              tag.className = 'site-tag';
-              tag.textContent = 'ECS 网段';
-              lineEl.appendChild(tag);
-            }
-            var prefixText = reach.ok ? ('可达 · ' + reach.ms + ' ms') : 'ECS 可达';
-            locEl.textContent = prefixText;
-            return enrichIp(baseIp, false).then(function (d) {
-              var loc = formatLoc(d);
-              if (loc) locEl.textContent = prefixText + ' · ' + loc;
-            });
-          }
-          if (reach.ok) {
-            ipEl.className = 'site-ip ok';
-            ipEl.textContent = '可达 · ' + reach.ms + ' ms';
-            locEl.textContent = 'Google 无精确 IP 回显';
-            return;
-          }
-          ipEl.className = 'site-ip err';
-          ipEl.textContent = '不可达';
-        });
-      }
+      var ipEl = $('sip-' + s.id), locEl = $('sloc-' + s.id);
       if (s.type === 'reach') {
         return probeReach(s.url).then(function (res) {
           if (res.ok) {
@@ -1296,15 +1222,17 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         ipEl.className = 'site-ip';
         setIpEl(ipEl, ip);
         ipEl.onclick = function () { triggerLookup(ip); };
-        state.splitResults[s.id] = { ip: ip, loc: '' };
+        state.splitResults[s.id] = { ip: ip, locHtml: '' };
         renderSplitSummary();
+        if (s.id === 'bytedance' || s.id === 'cf') refreshLatencyIpTags();
         return enrichIp(ip, false).then(function (d) {
-          var loc = formatLoc(d);
-          if (loc) {
-            locEl.textContent = loc;
-            state.splitResults[s.id].loc = loc;
+          var locHtml = formatLocHtml(d);
+          if (locHtml) {
+            locEl.innerHTML = locHtml;
+            state.splitResults[s.id].locHtml = locHtml;
             renderSplitSummary();
           }
+          if (s.id === 'bytedance' || s.id === 'cf') refreshLatencyIpTags();
         });
       });
     }
@@ -1325,10 +1253,108 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     { id: 'byte', name: '字节跳动', tag: '国内', url: 'https://perfops.byte-test.com/500b-bench.jpg' },
     { id: 'taobao', name: '淘宝', tag: '国内', url: 'https://www.taobao.com/favicon.ico' },
     { id: 'wechat', name: '微信', tag: '国内', url: 'https://res.wx.qq.com/a/wx_fed/assets/res/NTI4MWU5.ico' },
+    { id: 'google', name: 'Google', tag: '国际', url: 'https://www.google.com/generate_204' },
     { id: 'github', name: 'GitHub', tag: '国际', url: 'https://github.com/generate_204' },
     { id: 'cf', name: 'Cloudflare', tag: '国际', url: 'https://1.1.1.1/cdn-cgi/trace' },
     { id: 'youtube', name: 'YouTube', tag: '国际', url: 'https://www.youtube.com/generate_204' }
   ];
+
+  function resolveLatencyExit(id) {
+    var intl = state.slots.cf || state.slots.v4 || state.slots.v6 || '';
+    var googleFallback = state.slots.v4 || state.slots.v6 || state.slots.cf || '';
+    if (id === 'byte') {
+      var byteIp = (state.splitResults.bytedance && state.splitResults.bytedance.ip) || state.latDirectIps.byte;
+      if (byteIp) return { displayIp: byteIp, lookupIp: byteIp, note: '精确探测出口' };
+      if (state.slots.cn) return { displayIp: state.slots.cn, lookupIp: state.slots.cn, note: '国内参考出口' };
+      return null;
+    }
+    if (id === 'cf') {
+      var cfIp = (state.splitResults.cf && state.splitResults.cf.ip) || state.latDirectIps.cf;
+      if (cfIp) return { displayIp: cfIp, lookupIp: cfIp, note: '精确探测出口' };
+      if (state.slots.cf) return { displayIp: state.slots.cf, lookupIp: state.slots.cf, note: '国际参考出口' };
+      return null;
+    }
+    if (id === 'google') {
+      if (state.googleEcs) return { displayIp: state.googleEcs, lookupIp: state.googleEcs.split('/')[0], note: 'Google ECS 网段' };
+      if (googleFallback) return { displayIp: googleFallback, lookupIp: googleFallback, note: '国际参考出口' };
+      return null;
+    }
+    if (id === 'taobao' || id === 'wechat') {
+      if (state.slots.cn) return { displayIp: state.slots.cn, lookupIp: state.slots.cn, note: '国内参考出口' };
+      return null;
+    }
+    if (id === 'github') {
+      if (intl) return { displayIp: intl, lookupIp: intl, note: '国际参考出口' };
+      return null;
+    }
+    if (id === 'youtube') {
+      if (state.googleEcs) return { displayIp: state.googleEcs, lookupIp: state.googleEcs.split('/')[0], note: 'Google / 国际参考出口' };
+      if (intl) return { displayIp: intl, lookupIp: intl, note: 'Google / 国际参考出口' };
+      return null;
+    }
+    return null;
+  }
+
+  function refreshLatencyIpTags() {
+    LAT_TARGETS.forEach(function (t) {
+      var btn = $('lip-' + t.id);
+      if (!btn) return;
+      var info = resolveLatencyExit(t.id);
+      if (!info || !info.displayIp) {
+        btn.className = 'lat-ip-tag is-pending';
+        btn.disabled = true;
+        btn.removeAttribute('data-raw-ip');
+        btn.removeAttribute('data-note');
+        btn.title = '等待出口探测完成';
+        btn.innerHTML = '<span class="lat-ip-text">探测出口…</span>';
+        btn.onclick = null;
+        return;
+      }
+      var lookupIp = info.lookupIp;
+      var displayIp = info.displayIp;
+      var note = info.note || '';
+      var geo = state.ipCache[lookupIp.toLowerCase()] || state.ipCache[cacheKeyForIp(lookupIp)];
+      if (!geo) {
+        enrichIp(lookupIp, false).then(function (d) {
+          if (d) refreshLatencyIpTags();
+        });
+      }
+      var flag = geo && geo.country ? flagHtml(geo.country) : '';
+      btn.className = 'lat-ip-tag';
+      btn.disabled = false;
+      btn.dataset.rawIp = displayIp;
+      btn.dataset.note = note;
+      btn.title = state.hideIp ? (note + ' · 已隐藏（点击查询详情）') : (note + ' · ' + displayIp + '（点击查询详情）');
+      btn.innerHTML = flag + '<span class="lat-ip-text" data-ip="' + esc(displayIp) + '">' + esc(maskIp(displayIp)) + '</span>';
+      btn.onclick = function () { triggerLookup(lookupIp); };
+    });
+  }
+
+  function probeLatencyExits() {
+    probeGoogleEcs().then(function (ecs) {
+      state.googleEcs = ecs || '';
+      refreshLatencyIpTags();
+      if (ecs) {
+        enrichIp(ecs.split('/')[0], false).then(refreshLatencyIpTags);
+      }
+    });
+    if (!(state.splitResults.bytedance && state.splitResults.bytedance.ip)) {
+      probeSite({ type: 'head', url: 'https://perfops.byte-test.com/500b-bench.jpg', header: 'x-request-ip' }).then(function (ip) {
+        if (!ip) return;
+        state.latDirectIps.byte = ip;
+        refreshLatencyIpTags();
+        enrichIp(ip, false).then(refreshLatencyIpTags);
+      });
+    }
+    if (!(state.splitResults.cf && state.splitResults.cf.ip)) {
+      probeSite({ type: 'cf', domain: '1.1.1.1' }).then(function (ip) {
+        if (!ip) return;
+        state.latDirectIps.cf = ip;
+        refreshLatencyIpTags();
+        enrichIp(ip, false).then(refreshLatencyIpTags);
+      });
+    }
+  }
 
   function buildLatDom() {
     var grid = $('lat-grid');
@@ -1339,10 +1365,17 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
       var dotsHtml = '';
       for (var i = 0; i < 8; i++) dotsHtml += '<span class="lat-dot" id="ld-' + t.id + '-' + i + '" title="等待探测"></span>';
       row.innerHTML =
-        '<div class="lat-info">' + brandIconHtml(t.id) + '<div class="lat-name">' + esc(t.name) + '<span class="lat-tag">' + esc(t.tag) + '</span></div></div>' +
+        '<div class="lat-info">' +
+          brandIconHtml(t.id) +
+          '<div class="lat-meta">' +
+            '<div class="lat-name">' + esc(t.name) + '<span class="lat-tag">' + esc(t.tag) + '</span></div>' +
+            '<button type="button" class="lat-ip-tag is-pending" id="lip-' + t.id + '" disabled><span class="lat-ip-text">探测出口…</span></button>' +
+          '</div>' +
+        '</div>' +
         '<div class="lat-dots">' + dotsHtml + '<span class="lat-ms muted" id="lm-' + t.id + '">…</span></div>';
       grid.appendChild(row);
     });
+    refreshLatencyIpTags();
   }
 
   function pingOnce(url) {
@@ -1355,6 +1388,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
 
   function runLatencyTests() {
     buildLatDom();
+    probeLatencyExits();
     LAT_TARGETS.forEach(function (t) {
       var samples = [];
       // 1 次隐藏预热 + 8 次测量
@@ -1392,17 +1426,19 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     });
   }
 
-  /* ── 5a. 任意 IP 详情查询 ── */
+  /* ── 1. 任意 IP 详情查询 ── */
   function triggerLookup(ip) {
     var input = $('lookup-input');
     input.value = ip;
     runLookup(ip);
-    $('lookup-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    $('lookup-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function runLookup(raw) {
     var target = (raw || '').trim();
     var out = $('lookup-result');
+    var clearBtn = $('lookup-clear');
+    if (clearBtn) clearBtn.hidden = false;
     if (!isValidIp(target)) {
       out.innerHTML = '<p class="err-text">请输入合法的 IPv4 或 IPv6 地址。</p>';
       return;
@@ -1419,13 +1455,13 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         ['datacenter', '机房', ''], ['residential', '住宅', 'ok'], ['mobile', '移动网络', 'accent'],
         ['crawler', '爬虫', 'warn'], ['abuser', '滥用记录', 'bad'], ['bogon', '保留地址', '']
       ];
-      var flagHtml = '';
+      var tagBadgesHtml = '';
       flagMap.forEach(function (f) {
-        if (flags[f[0]]) flagHtml += '<span class="badge ' + f[2] + '">' + f[1] + '</span>';
+        if (flags[f[0]]) tagBadgesHtml += '<span class="badge ' + f[2] + '">' + f[1] + '</span>';
       });
-      if (!flagHtml) {
-        if (d.risk_level === 'low') flagHtml = '<span class="badge ok">无异常标记</span>';
-        else flagHtml = '<span class="badge">无风控数据</span>';
+      if (!tagBadgesHtml) {
+        if (d.risk_level === 'low') tagBadgesHtml = '<span class="badge ok">无异常标记</span>';
+        else tagBadgesHtml = '<span class="badge">无风控数据</span>';
       }
 
       var hasKnownType = d.type_label && d.type !== 'unknown' && d.type_label !== '未知';
@@ -1437,11 +1473,11 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
           (d.abuser_score != null ? '<span class="badge mono">Abuser: ' + esc(d.abuser_score) + '</span>' : '') +
         '</div>' +
         '<dl class="kv">' +
-          '<dt>IP 地址</dt><dd><span id="lookup-ip-val" data-ip="' + esc(d.ip) + '">' + esc(maskIp(d.ip)) + '</span></dd>' +
-          '<dt>地理位置</dt><dd class="sans">' + esc(formatLoc(d) || '-') + '</dd>' +
-          '<dt>ASN / 组织</dt><dd>' + esc(asnStr) + '</dd>' +
-          '<dt>时区</dt><dd>' + esc(d.timezone || '-') + '</dd>' +
-          '<dt>画像标记</dt><dd class="sans"><div class="badges" style="margin:0">' + flagHtml + '</div></dd>' +
+          '<div class="kv-item"><dt>IP 地址</dt><dd><span id="lookup-ip-val" data-ip="' + esc(d.ip) + '">' + esc(maskIp(d.ip)) + '</span></dd></div>' +
+          '<div class="kv-item"><dt>地理位置</dt><dd class="sans">' + (formatLocHtml(d) || '-') + '</dd></div>' +
+          '<div class="kv-item"><dt>ASN / 组织</dt><dd>' + esc(asnStr) + '</dd></div>' +
+          '<div class="kv-item"><dt>时区</dt><dd>' + esc(d.timezone || '-') + '</dd></div>' +
+          '<div class="kv-item kv-full"><dt>画像标记</dt><dd class="sans"><div class="badges" style="margin:0">' + tagBadgesHtml + '</div></dd></div>' +
         '</dl>';
     });
   }
@@ -1449,6 +1485,11 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
   $('lookup-form').addEventListener('submit', function (e) {
     e.preventDefault();
     runLookup($('lookup-input').value);
+  });
+  $('lookup-clear').addEventListener('click', function () {
+    $('lookup-input').value = '';
+    $('lookup-result').innerHTML = '';
+    $('lookup-clear').hidden = true;
   });
 
   /* ── 5b. WebRTC 泄露检测 ── */
