@@ -9,7 +9,7 @@ readonly LD_RULES=$LD_DIR/rules
 readonly LD_GEOSITE_URL=https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set
 readonly LD_GEOIP_URL=https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set
 readonly LD_ROUTE_WEB=$BASE_URL/route
-# 每天日本时间 05:00 自动更新规则集（有分流规则组时才装定时任务）；systemd 定时器错过时开机补跑
+# 每天 04:00（系统时区）自动更新规则集（有分流规则组时才装定时任务）；systemd 定时器错过时开机补跑
 readonly LD_RULES_AT=04:00   # 系统时区
 readonly LD_RULES_UNIT=landing-rules-update
 readonly LD_RULES_UPDATER=/usr/local/sbin/$LD_RULES_UNIT
