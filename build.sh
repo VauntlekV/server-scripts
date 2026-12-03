@@ -18,8 +18,8 @@ BASE_URL=https://sh.vauntlek.cc
 
 # 发布公钥：自建时换成自己的（生成方法见 release.sh 开头）
 RELEASE_KEY=$(<release.pub)
-[[ $RELEASE_KEY =~ ^ssh-ed25519\ [A-Za-z0-9+/]+=*\ [A-Za-z0-9._@-]+$ ]] ||
-  { echo "build: release.pub 应为一行「ssh-ed25519 公钥 备注」" >&2; exit 1; }
+[[ $RELEASE_KEY =~ ^ssh-ed25519\ [A-Za-z0-9+/]+=*(\ [A-Za-z0-9._@-]+)?$ ]] ||
+  { echo "build: release.pub 应为一行「ssh-ed25519 公钥 [备注]」" >&2; exit 1; }
 
 FILES=(
   core/header.sh      # shebang、用法说明、全局常量

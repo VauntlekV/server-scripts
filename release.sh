@@ -7,15 +7,15 @@
 #   ./release.sh 2.0.0      指定版本号
 #   ./release.sh --no-push  只在本地提交、打 tag（之后自己 git push origin main vX.Y.Z）
 #
-# 签名私钥默认 ~/.config/server-scripts/release-key（环境变量 V_RELEASE_KEY 可改），必须和仓库里的 release.pub 是一对。
-# 自建（fork）第一次发布前生成自己的密钥：
-#   ssh-keygen -t ed25519 -N '' -C v-release -f ~/.config/server-scripts/release-key
-#   cp ~/.config/server-scripts/release-key.pub release.pub   # 提交它
-# 私钥要另外备份。丢了就生成新的、换掉 release.pub 再发布：已装的旧启动器验签失败时会提示重新运行一键命令。
+# 签名：默认交给 ssh-agent，用 release.pub 对应的私钥签（私钥放在 Bitwarden / 1Password 等密码管理器的
+# SSH agent 里，签名时在桌面上确认）；也可以 V_RELEASE_KEY=私钥文件 直接用文件签（不能带密码）。
+# 自建（fork）第一次发布前：在密码管理器里生成 Ed25519 SSH 密钥（或 ssh-keygen -t ed25519 后 ssh-add），
+#   把公钥写进 release.pub 并提交。
+# 换密钥：换掉 release.pub 再发布；已装的旧启动器验签失败时会提示重新运行一键命令更新启动器。
 set -euo pipefail
 cd "$(dirname "$0")"
 
-KEY=${V_RELEASE_KEY:-$HOME/.config/server-scripts/release-key}
+KEY=${V_RELEASE_KEY:-}
 HEADER=src/core/header.sh
 PUBLISHED=(v-core.sh v.sh)
 die() { echo "release: $*" >&2; exit 1; }
@@ -32,11 +32,17 @@ for a in "$@"; do
 done
 [[ -z $want || $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "版本号格式：X.Y.Z"
 
-# 私钥与 release.pub 是一对；私钥不能带密码（发布时不交互）
-[[ -r $KEY ]] || die "找不到签名私钥 $KEY（生成方法见 ./release.sh --help）"
-pub=$(ssh-keygen -y -f "$KEY" </dev/null 2>/dev/null) || die "读不了私钥 $KEY（不能带密码）"
-[[ $(awk '{print $1, $2}' <<<"$pub") == "$(awk '{print $1, $2}' release.pub)" ]] ||
-  die "私钥 $KEY 与 release.pub 不是一对"
+# 签名用的私钥要和 release.pub 是一对：ssh-agent 里有它，或 V_RELEASE_KEY 指定的私钥文件
+want_pub=$(awk '{print $1, $2}' release.pub)
+if [[ -n $KEY ]]; then
+  [[ -r $KEY ]] || die "找不到私钥文件 $KEY"
+  pub=$(ssh-keygen -y -f "$KEY" </dev/null 2>/dev/null) || die "读不了私钥 $KEY（不能带密码）"
+  [[ $(awk '{print $1, $2}' <<<"$pub") == "$want_pub" ]] || die "私钥 $KEY 与 release.pub 不是一对"
+else
+  KEY=release.pub   # 给 ssh-keygen 公钥，私钥部分由 ssh-agent 签
+  ssh-add -L 2>/dev/null | awk '{print $1, $2}' | grep -qxF "$want_pub" ||
+    die "ssh-agent 里没有 release.pub 对应的私钥（SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-未设置}），或用 V_RELEASE_KEY=私钥文件"
+fi
 
 # 只在干净的 main 上发布：发布的内容就是这个提交的源码
 [[ -z $(git status --porcelain) ]] || die "工作区有未提交的改动，先提交"
@@ -82,12 +88,15 @@ mkdir -p dist
 ./tests/run.sh >dist/release-test.log 2>&1 || { tail -n 40 dist/release-test.log; die "测试没通过，已还原"; }
 tail -n 1 dist/release-test.log
 
+signed=()
 for f in "${PUBLISHED[@]}"; do
   cp "dist/$f" "public/$f"
   chmod 644 "public/$f"
   rm -f "public/$f.sig"   # ssh-keygen 遇到已有的 .sig 会停下来问要不要覆盖
-  ssh-keygen -Y sign -f "$KEY" -n v-release "public/$f" </dev/null 2>/dev/null || die "签名 $f 失败"
+  signed+=("public/$f")
 done
+[[ $KEY == release.pub ]] && echo "签名（用 ssh-agent，密码管理器可能弹窗要求确认）..."
+out=$(ssh-keygen -Y sign -f "$KEY" -n v-release "${signed[@]}" </dev/null 2>&1) || die "签名失败：$out"
 ./build.sh --verify || die "签名校验没通过"
 
 files=("$HEADER" CHANGELOG.md)

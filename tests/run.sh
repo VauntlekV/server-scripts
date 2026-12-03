@@ -34,7 +34,10 @@ fi
 echo "构建"
 if out=$(./build.sh 2>&1); then pass "src/ 构建到 dist/"; else fail "src/ 构建失败" "$out"; exit 1; fi
 # public/ 是线上发布的版本（只由 release.sh 更新），签名必须对得上 release.pub；还没发布过时跳过
+last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
 if [[ ! -e public/v-core.sh.sig ]]; then skip "public/ 发布文件签名（还没发布过）"
+elif [[ -n $last ]] && ! git diff --quiet "$last" -- release.pub 2>/dev/null; then
+  skip "public/ 发布文件签名（release.pub 换过，下次发布时用新密钥重签）"
 elif out=$(./build.sh --verify 2>&1); then pass "public/ 发布文件签名有效"; else fail "public/ 发布文件签名" "$out"; fi
 
 echo "shellcheck"
