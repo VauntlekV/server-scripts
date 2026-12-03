@@ -137,6 +137,9 @@ done < <(menu_items)
 eq "菜单：入口函数都存在" "" "$bad"
 eq "菜单：编号不重复" "" "$(printf '%s\n' "${nums[@]}" | sort | uniq -d)"
 eq "菜单：直达参数不重复" "" "$(printf '%s\n' "${flags[@]}" | sort | uniq -d)"
+# 首页「直达参数」弹窗要和注册表一一对应（--reinstall-cancel 写在 --reinstall 的说明里）
+eq "首页直达参数弹窗与菜单注册表一致" "$(printf '%s\n' "${flags[@]}" | sort | paste -sd' ')" \
+  "$(sed -n '/<dl class="params">/,/<\/dl>/p' public/index.html | grep -oE '<(dt|code)>--[a-z0-9-]+' | sed 's/.*>//' | sort -u | paste -sd' ')"
 eq "菜单：编号 1-28 连续" "$(seq 1 28 | paste -sd' ')" "$(printf '%s\n' "${nums[@]}" | sort -n | paste -sd' ')"
 eq "menu_lookup 编号" "bbr_menu" "$(menu_lookup 16)"
 eq "menu_lookup 参数" "cli_relay" "$(menu_lookup --relay)"
