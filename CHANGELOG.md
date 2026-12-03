@@ -3,6 +3,10 @@
 每个版本由 `./release.sh` 发布：线上的 `v-core.sh`、`v.sh` 都带签名（`.sig`），对应 git tag。
 条目取自上次发布以来改到脚本的提交。
 
+## v1.17.0（2026-12-03）
+
+- 发布密钥换成 Bitwarden 里的 SSH 密钥，release.sh 默认经 ssh-agent 签名
+
 ## v1.16.1（2026-12-03）
 
 - 没有终端时（如 ssh 主机 v --status）不再显示 /dev/tty 报错

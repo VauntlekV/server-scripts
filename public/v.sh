@@ -10,7 +10,7 @@
 # 每次下载的 v-core.sh 都用下面的发布公钥验签（ssh-keygen -Y verify），签名不对就丢弃、改用本地缓存。
 
 base=https://sh.vauntlek.cc
-key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA3L3lFoIm+ma3bWKj1R8y0KJCwz2u1KryCu8aWUzJsV v-release'
+key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBtR9/lKw1Acgbd7lwjQ717Qteu9CXIHRH7CTnwtlTZo v-release'
 cache=/root/.server-harden
 name=v-core.sh
 

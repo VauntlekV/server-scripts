@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.16.1"
+readonly SCRIPT_VERSION="1.17.0"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -45,7 +45,7 @@ readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=$BASE_URL/v.sh
 readonly LAUNCHER_VER=7
 # 发布公钥（仓库里的 release.pub，构建时填入）：v-core.sh / v.sh 发布时用对应私钥签名，下载后都要验签
-readonly RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA3L3lFoIm+ma3bWKj1R8y0KJCwz2u1KryCu8aWUzJsV v-release'
+readonly RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBtR9/lKw1Acgbd7lwjQ717Qteu9CXIHRH7CTnwtlTZo v-release'
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
