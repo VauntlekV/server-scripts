@@ -5851,8 +5851,21 @@ xui_access_log_set() {  # 路径 | none：写进模板后重启 x-ui 生效
   xui_active
 }
 
-# 订阅里节点显示的名字：只用入站备注，不带流量
-readonly XUI_REMARK_TPL='{{INBOUND}}|🫠'
+# xui_flag 国家代码 → 地区旗帜（US → 🇺🇸），不是有效的两位字母代码时输出空
+xui_flag() {
+  local cc=${1^^} i
+  [[ $cc =~ ^[A-Z]{2}$ && $cc != XX ]] || return 0
+  for i in 0 1; do   # 字母 A-Z 对应区域指示符 U+1F1E6-U+1F1FF，UTF-8 为 F0 9F 87 A6-BF
+    printf %b "\xF0\x9F\x87\x$(printf %X $(($(printf %d "'${cc:i:1}") - 65 + 0xA6)))"
+  done
+}
+# 订阅里节点显示的名字：本机地区旗帜 + 入站备注（如「🇺🇸 VMISS-68」），测不出地区时只用入站备注
+xui_remark_tpl() {
+  local flag
+  flag=$(xui_flag "$(ld_cf_trace | sed -n 's/^loc=//p')")
+  [[ -n $flag ]] || warn "没测出本机地区，订阅节点名不带旗帜" >&2
+  echo "${flag:+$flag }{{INBOUND}}"
+}
 
 # 面板 / 订阅只听本机，订阅地址用伪装站域名 + 公网订阅端口 + 随机路径（不要伪装站时订阅关闭）
 xui_apply_settings() {
@@ -5885,7 +5898,7 @@ xui_apply_settings() {
   xui_db_set subPath "$XUI_SUB_PATH"
   xui_db_set subURI "$(xui_sub_base)$XUI_SUB_PATH"
   xui_db_set subDomain ""
-  xui_db_set remarkTemplate "$XUI_REMARK_TPL"
+  xui_db_set remarkTemplate "$(xui_remark_tpl)"
   # Clash / Mihomo：开启专用订阅，并在通用订阅地址上按 User-Agent 自动识别（正则留空 = 默认 (?i)(clash|mihomo)）
   xui_db_set subClashEnable true
   xui_db_set subClashPath "$XUI_CLASH_PATH"
@@ -7345,10 +7358,14 @@ ld_sni_check() {
   ld_sni_cf "$1" && { warn "$1 走 Cloudflare，不适合做 Reality 目标"; return 1; }
   ok "$1 可用，延迟 ${r#* }ms"
 }
+# ld_cf_trace → Cloudflare trace 原文（优先 IPv4），取不到时返回 1（3x-ui 订阅旗帜也用它）
+ld_cf_trace() {
+  curl -4 -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null || curl -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null
+}
 # ld_sni_region → us-west / jp / hk / sg，不在预设地区时输出空（韩国归日本，台湾、澳门归香港，东南亚归新加坡）
 ld_sni_region() {
   local t loc colo
-  t=$(curl -4 -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null || curl -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null) || return 0
+  t=$(ld_cf_trace) || return 0
   loc=$(sed -n 's/^loc=//p' <<<"$t")
   colo=$(sed -n 's/^colo=//p' <<<"$t")
   case $loc in

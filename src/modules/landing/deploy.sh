@@ -68,10 +68,14 @@ ld_sni_check() {
   ld_sni_cf "$1" && { warn "$1 走 Cloudflare，不适合做 Reality 目标"; return 1; }
   ok "$1 可用，延迟 ${r#* }ms"
 }
+# ld_cf_trace → Cloudflare trace 原文（优先 IPv4），取不到时返回 1（3x-ui 订阅旗帜也用它）
+ld_cf_trace() {
+  curl -4 -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null || curl -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null
+}
 # ld_sni_region → us-west / jp / hk / sg，不在预设地区时输出空（韩国归日本，台湾、澳门归香港，东南亚归新加坡）
 ld_sni_region() {
   local t loc colo
-  t=$(curl -4 -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null || curl -fsS --max-time 5 "$LD_SNI_TRACE" 2>/dev/null) || return 0
+  t=$(ld_cf_trace) || return 0
   loc=$(sed -n 's/^loc=//p' <<<"$t")
   colo=$(sed -n 's/^colo=//p' <<<"$t")
   case $loc in

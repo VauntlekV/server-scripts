@@ -462,6 +462,13 @@ eq "3x-ui 模式 4 stream：按 SNI 分给伪装站 / Xray，带 PROXY 协议" \
 eq "3x-ui 模式 4：订阅地址走 443，externalProxy 写自己的域名" "https://my.example.com|my.example.com:443:same" \
   "$(xs xui_sub_base)|$(xs xui_ext_proxy | jq -r '.[0] | "\(.dest):\(.port):\(.forceTls)"')"
 eq "3x-ui 非模式 4：externalProxy 为空" "[]" "$(XUI_SITE=1 XUI_SPLIT=0 XUI_TARGET=www.sony.jp xui_ext_proxy)"
+eq "3x-ui 旗帜：国家代码转旗帜（大小写都行）" "🇺🇸|🇯🇵|🇭🇰|🇸🇬|🇿🇦" \
+  "$(xui_flag US)|$(xui_flag jp)|$(xui_flag HK)|$(xui_flag SG)|$(xui_flag ZA)"
+eq "3x-ui 旗帜：无效代码输出空" "||||" "$(xui_flag "")|$(xui_flag XX)|$(xui_flag T1)|$(xui_flag USA)|$(xui_flag 'U ')"
+eq "3x-ui 订阅名：旗帜 + 入站备注" "🇯🇵 {{INBOUND}}" \
+  "$(ld_cf_trace() { printf 'ip=1.2.3.4\nloc=JP\ncolo=NRT\n'; }; xui_remark_tpl)"
+eq "3x-ui 订阅名：测不出地区只用入站备注" "{{INBOUND}}" \
+  "$(ld_cf_trace() { return 1; }; xui_remark_tpl 2>/dev/null)"
 if command -v sqlite3 >/dev/null; then
   # 进出模式 4：主入站在 443 ↔ 127.0.0.1:24443 之间挪，手动加的 1443 入站不动
   sdb=$TEST_TMP/sync.db
