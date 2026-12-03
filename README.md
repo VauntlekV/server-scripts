@@ -20,15 +20,22 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 
 ```bash
 curl -fsSL -O https://sh.vauntlek.cc/v-core.sh -O https://sh.vauntlek.cc/v-core.sh.sig
-echo 'v-release namespaces="v-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA3L3lFoIm+ma3bWKj1R8y0KJCwz2u1KryCu8aWUzJsV v-release' >signers
+echo 'v-release namespaces="v-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBtR9/lKw1Acgbd7lwjQ717Qteu9CXIHRH7CTnwtlTZo v-release' >signers
 ssh-keygen -Y verify -f signers -I v-release -n v-release -s v-core.sh.sig <v-core.sh && bash v-core.sh
 ```
+
+## 改动与隐私
+
+v 只在你选了某个功能时才改系统，不收集、不上报任何数据。
+
+- [改动清单与撤销](docs/footprint.md)：每个功能写了哪些文件、服务，怎么撤销
+- [网络访问与隐私](docs/network.md)：脚本会连接哪些地址，部署给别人用时的隐私提醒
 
 ## 功能
 
 - **SSH 加固** — 端口、公钥、禁用密码登录；变更未确认时自动回滚
 - **系统防护** — Fail2ban、UFW（按监听端口自动同步规则）、自动安全更新、sysctl 加固、BBR
-- **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要、3x-ui 代理用户滥用（扫描、BT / 邮件、共享、流量）；AI 巡检（受限公钥只能取只读摘要、滥用告警全文、按用户的访问日志统计）
+- **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要、3x-ui 多用户节点的异常使用提醒（扫描、BT / 邮件、账号共享、流量）；AI 巡检（受限公钥只能取只读摘要）
 - **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、[分流](#分流)
 - **Reality 目标网站** — 测速长流量库（Mozilla、Steam、NVIDIA、Debian 等下载站，可走 CDN 但不走 Cloudflare），VPS 在美西 / 日本 / 香港 / 新加坡时再加上就近库（当地大学、本地企业官网，不走 CDN），自动挑延迟最低的作默认值；sing-box 节点、3x-ui 通用，菜单 19 / 20 里可单独测试
 - **3x-ui** — Reality 四种部署：自己的域名做伪装站 + 订阅；只借别人的网站、给分享链接；借别人的网站当节点 + 自己的域名发订阅；443 按 SNI 分流（自己的伪装站和借来的网站都在 443，只开 80 / 443）；拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿），规则库每天自动更新（Geodata Auto-Update）
@@ -95,6 +102,13 @@ push 到 main 只更新网页；服务器上运行的脚本只在 `./release.sh`
 自建：改 `build.sh` 里的 `BASE_URL` 和 `wrangler.jsonc` 的 `routes`，生成自己的发布密钥换掉 `release.pub`（见 `./release.sh --help`，README 里的公钥也换掉），再部署到自己的 Cloudflare Worker；网页和 Worker 按访问的域名自适应。
 
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 免责声明
+
+- 脚本以 root 运行，会改 SSH、防火墙、内核参数等系统配置；重装功能会清空系统盘。建议先在新机器上使用，并留着服务商控制台（VNC）作为后备登录方式。
+- SSH 加固按「root + 公钥登录、关闭密码」设计，适合一个人管理的 VPS；需要多人登录或审计的机器，请另建普通用户并用 sudo。
+- 代理与组网功能请在遵守当地法律法规和服务商条款的前提下使用。节点给别人用时，见 [隐私提醒](docs/network.md#隐私提醒给部署者)。
+- 按 MIT 许可提供，不附带任何担保。
 
 ## 许可
 

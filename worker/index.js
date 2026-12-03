@@ -474,7 +474,7 @@ async function lookupUpstream(ip, version) {
   return null;
 }
 
-async function handleTargetLookup(rawTarget, ctx) {
+async function handleTargetLookup(rawTarget, ctx, env, request) {
   let target;
   try {
     target = decodeURIComponent(rawTarget).trim();
@@ -528,6 +528,18 @@ async function handleTargetLookup(rawTarget, ctx) {
       }
     } catch {
       // Ignore cache read failures
+    }
+  }
+
+  // 只对要查上游的请求限流（缓存命中不算）：免费上游有额度，按来源 IP 每分钟最多 LOOKUP_LIMIT 次（见 wrangler.jsonc）
+  if (env && env.LOOKUP_LIMITER) {
+    const client = request.headers.get('cf-connecting-ip') || 'unknown';
+    const { success } = await env.LOOKUP_LIMITER.limit({ key: client });
+    if (!success) {
+      return jsonResponse({ error: 'rate_limited', ip: target }, 429, {
+        'Cache-Control': 'no-store',
+        'Retry-After': '60',
+      });
     }
   }
 
@@ -590,7 +602,7 @@ export default {
         return jsonResponse({ error: 'method_not_allowed' }, 405);
       }
       const rawTarget = pathname.slice('/api/ip/'.length);
-      return handleTargetLookup(rawTarget, ctx);
+      return handleTargetLookup(rawTarget, ctx, env, request);
     }
 
     return env.ASSETS.fetch(request);

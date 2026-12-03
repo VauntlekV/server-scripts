@@ -8,6 +8,10 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/ip", "/api/ip/*"]
   },
+  // /api/ip/<IP> 查上游前按来源 IP 限流：每个 Cloudflare 节点每分钟 20 次（缓存命中不算）
+  "ratelimits": [
+    { "name": "LOOKUP_LIMITER", "namespace_id": "4127", "simple": { "limit": 20, "period": 60 } }
+  ],
   "routes": [
     { "pattern": "sh.vauntlek.cc", "custom_domain": true }
   ]

@@ -18,7 +18,8 @@ build.sh           按顺序拼接 src/，生成 dist/v-core.sh 和 dist/v.sh（
 release.sh         发布：测试、签名、把 dist/ 的结果放进 public/、打 tag、推送
 release.pub        发布公钥，构建时嵌进脚本和启动器
 CHANGELOG.md       每次发布由 release.sh 追加
-tests/             回归测试
+docs/              改动清单与撤销（footprint.md）、网络访问与隐私（network.md）
+tests/             回归测试（.github/workflows/test.yml 在每次 push / PR 时运行）
 ```
 
 源码按模块拆分，构建时合并为单个文件。PR 只改 `src/` 等源码，不用改 `public/` 里的发布文件。
@@ -34,7 +35,8 @@ git config core.hooksPath .githooks   # 启用 pre-commit 检查（克隆后执�
 测试不需要 root，不修改本机。shellcheck：`pip install shellcheck-py`。
 
 发布（维护者）：在干净的 main 上运行 `./release.sh`（`minor` / `major` / 指定版本号见 `--help`）。
-它会改版本号、按上次 tag 以来的提交写 CHANGELOG、跑测试、用发布私钥签名、提交「发布 vX.Y.Z」、打 tag、推送，并等到线上生效。
+它会改版本号、按上次 tag 以来的提交写 CHANGELOG、跑测试、通过 ssh-agent 用发布私钥签名（密码管理器会弹窗确认）、
+提交「发布 vX.Y.Z」、打 tag、推送，并等到线上生效。
 
 ## 约定
 
@@ -47,4 +49,5 @@ git config core.hooksPath .githooks   # 启用 pre-commit 检查（克隆后执�
 - 写到服务器上的文件名、服务名和注释标记中的 `server-harden` 用于识别已部署内容，不要修改。
 - **启动器**：改了 `src/launcher.sh` 的行为就把 `LAUNCHER_VER`（`src/core/header.sh`）和启动器里的版本标记一起 +1，已装的启动器才会被换掉。
   换发布密钥不用改版本号：内置公钥变了，启动器也会被换掉。
+- **文档**：新功能往服务器上写文件 / 服务，或要连接新的外部地址，同步更新 `docs/footprint.md`、`docs/network.md`。
 - **发布地址**：不要写死域名。脚本里用 `$BASE_URL`（或 `$SCRIPT_URL`、`$LAUNCHER_URL`），启动器里写 `@@BASE_URL@@`，构建时填入 `build.sh` 的 `BASE_URL`；网页和 Worker 用访问时的域名。

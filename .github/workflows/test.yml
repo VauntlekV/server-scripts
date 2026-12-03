@@ -1,0 +1,24 @@
+# 每次 push / PR 跑一遍回归测试（与本地 ./tests/run.sh 相同）
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # 测试要读上次发布的 tag
+      - name: 依赖
+        run: |
+          sudo apt-get install -y -qq jq >/dev/null
+          pip install -q shellcheck-py==0.10.0.1   # 与开发机的 shellcheck 版本一致
+      - name: 测试
+        run: ./tests/run.sh --fetch   # --fetch：下载 sing-box 校验节点配置
