@@ -16,7 +16,8 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 
 ### 签名校验
 
-线上的 `v-core.sh` 和启动器都带签名（`.sig`）。快捷命令 `v` 每次更新都用内置的发布公钥验签，签名不对就丢弃、改用本地缓存；脚本安装启动器前也会验签。每个版本对应一个 git tag，改动见 [CHANGELOG.md](CHANGELOG.md)。
+线上的 `v-core.sh` 和启动器都带签名（`.sig`）。快捷命令 `v` 每次更新都用内置的发布公钥验签，签名不对就丢弃、改用本地缓存；比本机已有版本还旧的也不用，防止被换回有漏洞的旧版。脚本安装启动器前也会验签。
+每个版本对应一个 git tag 和 [Release](https://github.com/VauntlekV/vkit/releases)（附签过名的文件），改动见 [CHANGELOG.md](CHANGELOG.md)。
 
 首次安装前想自己验证（需要 OpenSSH 8.1+）：
 

@@ -651,9 +651,9 @@ if command -v ssh-keygen >/dev/null && command -v curl >/dev/null; then
   # 测试用启动器：下载地址改成本地目录（curl file://），公钥换成测试密钥，缓存放临时目录
   sed -e "s|^base=.*|base=file://$site|" -e "s|^key=.*|key='$(<"$TEST_TMP/rk.pub")'|" -e "s|^cache=.*|cache=$lcache|" \
     dist/v.sh >"$TEST_TMP/launcher"
-  # pub_core 版本名 [密钥]：发布一个只打印版本名的 v-core.sh 并签名
+  # pub_core 名字 [密钥] [版本号]：发布一个只打印名字的 v-core.sh 并签名（版本号默认 1.0.0）
   pub_core() {
-    printf '#!/bin/bash\necho "%s $*"\n' "$1" >"$site/v-core.sh"
+    printf '#!/bin/bash\necho "%s $*"\nreadonly SCRIPT_VERSION="%s"\n' "$1" "${3:-1.0.0}" >"$site/v-core.sh"
     rm -f "$site/v-core.sh.sig"
     ssh-keygen -Y sign -f "${2:-$TEST_TMP/rk}" -n v-release "$site/v-core.sh" </dev/null >/dev/null 2>&1
   }
@@ -670,6 +670,15 @@ if command -v ssh-keygen >/dev/null && command -v curl >/dev/null; then
   rm -f "$site/v-core.sh.sig"
   out=$(run_l)
   eq "启动器：没有签名文件按取不到处理" "1" "$([[ $out == *无法获取最新版* && $out == *"new --x"* ]] && echo 1)"
+  pub_core newer "" 1.1.0
+  eq "启动器：新版本照常运行" "newer --x" "$(run_l)"
+  pub_core same "" 1.1.0
+  eq "启动器：版本号相同也照常运行" "same --x" "$(run_l)"
+  pub_core old "" 1.0.9
+  out=$(run_l)
+  eq "启动器：比缓存旧的版本不用（防回退）" "1" "$([[ $out == *比本地缓存的版本旧* && $out == *"same --x"* && $out != *"old --x"* ]] && echo 1)"
+  pub_core old2 "" 0.9.10
+  eq "启动器：版本号逐段按数字比较" "1" "$([[ $(run_l) == *比本地缓存的版本旧* ]] && echo 1)"
   rm -f "$lcache/v-core.sh"
   pub_core evil "$TEST_TMP/rk2"
   run_l >/dev/null; rc=$?

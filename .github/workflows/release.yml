@@ -1,0 +1,30 @@
+# 推送发布 tag（release.sh 打的 v*）时建 GitHub Release：说明取 CHANGELOG.md 里这个版本的一节，
+# 附上这个版本签过名的脚本和启动器
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: 验签
+        run: ./build.sh --verify
+      - name: 建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            tools/release-notes.sh "$TAG"
+            echo
+            echo "附件是这个版本签过名的脚本和启动器，验证方法见 README 的[签名校验](https://github.com/$GITHUB_REPOSITORY#签名校验)。"
+          } >notes.md
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag \
+            public/v-core.sh public/v-core.sh.sig public/v.sh public/v.sh.sig

@@ -21,8 +21,9 @@ CHANGELOG.md       每次发布由 release.sh 追加
 docs/              改动清单与撤销（footprint.md）、网络访问与隐私（network.md）、
                    AI 巡检与备份（remote-digest.md）、Reality 目标网站（reality-targets.md）
   images/          README 截图，由 tools/screenshots.sh 生成
-tools/             截图生成（screenshots.sh + ansi2svg.py，需要 python3）
+tools/             截图生成（screenshots.sh + ansi2svg.py，需要 python3）、Release 说明（release-notes.sh）
 tests/             回归测试（.github/workflows/test.yml 在每次 push / PR 时运行）
+.github/workflows/release.yml  推送发布 tag 时建 GitHub Release，说明取 CHANGELOG，附签名文件
 ```
 
 源码按模块拆分，构建时合并为单个文件。PR 只改 `src/` 等源码，不用改 `public/` 里的发布文件。
@@ -41,7 +42,8 @@ PR 要通过 GitHub Actions 的 `test` 才能合并；main 不能强推、不能
 
 发布（维护者）：在干净的 main 上运行 `./release.sh`（`minor` / `major` / 指定版本号见 `--help`）。
 它会改版本号、按上次 tag 以来的提交写 CHANGELOG、跑测试、通过 ssh-agent 用发布私钥签名（密码管理器会弹窗确认）、
-提交「发布 vX.Y.Z」、打 tag、推送，并等到线上生效。
+提交「发布 vX.Y.Z」、打 tag、推送，并等到线上生效；tag 推上去后 GitHub Actions 自动建 Release。
+版本号只能往上走：启动器不接受比本机缓存还旧的版本。
 
 ## 约定
 

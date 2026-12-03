@@ -44,7 +44,7 @@ readonly SCRIPT_URL=$BASE_URL/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly SHORTCUT_ALT=/usr/local/bin/vkit   # v 被别的程序占用（如 V 语言）时，快捷命令装成 vkit
 readonly LAUNCHER_URL=$BASE_URL/v.sh
-readonly LAUNCHER_VER=7
+readonly LAUNCHER_VER=8
 # 发布公钥（仓库里的 release.pub，构建时填入）：v-core.sh / v.sh 发布时用对应私钥签名，下载后都要验签
 readonly RELEASE_KEY='@@RELEASE_KEY@@'
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装

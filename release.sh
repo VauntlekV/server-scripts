@@ -60,6 +60,8 @@ else
     patch) ver=$ma.$mi.$((pa + 1)) ;;
   esac
 fi
+[[ $ver != "$cur" && $(printf '%s\n' "$cur" "$ver" | sort -V | tail -n1) == "$ver" ]] ||
+  die "新版本号 $ver 要比当前的 $cur 大（服务器上的启动器不接受更旧的版本）"
 tag=v$ver
 ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "tag $tag 已存在"
 
