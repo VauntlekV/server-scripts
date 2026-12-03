@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.18.0"
+readonly SCRIPT_VERSION="1.19.0"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=@@BASE_URL@@
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
