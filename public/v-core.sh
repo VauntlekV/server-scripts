@@ -28,6 +28,8 @@
 #     InRelease 签名 → SHA256SUMS → 内核与 initrd；preseed 打进 initrd，GRUB 启动项用
 #     grub-reboot 只对下一次启动生效（安装器起不来再重启即回原系统）。新系统沿用本脚本
 #     的 SSH 配置文件，重装后可直接继续加固。
+#   - 发布签名：线上的 v-core.sh / v.sh 带 ssh-keygen 签名（.sig），快捷命令 v 每次更新、
+#     本脚本安装启动器时都用内置的发布公钥验签，签名不对就不用。
 
 set -uo pipefail
 
@@ -35,13 +37,15 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.15.0"
+readonly SCRIPT_VERSION="1.16.0"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=$BASE_URL/v.sh
-readonly LAUNCHER_VER=6
+readonly LAUNCHER_VER=7
+# 发布公钥（仓库里的 release.pub，构建时填入）：v-core.sh / v.sh 发布时用对应私钥签名，下载后都要验签
+readonly RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA3L3lFoIm+ma3bWKj1R8y0KJCwz2u1KryCu8aWUzJsV v-release'
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d
@@ -9201,7 +9205,8 @@ ri_write_extra_files() {
     } >"$s/ipv6"
   fi
   # 新系统直接可用快捷命令 v：下载启动器（下载失败就不装，新系统里再运行一键脚本即可）
-  curl -fsSL --max-time 15 "$LAUNCHER_URL" -o "$s/v" 2>/dev/null && launcher_ok "$s/v" || rm -f "$s/v"
+  launcher_fetch "$s" 2>/dev/null || rm -f "$s/v"
+  rm -f "$s/v.sig"
   cat >"$s/late.sh" <<EOF
 #!/bin/sh
 # 在 debian-installer 的 preseed/late_command 中执行（busybox sh）
@@ -9300,7 +9305,25 @@ EOF
 # ---------- 26. 快捷命令 v / sb ----------
 # /usr/local/bin/v 是启动器（src/launcher.sh 构建成 v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
 # v nat 直达落地机 / 直连节点。部署节点后另装 sb（= v nat）。
-launcher_ok() { grep -Fx "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" >/dev/null 2>&1; }
+# 启动器是当前版本、内置的发布公钥也是当前的（换密钥后旧启动器会被换掉）
+launcher_ok() { grep -Fxq "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" && grep -Fq "$RELEASE_KEY" "${1:-$SHORTCUT}"; } 2>/dev/null
+
+# release_verify 文件 签名文件：用发布公钥验签（ssh-keygen -Y verify，命名空间 v-release）
+release_verify() {
+  local s rc
+  command -v ssh-keygen >/dev/null || return 1
+  s=$(mktemp) || return 1
+  printf 'v-release namespaces="v-release" %s\n' "$RELEASE_KEY" >"$s"
+  ssh-keygen -Y verify -f "$s" -I v-release -n v-release -s "$2" <"$1" &>/dev/null
+  rc=$?
+  rm -f "$s"
+  return "$rc"
+}
+# launcher_fetch 目录：下载启动器到「目录/v」并验签
+launcher_fetch() {
+  curl -fsSL --max-time 15 "$LAUNCHER_URL" -o "$1/v" && curl -fsSL --max-time 15 "$LAUNCHER_URL.sig" -o "$1/v.sig" &&
+    release_verify "$1/v" "$1/v.sig" && launcher_ok "$1/v" && sh -n "$1/v"
+}
 # 自家启动器：带版本标记行；后两个是更早版本里的说明文字
 launcher_ours() { grep -E '^# v-launcher-version: [0-9]+$|server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
 
@@ -9348,13 +9371,13 @@ ensure_shortcut() {
   command -v curl >/dev/null || pkg_install curl || return 1
   local tmp fresh=1
   [[ -e $SHORTCUT ]] && fresh=0
-  tmp=$(mktemp)
-  if curl -fsSL --max-time 10 "$LAUNCHER_URL" -o "$tmp" && launcher_ok "$tmp" && sh -n "$tmp"; then
-    install -m 755 "$tmp" "$SHORTCUT"; rm -f "$tmp"
+  tmp=$(mktemp -d)
+  if launcher_fetch "$tmp"; then
+    install -m 755 "$tmp/v" "$SHORTCUT"; rm -rf "$tmp"
     # 改名前的缓存：新缓存还没有时改名接上（保证升级后断网仍能用），否则直接删
     if [[ -s $SCRIPT_CACHE ]]; then rm -f "$SCRIPT_CACHE_OLD"; else mv -f "$SCRIPT_CACHE_OLD" "$SCRIPT_CACHE" 2>/dev/null; fi
   else
-    rm -f "$tmp"; warn "快捷命令下载失败，下次再试"; return 1
+    rm -rf "$tmp"; warn "快捷命令下载失败或签名不对，下次再试"; return 1
   fi
   ((fresh)) && ok "已安装快捷命令 ${C_W}v${C_0}"
   return 0
