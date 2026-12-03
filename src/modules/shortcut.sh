@@ -1,7 +1,25 @@
 # ---------- 26. 快捷命令 v / sb ----------
 # /usr/local/bin/v 是启动器（src/launcher.sh 构建成 v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
 # v nat 直达落地机 / 直连节点。部署节点后另装 sb（= v nat）。
-launcher_ok() { grep -Fx "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" >/dev/null 2>&1; }
+# 启动器是当前版本、内置的发布公钥也是当前的（换密钥后旧启动器会被换掉）
+launcher_ok() { grep -Fxq "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" && grep -Fq "$RELEASE_KEY" "${1:-$SHORTCUT}"; } 2>/dev/null
+
+# release_verify 文件 签名文件：用发布公钥验签（ssh-keygen -Y verify，命名空间 v-release）
+release_verify() {
+  local s rc
+  command -v ssh-keygen >/dev/null || return 1
+  s=$(mktemp) || return 1
+  printf 'v-release namespaces="v-release" %s\n' "$RELEASE_KEY" >"$s"
+  ssh-keygen -Y verify -f "$s" -I v-release -n v-release -s "$2" <"$1" &>/dev/null
+  rc=$?
+  rm -f "$s"
+  return "$rc"
+}
+# launcher_fetch 目录：下载启动器到「目录/v」并验签
+launcher_fetch() {
+  curl -fsSL --max-time 15 "$LAUNCHER_URL" -o "$1/v" && curl -fsSL --max-time 15 "$LAUNCHER_URL.sig" -o "$1/v.sig" &&
+    release_verify "$1/v" "$1/v.sig" && launcher_ok "$1/v" && sh -n "$1/v"
+}
 # 自家启动器：带版本标记行；后两个是更早版本里的说明文字
 launcher_ours() { grep -E '^# v-launcher-version: [0-9]+$|server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
 
@@ -49,13 +67,13 @@ ensure_shortcut() {
   command -v curl >/dev/null || pkg_install curl || return 1
   local tmp fresh=1
   [[ -e $SHORTCUT ]] && fresh=0
-  tmp=$(mktemp)
-  if curl -fsSL --max-time 10 "$LAUNCHER_URL" -o "$tmp" && launcher_ok "$tmp" && sh -n "$tmp"; then
-    install -m 755 "$tmp" "$SHORTCUT"; rm -f "$tmp"
+  tmp=$(mktemp -d)
+  if launcher_fetch "$tmp"; then
+    install -m 755 "$tmp/v" "$SHORTCUT"; rm -rf "$tmp"
     # 改名前的缓存：新缓存还没有时改名接上（保证升级后断网仍能用），否则直接删
     if [[ -s $SCRIPT_CACHE ]]; then rm -f "$SCRIPT_CACHE_OLD"; else mv -f "$SCRIPT_CACHE_OLD" "$SCRIPT_CACHE" 2>/dev/null; fi
   else
-    rm -f "$tmp"; warn "快捷命令下载失败，下次再试"; return 1
+    rm -rf "$tmp"; warn "快捷命令下载失败或签名不对，下次再试"; return 1
   fi
   ((fresh)) && ok "已安装快捷命令 ${C_W}v${C_0}"
   return 0

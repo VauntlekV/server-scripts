@@ -609,8 +609,57 @@ eq "未知参数：先报参数错误" "1:1" "$rc:$([[ $out == *"未知参数：
 # ---------- 发布地址：build.sh 填入，脚本和启动器用同一个
 eq "BASE_URL 已填入，下载地址由它生成" "1" \
   "$([[ $BASE_URL =~ ^https://[A-Za-z0-9.-]+ && $SCRIPT_URL == "$BASE_URL/v-core.sh" && $LAUNCHER_URL == "$BASE_URL/v.sh" && $LD_ROUTE_WEB == "$BASE_URL/route" ]] && echo 1)"
-eq "启动器的下载地址与脚本一致" "base=$BASE_URL" "$(grep '^base=' public/v.sh)"
-eq "构建结果里没有漏填的 @@BASE_URL@@" "0" "$(cat "$1" public/v.sh | grep -c '@@BASE_URL@@')"
+eq "启动器的下载地址与脚本一致" "base=$BASE_URL" "$(grep '^base=' dist/v.sh)"
+eq "构建结果里没有漏填的占位符" "0" "$(cat "$1" dist/v.sh | grep -cE '@@(BASE_URL|RELEASE_KEY)@@')"
+eq "发布公钥已填入脚本和启动器" "$(<release.pub)|key='$(<release.pub)'" "$RELEASE_KEY|$(grep '^key=' dist/v.sh)"
+eq "README 里手动验签用的公钥与 release.pub 一致" "1" "$(grep -qF "namespaces=\"v-release\" $(<release.pub)'" README.md && echo 1)"
+eq "启动器的版本标记与 LAUNCHER_VER 一致" "# v-launcher-version: $LAUNCHER_VER" "$(grep '^# v-launcher-version:' dist/v.sh)"
+
+# ---------- 发布签名：启动器只运行验签通过的 v-core.sh，验不过用缓存；脚本装启动器前也验签
+if command -v ssh-keygen >/dev/null && command -v curl >/dev/null; then
+  ssh-keygen -q -t ed25519 -N '' -C t-release -f "$TEST_TMP/rk" </dev/null >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -C t-other -f "$TEST_TMP/rk2" </dev/null >/dev/null
+  site=$TEST_TMP/site lcache=$TEST_TMP/lcache
+  mkdir -p "$site"
+  # 测试用启动器：下载地址改成本地目录（curl file://），公钥换成测试密钥，缓存放临时目录
+  sed -e "s|^base=.*|base=file://$site|" -e "s|^key=.*|key='$(<"$TEST_TMP/rk.pub")'|" -e "s|^cache=.*|cache=$lcache|" \
+    dist/v.sh >"$TEST_TMP/launcher"
+  # pub_core 版本名 [密钥]：发布一个只打印版本名的 v-core.sh 并签名
+  pub_core() {
+    printf '#!/bin/bash\necho "%s $*"\n' "$1" >"$site/v-core.sh"
+    rm -f "$site/v-core.sh.sig"
+    ssh-keygen -Y sign -f "${2:-$TEST_TMP/rk}" -n v-release "$site/v-core.sh" </dev/null >/dev/null 2>&1
+  }
+  run_l() { sh "$TEST_TMP/launcher" --x 2>&1; }
+  pub_core new
+  eq "启动器：签名正确，运行新版" "new --x" "$(run_l)"
+  echo 'echo injected' >>"$site/v-core.sh"
+  out=$(run_l)
+  eq "启动器：内容被改，丢弃并用缓存" "1:new" "$([[ $out == *签名校验失败* && $out == *"new --x"* && $out != *injected* ]] && echo 1):$(sed -n 2p "$lcache/v-core.sh" | cut -d'"' -f2 | cut -d' ' -f1)"
+  pub_core evil "$TEST_TMP/rk2"
+  out=$(run_l)
+  eq "启动器：别的密钥签名也拒绝" "1" "$([[ $out == *签名校验失败* && $out == *"new --x"* && $out != *evil* ]] && echo 1)"
+  pub_core newer
+  rm -f "$site/v-core.sh.sig"
+  out=$(run_l)
+  eq "启动器：没有签名文件按取不到处理" "1" "$([[ $out == *无法获取最新版* && $out == *"new --x"* ]] && echo 1)"
+  rm -f "$lcache/v-core.sh"
+  pub_core evil "$TEST_TMP/rk2"
+  run_l >/dev/null; rc=$?
+  eq "启动器：没有缓存又验签失败时退出，不运行" "1:" "$rc:$(ls "$lcache")"
+  # 脚本里的 release_verify / launcher_ok：公钥换成测试密钥的副本
+  sed "s|^readonly RELEASE_KEY=.*|readonly RELEASE_KEY='$(<"$TEST_TMP/rk.pub")'|" "$1" >"$TEST_TMP/lib-sig.sh"
+  pub_core good
+  cp "$TEST_TMP/launcher" "$TEST_TMP/launcher-other"
+  sed -i "s|^key=.*|key='$(<"$TEST_TMP/rk2.pub")'|" "$TEST_TMP/launcher-other"
+  eq "release_verify：签名对 / 被改 / 启动器版本与公钥" "0 1 0 1" "$(V_CORE_NO_MAIN=1 bash -c '. "$1"; s=$2
+    release_verify "$s/v-core.sh" "$s/v-core.sh.sig"; a=$?
+    cp "$s/v-core.sh" "$s/x"; echo x >>"$s/x"; release_verify "$s/x" "$s/v-core.sh.sig"; b=$?
+    launcher_ok "$3"; c=$?; launcher_ok "$4"; d=$?
+    echo "$a $((b != 0)) $c $((d != 0))"' _ "$TEST_TMP/lib-sig.sh" "$site" "$TEST_TMP/launcher" "$TEST_TMP/launcher-other")"
+else
+  S "发布签名（没有 ssh-keygen 或 curl）"
+fi
 
 # ---------- 调用到的函数都有定义（防止 shortcut_wrapper 这类漏定义）
 # 行首形如 xx_yy 的词：排除 nginx 指令（行尾 ;）、jq 内置函数，以及只在模板里定义的函数（文件里有「名字()」）

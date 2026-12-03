@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 回归测试：./tests/run.sh [--fetch]
-#   构建一致性、shellcheck、服务文件 golden 对比、纯函数用例（模板、校验、ss:// 解析、sing-box 配置、菜单注册表）。
+#   构建到 dist/、已发布文件的签名、shellcheck、服务文件 golden 对比、纯函数用例（模板、校验、ss:// 解析、sing-box 配置、菜单注册表、启动器验签）。
 #   依赖 jq；可选：shellcheck（或 SHELLCHECK=路径）、sing-box（SING_BOX=路径 / PATH / tests/.cache，
 #   --fetch 时自动下载最新版到 tests/.cache）、unshare + nft（校验端口跳跃规则）。缺了就跳过对应用例。
 # 不需要 root，不改动本机系统：被测函数里的路径都改写到临时目录。
@@ -32,14 +32,17 @@ if [[ -z $SB && ${1:-} == --fetch ]]; then
 fi
 
 echo "构建"
-if ./build.sh --check; then pass "public/v-core.sh、v.sh 与 src/ 一致"; else fail "public/v-core.sh、v.sh 与 src/ 不一致（先运行 ./build.sh）"; fi
+if out=$(./build.sh 2>&1); then pass "src/ 构建到 dist/"; else fail "src/ 构建失败" "$out"; exit 1; fi
+# public/ 是线上发布的版本（只由 release.sh 更新），签名必须对得上 release.pub；还没发布过时跳过
+if [[ ! -e public/v-core.sh.sig ]]; then skip "public/ 发布文件签名（还没发布过）"
+elif out=$(./build.sh --verify 2>&1); then pass "public/ 发布文件签名有效"; else fail "public/ 发布文件签名" "$out"; fi
 
 echo "shellcheck"
 SC=${SHELLCHECK:-$(command -v shellcheck || true)}
 if [[ -n $SC ]]; then
-  if out=$("$SC" -S warning public/v-core.sh 2>&1); then pass "v-core.sh"; else fail "v-core.sh" "$out"; fi
-  if out=$("$SC" -S warning public/v.sh 2>&1); then pass "v.sh"; else fail "v.sh" "$out"; fi
-  if out=$("$SC" -S warning build.sh tests/*.sh .githooks/pre-commit 2>&1); then pass "构建 / 测试脚本"; else fail "构建 / 测试脚本" "$out"; fi
+  if out=$("$SC" -S warning dist/v-core.sh 2>&1); then pass "v-core.sh"; else fail "v-core.sh" "$out"; fi
+  if out=$("$SC" -S warning dist/v.sh 2>&1); then pass "v.sh"; else fail "v.sh" "$out"; fi
+  if out=$("$SC" -S warning build.sh release.sh tests/*.sh .githooks/pre-commit 2>&1); then pass "构建 / 发布 / 测试脚本"; else fail "构建 / 发布 / 测试脚本" "$out"; fi
   # 通知脚本模板：CONF / STATE 等由生成器写在前面；S[...] 关联数组下标在算术里 shellcheck 解析不了（SC1102 等）
   if out=$("$SC" -s bash -S warning -e SC2154,SC1102,SC1105,SC2211,SC2288 src/templates/notify-agent.sh 2>&1); then
     pass "templates/notify-agent.sh"
@@ -55,8 +58,8 @@ else
   skip "没有 shellcheck（pip install shellcheck-py 或设 SHELLCHECK=路径）"
 fi
 
-echo "服务文件（与 tests/golden 对比；有意修改后用 tests/render-units.sh public/v-core.sh tests/golden 更新）"
-bash tests/render-units.sh public/v-core.sh "$TMP/units" 2>"$TMP/units.err"
+echo "服务文件（与 tests/golden 对比；有意修改后用 tests/render-units.sh dist/v-core.sh tests/golden 更新）"
+bash tests/render-units.sh dist/v-core.sh "$TMP/units" 2>"$TMP/units.err"
 for g in tests/golden/*; do
   n=${g##*/}
   if d=$(diff -u "$g" "$TMP/units/$n" 2>&1); then pass "$n"; else fail "$n" "$d"; fi
@@ -69,7 +72,7 @@ sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$(printf %q "$TMP/state")#" 
     -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$(printf %q "$TMP/landing")#" \
     -e "s#^readonly SSHD_CONFIG=.*#readonly SSHD_CONFIG=$(printf %q "$TMP/ssh/sshd_config")#" \
     -e "s#^readonly SSHD_DIR=.*#readonly SSHD_DIR=$(printf %q "$TMP/ssh/sshd_config.d")#" \
-    -e "s#^readonly LD_BIN=.*#readonly LD_BIN=$(printf %q "${SB:-/nonexistent/sing-box}")#" public/v-core.sh >"$TMP/lib.sh"
+    -e "s#^readonly LD_BIN=.*#readonly LD_BIN=$(printf %q "${SB:-/nonexistent/sing-box}")#" dist/v-core.sh >"$TMP/lib.sh"
 mkdir -p "$TMP/state" "$TMP/landing" "$TMP/ssh"
 while IFS=$'\t' read -r st name detail; do
   case $st in

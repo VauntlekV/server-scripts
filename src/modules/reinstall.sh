@@ -363,7 +363,8 @@ ri_write_extra_files() {
     } >"$s/ipv6"
   fi
   # 新系统直接可用快捷命令 v：下载启动器（下载失败就不装，新系统里再运行一键脚本即可）
-  curl -fsSL --max-time 15 "$LAUNCHER_URL" -o "$s/v" 2>/dev/null && launcher_ok "$s/v" || rm -f "$s/v"
+  launcher_fetch "$s" 2>/dev/null || rm -f "$s/v"
+  rm -f "$s/v.sig"
   cat >"$s/late.sh" <<EOF
 #!/bin/sh
 # 在 debian-installer 的 preseed/late_command 中执行（busybox sh）

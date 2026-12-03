@@ -28,6 +28,8 @@
 #     InRelease 签名 → SHA256SUMS → 内核与 initrd；preseed 打进 initrd，GRUB 启动项用
 #     grub-reboot 只对下一次启动生效（安装器起不来再重启即回原系统）。新系统沿用本脚本
 #     的 SSH 配置文件，重装后可直接继续加固。
+#   - 发布签名：线上的 v-core.sh / v.sh 带 ssh-keygen 签名（.sig），快捷命令 v 每次更新、
+#     本脚本安装启动器时都用内置的发布公钥验签，签名不对就不用。
 
 set -uo pipefail
 
@@ -41,7 +43,9 @@ readonly BASE_URL=@@BASE_URL@@
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
 readonly LAUNCHER_URL=$BASE_URL/v.sh
-readonly LAUNCHER_VER=6
+readonly LAUNCHER_VER=7
+# 发布公钥（仓库里的 release.pub，构建时填入）：v-core.sh / v.sh 发布时用对应私钥签名，下载后都要验签
+readonly RELEASE_KEY='@@RELEASE_KEY@@'
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
 readonly SSHD_DIR=/etc/ssh/sshd_config.d

@@ -12,6 +12,18 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 
 首次运行会问一次系统时区（回车 = 新加坡，也可选北京、东京、洛杉矶等或直接输入时区名），日志、定时任务和通知里的时间都按它；之后不再询问，也不会再改。
 
+### 签名校验
+
+线上的 `v-core.sh` 和启动器都带签名（`.sig`）。快捷命令 `v` 每次更新都用内置的发布公钥验签，签名不对就丢弃、改用本地缓存；脚本安装启动器前也会验签。每个版本对应一个 git tag，改动见 [CHANGELOG.md](CHANGELOG.md)。
+
+首次安装前想自己验证（需要 OpenSSH 8.1+）：
+
+```bash
+curl -fsSL -O https://sh.vauntlek.cc/v-core.sh -O https://sh.vauntlek.cc/v-core.sh.sig
+echo 'v-release namespaces="v-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA3L3lFoIm+ma3bWKj1R8y0KJCwz2u1KryCu8aWUzJsV v-release' >signers
+ssh-keygen -Y verify -f signers -I v-release -n v-release -s v-core.sh.sig <v-core.sh && bash v-core.sh
+```
+
 ## 功能
 
 - **SSH 加固** — 端口、公钥、禁用密码登录；变更未确认时自动回滚
@@ -73,11 +85,14 @@ Debian 12 / 13 · Ubuntu 24.04 / 26.04 · Alpine 3.18+
 ## 开发
 
 ```sh
-./build.sh       # src/ → public/v-core.sh、public/v.sh
+./build.sh       # src/ → dist/（不进仓库）
 ./tests/run.sh   # 测试
+./release.sh     # 发布：版本号 +1、更新日志、测试、签名、打 tag、推送、等线上生效
 ```
 
-自建：改 `build.sh` 里的 `BASE_URL` 和 `wrangler.jsonc` 的 `routes`，再部署到自己的 Cloudflare Worker；网页和 Worker 按访问的域名自适应。
+push 到 main 只更新网页；服务器上运行的脚本只在 `./release.sh` 发布时更新。
+
+自建：改 `build.sh` 里的 `BASE_URL` 和 `wrangler.jsonc` 的 `routes`，生成自己的发布密钥换掉 `release.pub`（见 `./release.sh --help`，README 里的公钥也换掉），再部署到自己的 Cloudflare Worker；网页和 Worker 按访问的域名自适应。
 
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
