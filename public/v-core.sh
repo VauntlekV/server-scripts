@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# v-core.sh — v 服务器工具箱本体（快捷命令 v 每次运行它的最新版）：root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
+# v-core.sh — vkit 服务器工具箱本体（快捷命令 v 每次运行它的最新版）：root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
 # 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续），Alpine 3.18+（OpenRC）
 #   Alpine：首次运行自动 apk 安装 bash / coreutils / iproute2 等 GNU 工具；systemd 定时器改用 crond，
 #   日志改读 syslog（/var/log/messages），服务用 OpenRC supervise-daemon 托管；重装 Debian 13 不支持
@@ -37,11 +37,12 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.17.0"
+readonly SCRIPT_VERSION="1.18.0"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
+readonly SHORTCUT_ALT=/usr/local/bin/vkit   # v 被别的程序占用（如 V 语言）时，快捷命令装成 vkit
 readonly LAUNCHER_URL=$BASE_URL/v.sh
 readonly LAUNCHER_VER=7
 # 发布公钥（仓库里的 release.pub，构建时填入）：v-core.sh / v.sh 发布时用对应私钥签名，下载后都要验签
@@ -5907,7 +5908,7 @@ xui_flag() {
     printf %b "\xF0\x9F\x87\x$(printf %X $(($(printf %d "'${cc:i:1}") - 65 + 0xA6)))"
   done
 }
-# 订阅里节点显示的名字：本机地区旗帜 + 入站备注（如「🇺🇸 VMISS-68」），测不出地区时只用入站备注
+# 订阅里节点显示的名字：本机地区旗帜 + 入站备注（如「🇺🇸 LA-01」），测不出地区时只用入站备注
 xui_remark_tpl() {
   local flag
   flag=$(xui_flag "$(ld_cf_trace | sed -n 's/^loc=//p')")
@@ -9306,6 +9307,7 @@ EOF
 # ---------- 26. 快捷命令 v / sb ----------
 # /usr/local/bin/v 是启动器（src/launcher.sh 构建成 v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
 # v nat 直达落地机 / 直连节点。部署节点后另装 sb（= v nat）。
+# v 被别的程序占用（如 V 语言的 v）时，启动器装成 /usr/local/bin/vkit，用法完全一样。
 # 启动器是当前版本、内置的发布公钥也是当前的（换密钥后旧启动器会被换掉）
 launcher_ok() { grep -Fxq "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" && grep -Fq "$RELEASE_KEY" "${1:-$SHORTCUT}"; } 2>/dev/null
 
@@ -9325,20 +9327,32 @@ launcher_fetch() {
   curl -fsSL --max-time 15 "$LAUNCHER_URL" -o "$1/v" && curl -fsSL --max-time 15 "$LAUNCHER_URL.sig" -o "$1/v.sig" &&
     release_verify "$1/v" "$1/v.sig" && launcher_ok "$1/v" && sh -n "$1/v"
 }
-# 自家启动器：带版本标记行；后两个是更早版本里的说明文字
-launcher_ours() { grep -E '^# v-launcher-version: [0-9]+$|server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
+# launcher_ours [文件]：是自家启动器（带版本标记行；后两个是更早版本里的说明文字）
+launcher_ours() { grep -E '^# v-launcher-version: [0-9]+$|server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "${1:-$SHORTCUT}" >/dev/null 2>&1; }
+
+# 快捷命令装在哪：已装过的优先；否则 v 空着用 v，被别的程序占了用 vkit；两个都被占时返回 1
+shortcut_path() {
+  local p
+  for p in "$SHORTCUT" "$SHORTCUT_ALT"; do launcher_ours "$p" && { echo "$p"; return 0; }; done
+  for p in "$SHORTCUT" "$SHORTCUT_ALT"; do [[ -e $p ]] || { echo "$p"; return 0; }; done
+  return 1
+}
+# 提示语里的命令名：v，或 v 被占用时的 vkit
+v_cmd() { local p; p=$(shortcut_path) || p=$SHORTCUT; echo "${p##*/}"; }
 
 # sb：本地生成的小启动器，有 v 时等于 v nat，没有 v 时直接跑本地缓存（认第 2 行的说明文字，新旧版本都有这一段）
 sb_ours() { grep -F '快捷命令 sb：直达 sing-box 节点管理' "$SB_SHORTCUT" >/dev/null 2>&1; }
 sb_script() {
+  local v
+  v=$(shortcut_path) || v=$SHORTCUT
   cat <<EOF
 #!/bin/sh
 # sb — v 快捷命令 sb：直达 sing-box 节点管理（= v nat），由 v-core.sh 安装
 #   sb          节点管理菜单
 #   sb --info   节点链接与客户端配置
-[ -x $SHORTCUT ] && exec $SHORTCUT nat "\$@"
+[ -x $v ] && exec $v nat "\$@"
 case \${1:-} in --info) set -- --landing-info ;; *) set -- --landing ;; esac
-[ -s $SCRIPT_CACHE ] || { echo "[✗] 找不到 $SHORTCUT 和 $SCRIPT_CACHE，请重新运行 bash <(curl -fsSL $SCRIPT_URL)" >&2; exit 1; }
+[ -s $SCRIPT_CACHE ] || { echo "[✗] 找不到 $v 和 $SCRIPT_CACHE，请重新运行 bash <(curl -fsSL $SCRIPT_URL)" >&2; exit 1; }
 exec bash $SCRIPT_CACHE "\$@"
 EOF
 }
@@ -9348,7 +9362,7 @@ ensure_sb() {
   ld_installed || return 0
   [[ -x $SB_SHORTCUT ]] && sb_ours && [[ $(<"$SB_SHORTCUT") == "$(sb_script)" ]] && return 0
   if [[ -e $SB_SHORTCUT ]] && ! sb_ours; then
-    [[ ${1:-} == quiet ]] || warn "sb 已被占用，改用 v nat"
+    [[ ${1:-} == quiet ]] || warn "sb 已被占用，改用 $(v_cmd) nat"
     return 0
   fi
   local fresh=1
@@ -9364,34 +9378,37 @@ sb_remove() { sb_ours && rm -f "$SB_SHORTCUT"; return 0; }
 # 首次进入菜单时自动安装；旧版启动器自动升级
 ensure_shortcut() {
   [[ -f $SHORTCUT_DISABLED ]] && return 0
-  ensure_sb quiet
-  launcher_ok && return 0
-  if [[ -e $SHORTCUT ]] && ! launcher_ours; then
-    warn "v 已被其它程序占用"; return 1
-  fi
+  local dst tmp fresh=1
+  dst=$(shortcut_path) || { ensure_sb quiet; warn "v 和 vkit 都被其它程序占用，没装快捷命令"; return 1; }
+  launcher_ok "$dst" && { ensure_sb quiet; return 0; }
   command -v curl >/dev/null || pkg_install curl || return 1
-  local tmp fresh=1
-  [[ -e $SHORTCUT ]] && fresh=0
+  [[ -e $dst ]] && fresh=0
   tmp=$(mktemp -d)
   if launcher_fetch "$tmp"; then
-    install -m 755 "$tmp/v" "$SHORTCUT"; rm -rf "$tmp"
+    install -m 755 "$tmp/v" "$dst"; rm -rf "$tmp"
     # 改名前的缓存：新缓存还没有时改名接上（保证升级后断网仍能用），否则直接删
     if [[ -s $SCRIPT_CACHE ]]; then rm -f "$SCRIPT_CACHE_OLD"; else mv -f "$SCRIPT_CACHE_OLD" "$SCRIPT_CACHE" 2>/dev/null; fi
   else
-    rm -rf "$tmp"; warn "快捷命令下载失败或签名不对，下次再试"; return 1
+    rm -rf "$tmp"; ensure_sb quiet; warn "快捷命令下载失败或签名不对，下次再试"; return 1
   fi
-  ((fresh)) && ok "已安装快捷命令 ${C_W}v${C_0}"
+  if ((fresh)); then
+    if [[ $dst == "$SHORTCUT" ]]; then ok "已安装快捷命令 ${C_W}v${C_0}"
+    else ok "v 已被其它程序占用（如 V 语言），快捷命令装成 ${C_W}${dst##*/}${C_0}，用法和 v 一样"; fi
+  fi
+  ensure_sb quiet   # sb 指向装好的快捷命令
   return 0
 }
 
 shortcut_menu() {
   title "快捷命令 v"
-  if [[ -x $SHORTCUT ]] && launcher_ours; then
-    ok "已安装：$SHORTCUT"
+  local p have=()
+  for p in "$SHORTCUT" "$SHORTCUT_ALT"; do [[ -x $p ]] && launcher_ours "$p" && have+=("$p"); done
+  if ((${#have[@]})); then
+    for p in "${have[@]}"; do ok "已安装：$p"; done
     sb_ours && ok "已安装：$SB_SHORTCUT"
     confirm "移除快捷命令？" N || return
     sb_remove
-    rm -f "$SHORTCUT" "$SCRIPT_CACHE" "$SCRIPT_CACHE_OLD" "$STATE_DIR/nat-node.sh"
+    rm -f "${have[@]}" "$SCRIPT_CACHE" "$SCRIPT_CACHE_OLD" "$STATE_DIR/nat-node.sh"
     touch "$SHORTCUT_DISABLED"
     ok "已移除"
   else
@@ -9816,8 +9833,8 @@ menu_header() {
   local cols=${1:-$(term_cols)} width=$2
   local left right lw rw pad host
   host=$(hostname 2>/dev/null || echo "?")
-  left="${C_W}v${C_0} ${C_B}服务器工具箱${C_0} ${C_D}${SCRIPT_VERSION}${C_0}"
-  str_width "v 服务器工具箱 $SCRIPT_VERSION"; lw=$REPLY
+  left="${C_W}vkit${C_0} ${C_B}服务器工具箱${C_0} ${C_D}${SCRIPT_VERSION}${C_0}"
+  str_width "vkit 服务器工具箱 $SCRIPT_VERSION"; lw=$REPLY
   right="${C_D}${host} · ${OS_DESC}${C_0}"
   str_width "$host · $OS_DESC"; rw=$REPLY
   if ((lw + rw + 3 <= width)); then
@@ -9875,7 +9892,7 @@ menu() {
     echo "$body"
     echo
     echo " $(menu_rule "$width")"
-    echo "   ${C_D} 0${C_0}  退出      ${C_D}直达参数：v --help${C_0}"
+    echo "   ${C_D} 0${C_0}  退出      ${C_D}直达参数：$(v_cmd) --help${C_0}"
     read -rp " ${C_B}›${C_0} 请选择: " c || exit 0
     case $c in
       0|q) exit 0 ;;
@@ -9894,8 +9911,8 @@ main() {
   case ${1:-} in
     "") ;;
     -h|--help) menu_help; return 0 ;;   # 只打印用法：不需要 root，不动系统
-    --*) fn=$(menu_lookup "$1") || { err "未知参数：$1（v --help 查看）"; exit 1; } ;;
-    *) err "未知参数：$1（v --help 查看）"; exit 1 ;;
+    --*) fn=$(menu_lookup "$1") || { err "未知参数：$1（$(v_cmd) --help 查看）"; exit 1; } ;;
+    *) err "未知参数：$1（$(v_cmd) --help 查看）"; exit 1 ;;
   esac
   require_root
   check_os
