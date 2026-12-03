@@ -45,7 +45,7 @@ SC=${SHELLCHECK:-$(command -v shellcheck || true)}
 if [[ -n $SC ]]; then
   if out=$("$SC" -S warning dist/v-core.sh 2>&1); then pass "v-core.sh"; else fail "v-core.sh" "$out"; fi
   if out=$("$SC" -S warning dist/v.sh 2>&1); then pass "v.sh"; else fail "v.sh" "$out"; fi
-  if out=$("$SC" -S warning build.sh release.sh tests/*.sh .githooks/pre-commit 2>&1); then pass "构建 / 发布 / 测试脚本"; else fail "构建 / 发布 / 测试脚本" "$out"; fi
+  if out=$("$SC" -S warning build.sh release.sh tests/*.sh tools/*.sh .githooks/pre-commit 2>&1); then pass "构建 / 发布 / 测试 / 工具脚本"; else fail "构建 / 发布 / 测试 / 工具脚本" "$out"; fi
   # 通知脚本模板：CONF / STATE 等由生成器写在前面；S[...] 关联数组下标在算术里 shellcheck 解析不了（SC1102 等）
   if out=$("$SC" -s bash -S warning -e SC2154,SC1102,SC1105,SC2211,SC2288 src/templates/notify-agent.sh 2>&1); then
     pass "templates/notify-agent.sh"

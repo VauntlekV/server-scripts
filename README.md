@@ -1,6 +1,8 @@
-# v
+# vkit
 
-新服务器初始化工具箱：SSH 加固、防火墙、Telegram 通知、代理节点、组网。
+新服务器初始化工具箱：SSH 加固、防火墙、Telegram 通知、代理节点、组网。一条命令装好，之后用 `v` 打开菜单。
+
+![vkit 主菜单](docs/images/menu.svg)
 
 ## 安装
 
@@ -8,7 +10,7 @@
 bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 ```
 
-安装后用 `v` 打开菜单，每次运行自动使用最新版。
+安装后用 `v` 打开菜单，每次运行自动使用最新版。`v` 已被别的程序占用（如 V 语言）时，快捷命令装成 `vkit`，用法一样。
 
 首次运行会问一次系统时区（回车 = 新加坡，也可选北京、东京、洛杉矶等或直接输入时区名），日志、定时任务和通知里的时间都按它；之后不再询问，也不会再改。
 
@@ -26,18 +28,23 @@ ssh-keygen -Y verify -f signers -I v-release -n v-release -s v-core.sh.sig <v-co
 
 ## 改动与隐私
 
-v 只在你选了某个功能时才改系统，不收集、不上报任何数据。
+vkit 只在你选了某个功能时才改系统，不收集、不上报任何数据。
 
 - [改动清单与撤销](docs/footprint.md)：每个功能写了哪些文件、服务，怎么撤销
 - [网络访问与隐私](docs/network.md)：脚本会连接哪些地址，部署给别人用时的隐私提醒
+
+进阶：
+
+- [AI 巡检与备份](docs/remote-digest.md)：受限公钥怎么用，定时取摘要交给 AI、备份 3x-ui
+- [Reality 目标网站怎么选](docs/reality-targets.md)：挑选规则、预设库，怎么加一个地区
 
 ## 功能
 
 - **SSH 加固** — 端口、公钥、禁用密码登录；变更未确认时自动回滚
 - **系统防护** — Fail2ban、UFW（按监听端口自动同步规则）、自动安全更新、sysctl 加固、BBR
-- **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要、3x-ui 多用户节点的异常使用提醒（扫描、BT / 邮件、账号共享、流量）；AI 巡检（受限公钥只能取只读摘要）
+- **Telegram 通知** — 登录、服务异常、资源占用、证书到期、月流量、每日摘要、3x-ui 多用户节点的异常使用提醒（扫描、BT / 邮件、账号共享、流量）；[AI 巡检](docs/remote-digest.md)（受限公钥只能取只读摘要）
 - **sing-box 节点** — SS-2022、VLESS-Reality、AnyTLS、Hysteria2；NAT 端口映射、端口跳跃、中转、WARP 出站、[分流](#分流)
-- **Reality 目标网站** — 测速长流量库（Mozilla、Steam、NVIDIA、Debian 等下载站，可走 CDN 但不走 Cloudflare），VPS 在美西 / 日本 / 香港 / 新加坡时再加上就近库（当地大学、本地企业官网，不走 CDN），自动挑延迟最低的作默认值；sing-box 节点、3x-ui 通用，菜单 19 / 20 里可单独测试
+- **Reality 目标网站** — 测速长流量库（Mozilla、Steam、NVIDIA、Debian 等下载站，可走 CDN 但不走 Cloudflare），VPS 在美西 / 日本 / 香港 / 新加坡时再加上就近库（当地大学、本地企业官网，不走 CDN），自动挑延迟最低的作默认值；sing-box 节点、3x-ui 通用，菜单 19 / 20 里可单独测试（[详细说明](docs/reality-targets.md)）
 - **3x-ui** — Reality 四种部署：自己的域名做伪装站 + 订阅；只借别人的网站、给分享链接；借别人的网站当节点 + 自己的域名发订阅；443 按 SNI 分流（自己的伪装站和借来的网站都在 443，只开 80 / 443）；拦截规则（内网、BT、邮件端口、恶意 / 钓鱼 / 挖矿），规则库每天自动更新（Geodata Auto-Update）
 - **EasyTier** — 私有组网 / 中继
 - **其它** — Swap、日志大小上限、IPv6 管理、重装 Debian 13
@@ -95,6 +102,7 @@ Debian 12 / 13 · Ubuntu 24.04 / 26.04 · Alpine 3.18+
 ./build.sh       # src/ → dist/（不进仓库）
 ./tests/run.sh   # 测试
 ./release.sh     # 发布：版本号 +1、更新日志、测试、签名、打 tag、推送、等线上生效
+tools/screenshots.sh  # 重新生成 README 截图
 ```
 
 push 到 main 只更新网页；服务器上运行的脚本只在 `./release.sh` 发布时更新。

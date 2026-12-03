@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# v-core.sh — v 服务器工具箱本体（快捷命令 v 每次运行它的最新版）：root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
+# v-core.sh — vkit 服务器工具箱本体（快捷命令 v 每次运行它的最新版）：root 安全加固 + Debian 13 一键重装 + IPv4 优先 / IPv6 管理 + EasyTier 组网 + Nginx/3x-ui + 落地机
 # 适用：Debian 12 / 13，Ubuntu 24.04 / 26.04（其它 Debian 系会提示后继续），Alpine 3.18+（OpenRC）
 #   Alpine：首次运行自动 apk 安装 bash / coreutils / iproute2 等 GNU 工具；systemd 定时器改用 crond，
 #   日志改读 syslog（/var/log/messages），服务用 OpenRC supervise-daemon 托管；重装 Debian 13 不支持
@@ -42,6 +42,7 @@ readonly SCRIPT_VERSION="1.17.0"
 readonly BASE_URL=@@BASE_URL@@
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
+readonly SHORTCUT_ALT=/usr/local/bin/vkit   # v 被别的程序占用（如 V 语言）时，快捷命令装成 vkit
 readonly LAUNCHER_URL=$BASE_URL/v.sh
 readonly LAUNCHER_VER=7
 # 发布公钥（仓库里的 release.pub，构建时填入）：v-core.sh / v.sh 发布时用对应私钥签名，下载后都要验签

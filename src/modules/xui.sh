@@ -573,7 +573,7 @@ xui_flag() {
     printf %b "\xF0\x9F\x87\x$(printf %X $(($(printf %d "'${cc:i:1}") - 65 + 0xA6)))"
   done
 }
-# 订阅里节点显示的名字：本机地区旗帜 + 入站备注（如「🇺🇸 VMISS-68」），测不出地区时只用入站备注
+# 订阅里节点显示的名字：本机地区旗帜 + 入站备注（如「🇺🇸 LA-01」），测不出地区时只用入站备注
 xui_remark_tpl() {
   local flag
   flag=$(xui_flag "$(ld_cf_trace | sed -n 's/^loc=//p')")

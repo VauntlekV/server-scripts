@@ -9,7 +9,7 @@ v 只在你选了某个功能时才改系统。下表列出每个功能写到服
 |---|---|---|
 | `/root/.server-harden/` | 状态、SSH 配置备份、脚本缓存、时区选择（`timezone`） | 删掉目录即可（先撤销下面各功能） |
 | 系统时区（`/etc/localtime`、`/etc/timezone`） | 只在首次运行、你选了别的时区时改 | `timedatectl set-timezone 时区` |
-| `/usr/local/bin/v` | 快捷命令（启动器），进菜单时安装 | 菜单 26 移除 |
+| `/usr/local/bin/v` | 快捷命令（启动器），进菜单时安装；`v` 已被别的程序占用时装成 `/usr/local/bin/vkit` | 菜单 26 移除 |
 | `/usr/local/bin/sb` | 部署 sing-box 节点后安装，等于 `v nat` | 菜单 26 移除 |
 
 `v --help` 不改任何东西；`v --status` 只读，不问时区、不迁移旧配置。

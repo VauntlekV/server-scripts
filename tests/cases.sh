@@ -615,6 +615,33 @@ eq "发布公钥已填入脚本和启动器" "$(<release.pub)|key='$(<release.pu
 eq "README 里手动验签用的公钥与 release.pub 一致" "1" "$(grep -qF "namespaces=\"v-release\" $(<release.pub)'" README.md && echo 1)"
 eq "启动器的版本标记与 LAUNCHER_VER 一致" "# v-launcher-version: $LAUNCHER_VER" "$(grep '^# v-launcher-version:' dist/v.sh)"
 
+# ---------- 快捷命令装在哪：已装过的优先；v 被别的程序占用（如 V 语言）时装成 vkit
+sed -e "s|^readonly SHORTCUT=.*|readonly SHORTCUT=$TEST_TMP/sc/v|" -e "s|^readonly SHORTCUT_ALT=.*|readonly SHORTCUT_ALT=$TEST_TMP/sc/vkit|" \
+  "$1" >"$TEST_TMP/lib-sc.sh"
+# sc_case v的内容 vkit的内容 [命令]：空 = 不存在，ours = 自家启动器，其它 = 别的程序；默认输出 shortcut_path 的文件名
+sc_case() {
+  mkdir -p "$TEST_TMP/sc" && find "$TEST_TMP/sc" -mindepth 1 -delete
+  local f c
+  for f in v vkit; do
+    c=$1; shift
+    case $c in
+      "") ;;
+      ours) printf '#!/bin/sh\n# v-launcher-version: 7\n' >"$TEST_TMP/sc/$f" ;;
+      *) echo "$c" >"$TEST_TMP/sc/$f" ;;
+    esac
+  done
+  local cmd='p=$(shortcut_path) && echo "${p##*/}" || echo none'
+  V_CORE_NO_MAIN=1 bash -c '. "$1"; eval "$2"' _ "$TEST_TMP/lib-sc.sh" "${1:-$cmd}"
+}
+eq "快捷命令：都空着装 v" "v" "$(sc_case "" "")"
+eq "快捷命令：v 是自家的用 v" "v" "$(sc_case ours "")"
+eq "快捷命令：v 被 V 语言占用装 vkit" "vkit" "$(sc_case "V 0.4.8" "")"
+eq "快捷命令：v 被占、vkit 已装用 vkit" "vkit" "$(sc_case "V 0.4.8" ours)"
+eq "快捷命令：已装 vkit 后 v 空出来也继续用 vkit" "vkit" "$(sc_case "" ours)"
+eq "快捷命令：v、vkit 都被占用时不装" "none" "$(sc_case "V 0.4.8" "other")"
+eq "快捷命令：提示语和 sb 用实际的命令名" "vkit|1" \
+  "$(sc_case "V 0.4.8" "" 'echo "$(v_cmd)|$(sb_script | grep -c "exec $SHORTCUT_ALT nat")"')"
+
 # ---------- 发布签名：启动器只运行验签通过的 v-core.sh，验不过用缓存；脚本装启动器前也验签
 if command -v ssh-keygen >/dev/null && command -v curl >/dev/null; then
   ssh-keygen -q -t ed25519 -N '' -C t-release -f "$TEST_TMP/rk" </dev/null >/dev/null

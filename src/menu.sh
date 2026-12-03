@@ -175,8 +175,8 @@ menu_header() {
   local cols=${1:-$(term_cols)} width=$2
   local left right lw rw pad host
   host=$(hostname 2>/dev/null || echo "?")
-  left="${C_W}v${C_0} ${C_B}服务器工具箱${C_0} ${C_D}${SCRIPT_VERSION}${C_0}"
-  str_width "v 服务器工具箱 $SCRIPT_VERSION"; lw=$REPLY
+  left="${C_W}vkit${C_0} ${C_B}服务器工具箱${C_0} ${C_D}${SCRIPT_VERSION}${C_0}"
+  str_width "vkit 服务器工具箱 $SCRIPT_VERSION"; lw=$REPLY
   right="${C_D}${host} · ${OS_DESC}${C_0}"
   str_width "$host · $OS_DESC"; rw=$REPLY
   if ((lw + rw + 3 <= width)); then
@@ -234,7 +234,7 @@ menu() {
     echo "$body"
     echo
     echo " $(menu_rule "$width")"
-    echo "   ${C_D} 0${C_0}  退出      ${C_D}直达参数：v --help${C_0}"
+    echo "   ${C_D} 0${C_0}  退出      ${C_D}直达参数：$(v_cmd) --help${C_0}"
     read -rp " ${C_B}›${C_0} 请选择: " c || exit 0
     case $c in
       0|q) exit 0 ;;

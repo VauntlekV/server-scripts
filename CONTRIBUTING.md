@@ -6,7 +6,7 @@
 public/            Cloudflare Worker 静态资源，push 到 main 自动部署到 sh.vauntlek.cc
   v-core.sh(.sig)  已发布的脚本和签名，只由 release.sh 更新，不要直接修改
   v.sh(.sig)       已发布的快捷命令 v 启动器和签名（源码是 src/launcher.sh）
-  index.html       首页
+  index.html       首页（终端示意里的版本号由 release.sh 更新）
 src/
   core/            公共库
   modules/         功能模块，一个菜单项一个文件
@@ -18,7 +18,10 @@ build.sh           按顺序拼接 src/，生成 dist/v-core.sh 和 dist/v.sh（
 release.sh         发布：测试、签名、把 dist/ 的结果放进 public/、打 tag、推送
 release.pub        发布公钥，构建时嵌进脚本和启动器
 CHANGELOG.md       每次发布由 release.sh 追加
-docs/              改动清单与撤销（footprint.md）、网络访问与隐私（network.md）
+docs/              改动清单与撤销（footprint.md）、网络访问与隐私（network.md）、
+                   AI 巡检与备份（remote-digest.md）、Reality 目标网站（reality-targets.md）
+  images/          README 截图，由 tools/screenshots.sh 生成
+tools/             截图生成（screenshots.sh + ansi2svg.py，需要 python3）
 tests/             回归测试（.github/workflows/test.yml 在每次 push / PR 时运行）
 ```
 
@@ -33,6 +36,8 @@ git config core.hooksPath .githooks   # 启用 pre-commit 检查（克隆后执�
 ```
 
 测试不需要 root，不修改本机。shellcheck：`pip install shellcheck-py`。
+
+PR 要通过 GitHub Actions 的 `test` 才能合并；main 不能强推、不能删除，发布 tag（`v*`）推上去后不能改、不能删。
 
 发布（维护者）：在干净的 main 上运行 `./release.sh`（`minor` / `major` / 指定版本号见 `--help`）。
 它会改版本号、按上次 tag 以来的提交写 CHANGELOG、跑测试、通过 ssh-agent 用发布私钥签名（密码管理器会弹窗确认）、
@@ -50,4 +55,5 @@ git config core.hooksPath .githooks   # 启用 pre-commit 检查（克隆后执�
 - **启动器**：改了 `src/launcher.sh` 的行为就把 `LAUNCHER_VER`（`src/core/header.sh`）和启动器里的版本标记一起 +1，已装的启动器才会被换掉。
   换发布密钥不用改版本号：内置公钥变了，启动器也会被换掉。
 - **文档**：新功能往服务器上写文件 / 服务，或要连接新的外部地址，同步更新 `docs/footprint.md`、`docs/network.md`。
+  主菜单有变化时运行 `tools/screenshots.sh` 更新截图（发布时也会自动重新生成）。
 - **发布地址**：不要写死域名。脚本里用 `$BASE_URL`（或 `$SCRIPT_URL`、`$LAUNCHER_URL`），启动器里写 `@@BASE_URL@@`，构建时填入 `build.sh` 的 `BASE_URL`；网页和 Worker 用访问时的域名。

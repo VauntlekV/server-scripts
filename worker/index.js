@@ -207,7 +207,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = UPSTREAM_TIMEOUT_MS) {
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'v-ip-worker/1.0',
+        'User-Agent': 'vkit-ip-worker/1.0',
       },
     });
     if (!res.ok) return null;

@@ -3,8 +3,8 @@ main() {
   case ${1:-} in
     "") ;;
     -h|--help) menu_help; return 0 ;;   # 只打印用法：不需要 root，不动系统
-    --*) fn=$(menu_lookup "$1") || { err "未知参数：$1（v --help 查看）"; exit 1; } ;;
-    *) err "未知参数：$1（v --help 查看）"; exit 1 ;;
+    --*) fn=$(menu_lookup "$1") || { err "未知参数：$1（$(v_cmd) --help 查看）"; exit 1; } ;;
+    *) err "未知参数：$1（$(v_cmd) --help 查看）"; exit 1 ;;
   esac
   require_root
   check_os

@@ -73,7 +73,7 @@ echo
 
 # 中途失败就把改过的文件还原（开始时工作区是干净的）
 finished=0
-trap '((finished)) || { git checkout -q -- "$HEADER" CHANGELOG.md public; git clean -fq -- public; }' EXIT
+trap '((finished)) || { git checkout -q -- "$HEADER" CHANGELOG.md public docs/images; git clean -fq -- public docs/images; }' EXIT
 
 sed -i "s/^readonly SCRIPT_VERSION=\".*\"$/readonly SCRIPT_VERSION=\"$ver\"/" "$HEADER"
 # 新版本插在第一个「## 」小节之前
@@ -82,6 +82,9 @@ SEC="## $tag（$(date +%F)）" LOG=$log awk '
   { print }
   END { if (!d) { print ""; print ENVIRON["SEC"]; print ""; print ENVIRON["LOG"] } }' CHANGELOG.md >CHANGELOG.md.new
 mv CHANGELOG.md.new CHANGELOG.md
+# 首页终端示意和 README 截图里的版本号
+sed -i "s|<span class=\"d\" data-ver>[^<]*</span>|<span class=\"d\" data-ver>$ver</span>|" public/index.html
+./tools/screenshots.sh >/dev/null
 
 echo "测试 ..."
 mkdir -p dist
@@ -99,7 +102,7 @@ done
 out=$(ssh-keygen -Y sign -f "$KEY" -n v-release "${signed[@]}" </dev/null 2>&1) || die "签名失败：$out"
 ./build.sh --verify || die "签名校验没通过"
 
-files=("$HEADER" CHANGELOG.md)
+files=("$HEADER" CHANGELOG.md public/index.html docs/images)
 for f in "${PUBLISHED[@]}"; do files+=("public/$f" "public/$f.sig"); done
 git add "${files[@]}"
 git commit -q -m "发布 $tag" -m "$log"
