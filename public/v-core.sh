@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.16.0"
+readonly SCRIPT_VERSION="1.16.1"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -111,7 +111,8 @@ str_width() {
 # 终端列数：tput 不一定有（Alpine 最小安装），用 stty；都拿不到时按 80
 term_cols() {
   local s
-  s=$(stty size </dev/tty 2>/dev/null) && [[ ${s#* } =~ ^[0-9]+$ ]] && ((${s#* } > 0)) && { echo "${s#* }"; return; }
+  # 2>/dev/null 写在 </dev/tty 前面：没有终端时「打不开 /dev/tty」的报错也一起丢掉
+  s=$(stty size 2>/dev/null </dev/tty) && [[ ${s#* } =~ ^[0-9]+$ ]] && ((${s#* } > 0)) && { echo "${s#* }"; return; }
   echo "${COLUMNS:-80}"
 }
 
