@@ -108,9 +108,9 @@ tools/screenshots.sh  # 重新生成 README 截图
 
 push 到 main 只更新网页；服务器上运行的脚本只在 `./release.sh` 发布时更新。
 
-自建：改 `build.sh` 里的 `BASE_URL` 和 `wrangler.jsonc` 的 `routes`，生成自己的发布密钥换掉 `release.pub`（见 `./release.sh --help`，README 里的公钥也换掉），再部署到自己的 Cloudflare Worker；网页和 Worker 按访问的域名自适应。
+自建：改 `build.sh` 里的 `BASE_URL` 和 `wrangler.jsonc` 的 `routes`，生成自己的发布密钥换掉 `release.pub`（见 `./release.sh --help`，README 里的公钥和 SECURITY.md 里的指纹也换掉），再部署到自己的 Cloudflare Worker；网页和 Worker 按访问的域名自适应。
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，不要发公开 issue。
 
 ## 免责声明
 

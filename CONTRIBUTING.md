@@ -1,5 +1,7 @@
 # 开发
 
+安全漏洞不要发 issue 或 PR，按 [SECURITY.md](SECURITY.md) 私下报告。
+
 ## 结构
 
 ```

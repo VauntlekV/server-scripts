@@ -613,6 +613,7 @@ eq "启动器的下载地址与脚本一致" "base=$BASE_URL" "$(grep '^base=' d
 eq "构建结果里没有漏填的占位符" "0" "$(cat "$1" dist/v.sh | grep -cE '@@(BASE_URL|RELEASE_KEY)@@')"
 eq "发布公钥已填入脚本和启动器" "$(<release.pub)|key='$(<release.pub)'" "$RELEASE_KEY|$(grep '^key=' dist/v.sh)"
 eq "README 里手动验签用的公钥与 release.pub 一致" "1" "$(grep -qF "namespaces=\"v-release\" $(<release.pub)'" README.md && echo 1)"
+eq "SECURITY.md 里的公钥指纹与 release.pub 一致" "1" "$(grep -qF "$(ssh-keygen -lf release.pub | awk '{print $2}')" SECURITY.md && echo 1)"
 eq "启动器的版本标记与 LAUNCHER_VER 一致" "# v-launcher-version: $LAUNCHER_VER" "$(grep '^# v-launcher-version:' dist/v.sh)"
 
 # ---------- 快捷命令装在哪：已装过的优先；v 被别的程序占用（如 V 语言）时装成 vkit

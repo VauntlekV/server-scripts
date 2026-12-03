@@ -10,8 +10,8 @@
 # 签名：默认交给 ssh-agent，用 release.pub 对应的私钥签（私钥放在 Bitwarden / 1Password 等密码管理器的
 # SSH agent 里，签名时在桌面上确认）；也可以 V_RELEASE_KEY=私钥文件 直接用文件签（不能带密码）。
 # 自建（fork）第一次发布前：在密码管理器里生成 Ed25519 SSH 密钥（或 ssh-keygen -t ed25519 后 ssh-add），
-#   把公钥写进 release.pub 并提交。
-# 换密钥：换掉 release.pub 再发布；已装的旧启动器验签失败时会提示重新运行一键命令更新启动器。
+#   把公钥写进 release.pub，README 里的公钥和 SECURITY.md 里的指纹（ssh-keygen -lf release.pub）一起换掉再提交。
+# 换密钥：同上换掉 release.pub、README、SECURITY.md 再发布；已装的旧启动器验签失败时会提示重新运行一键命令更新启动器。
 set -euo pipefail
 cd "$(dirname "$0")"
 
