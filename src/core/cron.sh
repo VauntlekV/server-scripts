@@ -15,5 +15,5 @@ cron_set() {  # 标签 "分 时 日 月 周 命令"（空则删除）
 }
 cron_has() { grep -q "# server-harden:$1\$" "$CRONTAB" 2>/dev/null; }
 
-# cron_daily_at HH:MM 命令：每天按系统时区（$SYS_TZ）的 HH:MM 执行
+# cron_daily_at HH:MM 命令：每天按系统时区的 HH:MM 执行
 cron_daily_at() { echo "$((10#${1#*:})) $((10#${1%%:*})) * * * $2"; }

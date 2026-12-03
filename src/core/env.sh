@@ -109,8 +109,14 @@ pkg_install() {
 has_systemd() { [[ -d /run/systemd/system ]]; }
 
 # ---------- 系统时区 ----------
-# 服务器统一用新加坡时区：日志、定时任务（自动更新、每日摘要、规则库更新）、推送里的时间都按系统时间，不再单独设时区
-readonly SYS_TZ=Asia/Singapore
+# 日志、定时任务（自动更新、每日摘要、规则库更新）、推送里的时间都按系统时区，不再单独设时区。
+# 首次运行时问一次（回车 = 新加坡），答过记在 $TZ_MARK，以后不再询问、也不再改动；
+# 之后要换时区用 timedatectl set-timezone，想重新选就删掉 $TZ_MARK
+readonly TZ_DEFAULT=Asia/Singapore
+readonly TZ_MARK=$STATE_DIR/timezone
+# 常用时区：「名称|时区」，第一项是默认值
+readonly TZ_CHOICES=("新加坡|Asia/Singapore" "北京时间|Asia/Shanghai" "香港|Asia/Hong_Kong" "东京|Asia/Tokyo"
+  "洛杉矶|America/Los_Angeles" "纽约|America/New_York" "法兰克福|Europe/Berlin" "UTC|UTC")
 tz_current() {
   local t
   t=$(timedatectl show -p Timezone --value 2>/dev/null)
@@ -118,24 +124,60 @@ tz_current() {
   [[ -n $t ]] || t=$(cat /etc/timezone 2>/dev/null)
   echo "${t:-UTC}"
 }
-# 每次启动脚本时检查，已是 $SYS_TZ 就跳过；设不上只提示，不中断
-tz_ensure() {
+# 时区名合法且本机有（只认「区域/城市」这类字符，挡掉 ../ 之类）
+tz_valid() { [[ $1 =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f /usr/share/zoneinfo/$1 ]]; }
+# 能在终端里问（被别的脚本调用、输入重定向时不问）
+tz_interactive() { [[ -t 0 ]]; }
+# 本机跑过旧版：状态目录里除了刚建的空 backups 还有别的（旧版每次运行都把时区强制设成新加坡）
+tz_legacy() { [[ -n $(find "$STATE_DIR" -mindepth 1 ! -path "$BACKUP_DIR" -print -quit 2>/dev/null) ]]; }
+
+# tz_set 时区：设系统时区，重启只在启动时读时区的服务；设不上返回 1
+tz_set() {
   local s
-  [[ $(tz_current) == "$SYS_TZ" ]] && return 0
-  [[ -f /usr/share/zoneinfo/$SYS_TZ ]] || pkg_install tzdata >/dev/null ||
-    { warn "装不上 tzdata，系统时区保持 $(tz_current)"; return 0; }
   # 容器里 timedatectl 常用不了，直接换 /etc/localtime
-  if ! { has_systemd && timedatectl set-timezone "$SYS_TZ" 2>/dev/null; }; then
-    ln -sf "/usr/share/zoneinfo/$SYS_TZ" /etc/localtime || { warn "设置系统时区失败，保持 $(tz_current)"; return 0; }
+  if ! { has_systemd && timedatectl set-timezone "$1" 2>/dev/null; }; then
+    ln -sf "/usr/share/zoneinfo/$1" /etc/localtime || return 1
   fi
-  [[ -f /etc/timezone || $IS_ALPINE == 1 ]] && echo "$SYS_TZ" >/etc/timezone
-  ok "系统时区已设为 $SYS_TZ（UTC$(date +%:z)）"
+  [[ -f /etc/timezone || $IS_ALPINE == 1 ]] && echo "$1" >/etc/timezone
+  ok "系统时区已设为 $1（UTC$(date +%:z)）"
   # 这些服务启动时读一次时区：重启后日志时间、cron 触发时间、fail2ban 解析日志才按新时区
   for s in cron crond rsyslog fail2ban; do svc_active "$s" && svc_restart "$s" &>/dev/null; done
   # Xray 按进程启动时的时区写访问日志、跑规则库更新：不重启的话滥用监控按新时区解析会差几个小时
   if svc_active x-ui; then
     svc_restart x-ui &>/dev/null && info "x-ui 已重启（按新时区记日志，代理连接断开几秒）"
   fi
+  return 0
+}
+
+# 首次运行时选系统时区。已选过直接返回；非交互运行（stdin 不是终端）不问，下次交互运行再问
+tz_ensure() {
+  [[ -f $TZ_MARK ]] && return 0
+  local cur c tz i keep=$((${#TZ_CHOICES[@]} + 1))
+  cur=$(tz_current)
+  # 旧版已经设好新加坡的机器：直接记下，不再打扰
+  if [[ $cur == "$TZ_DEFAULT" ]] && tz_legacy; then echo "$cur" >"$TZ_MARK"; return 0; fi
+  tz_interactive || return 0
+  [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata >/dev/null   # 装不上时只能保持当前
+  title "系统时区（只问这一次）"
+  echo "  日志、定时任务（自动更新、每日摘要、规则库更新）和通知里的时间都按它"
+  for i in "${!TZ_CHOICES[@]}"; do ui_item $((i + 1)) "${TZ_CHOICES[i]%%|*}（${TZ_CHOICES[i]#*|}）"; done
+  ui_item "$keep" "保持当前（$cur）"
+  while :; do
+    ui_prompt c "选择编号或输入时区名，如 Europe/Paris（回车 = 新加坡）" || return 0
+    if [[ -z $c ]]; then tz=$TZ_DEFAULT
+    elif [[ $c == "$keep" ]]; then tz=$cur
+    elif [[ $c =~ ^[1-9][0-9]*$ ]] && ((c <= ${#TZ_CHOICES[@]})); then tz=${TZ_CHOICES[c - 1]#*|}
+    else tz=$c
+    fi
+    [[ $tz == "$cur" ]] || tz_valid "$tz" && break
+    err "没有这个时区：$tz"
+  done
+  if [[ $tz == "$cur" ]]; then
+    ok "系统时区保持 $cur"
+  elif ! tz_set "$tz"; then
+    warn "设置失败，系统时区保持 $cur（以后可用 timedatectl set-timezone 手动改）"
+  fi
+  echo "$tz" >"$TZ_MARK"
   return 0
 }
 

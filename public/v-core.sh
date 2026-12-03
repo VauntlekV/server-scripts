@@ -36,10 +36,11 @@ IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
 readonly SCRIPT_VERSION="1.15.0"
-# shellcheck disable=SC2034  # 留作说明：脚本发布地址（启动器里用同一个地址）
-readonly SCRIPT_URL=https://sh.vauntlek.cc/v-core.sh
+# 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
+readonly BASE_URL=https://sh.vauntlek.cc
+readonly SCRIPT_URL=$BASE_URL/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
-readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
+readonly LAUNCHER_URL=$BASE_URL/v.sh
 readonly LAUNCHER_VER=6
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config
@@ -280,8 +281,14 @@ pkg_install() {
 has_systemd() { [[ -d /run/systemd/system ]]; }
 
 # ---------- 系统时区 ----------
-# 服务器统一用新加坡时区：日志、定时任务（自动更新、每日摘要、规则库更新）、推送里的时间都按系统时间，不再单独设时区
-readonly SYS_TZ=Asia/Singapore
+# 日志、定时任务（自动更新、每日摘要、规则库更新）、推送里的时间都按系统时区，不再单独设时区。
+# 首次运行时问一次（回车 = 新加坡），答过记在 $TZ_MARK，以后不再询问、也不再改动；
+# 之后要换时区用 timedatectl set-timezone，想重新选就删掉 $TZ_MARK
+readonly TZ_DEFAULT=Asia/Singapore
+readonly TZ_MARK=$STATE_DIR/timezone
+# 常用时区：「名称|时区」，第一项是默认值
+readonly TZ_CHOICES=("新加坡|Asia/Singapore" "北京时间|Asia/Shanghai" "香港|Asia/Hong_Kong" "东京|Asia/Tokyo"
+  "洛杉矶|America/Los_Angeles" "纽约|America/New_York" "法兰克福|Europe/Berlin" "UTC|UTC")
 tz_current() {
   local t
   t=$(timedatectl show -p Timezone --value 2>/dev/null)
@@ -289,24 +296,60 @@ tz_current() {
   [[ -n $t ]] || t=$(cat /etc/timezone 2>/dev/null)
   echo "${t:-UTC}"
 }
-# 每次启动脚本时检查，已是 $SYS_TZ 就跳过；设不上只提示，不中断
-tz_ensure() {
+# 时区名合法且本机有（只认「区域/城市」这类字符，挡掉 ../ 之类）
+tz_valid() { [[ $1 =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f /usr/share/zoneinfo/$1 ]]; }
+# 能在终端里问（被别的脚本调用、输入重定向时不问）
+tz_interactive() { [[ -t 0 ]]; }
+# 本机跑过旧版：状态目录里除了刚建的空 backups 还有别的（旧版每次运行都把时区强制设成新加坡）
+tz_legacy() { [[ -n $(find "$STATE_DIR" -mindepth 1 ! -path "$BACKUP_DIR" -print -quit 2>/dev/null) ]]; }
+
+# tz_set 时区：设系统时区，重启只在启动时读时区的服务；设不上返回 1
+tz_set() {
   local s
-  [[ $(tz_current) == "$SYS_TZ" ]] && return 0
-  [[ -f /usr/share/zoneinfo/$SYS_TZ ]] || pkg_install tzdata >/dev/null ||
-    { warn "装不上 tzdata，系统时区保持 $(tz_current)"; return 0; }
   # 容器里 timedatectl 常用不了，直接换 /etc/localtime
-  if ! { has_systemd && timedatectl set-timezone "$SYS_TZ" 2>/dev/null; }; then
-    ln -sf "/usr/share/zoneinfo/$SYS_TZ" /etc/localtime || { warn "设置系统时区失败，保持 $(tz_current)"; return 0; }
+  if ! { has_systemd && timedatectl set-timezone "$1" 2>/dev/null; }; then
+    ln -sf "/usr/share/zoneinfo/$1" /etc/localtime || return 1
   fi
-  [[ -f /etc/timezone || $IS_ALPINE == 1 ]] && echo "$SYS_TZ" >/etc/timezone
-  ok "系统时区已设为 $SYS_TZ（UTC$(date +%:z)）"
+  [[ -f /etc/timezone || $IS_ALPINE == 1 ]] && echo "$1" >/etc/timezone
+  ok "系统时区已设为 $1（UTC$(date +%:z)）"
   # 这些服务启动时读一次时区：重启后日志时间、cron 触发时间、fail2ban 解析日志才按新时区
   for s in cron crond rsyslog fail2ban; do svc_active "$s" && svc_restart "$s" &>/dev/null; done
   # Xray 按进程启动时的时区写访问日志、跑规则库更新：不重启的话滥用监控按新时区解析会差几个小时
   if svc_active x-ui; then
     svc_restart x-ui &>/dev/null && info "x-ui 已重启（按新时区记日志，代理连接断开几秒）"
   fi
+  return 0
+}
+
+# 首次运行时选系统时区。已选过直接返回；非交互运行（stdin 不是终端）不问，下次交互运行再问
+tz_ensure() {
+  [[ -f $TZ_MARK ]] && return 0
+  local cur c tz i keep=$((${#TZ_CHOICES[@]} + 1))
+  cur=$(tz_current)
+  # 旧版已经设好新加坡的机器：直接记下，不再打扰
+  if [[ $cur == "$TZ_DEFAULT" ]] && tz_legacy; then echo "$cur" >"$TZ_MARK"; return 0; fi
+  tz_interactive || return 0
+  [[ -d /usr/share/zoneinfo ]] || pkg_install tzdata >/dev/null   # 装不上时只能保持当前
+  title "系统时区（只问这一次）"
+  echo "  日志、定时任务（自动更新、每日摘要、规则库更新）和通知里的时间都按它"
+  for i in "${!TZ_CHOICES[@]}"; do ui_item $((i + 1)) "${TZ_CHOICES[i]%%|*}（${TZ_CHOICES[i]#*|}）"; done
+  ui_item "$keep" "保持当前（$cur）"
+  while :; do
+    ui_prompt c "选择编号或输入时区名，如 Europe/Paris（回车 = 新加坡）" || return 0
+    if [[ -z $c ]]; then tz=$TZ_DEFAULT
+    elif [[ $c == "$keep" ]]; then tz=$cur
+    elif [[ $c =~ ^[1-9][0-9]*$ ]] && ((c <= ${#TZ_CHOICES[@]})); then tz=${TZ_CHOICES[c - 1]#*|}
+    else tz=$c
+    fi
+    [[ $tz == "$cur" ]] || tz_valid "$tz" && break
+    err "没有这个时区：$tz"
+  done
+  if [[ $tz == "$cur" ]]; then
+    ok "系统时区保持 $cur"
+  elif ! tz_set "$tz"; then
+    warn "设置失败，系统时区保持 $cur（以后可用 timedatectl set-timezone 手动改）"
+  fi
+  echo "$tz" >"$TZ_MARK"
   return 0
 }
 
@@ -422,7 +465,7 @@ cron_set() {  # 标签 "分 时 日 月 周 命令"（空则删除）
 }
 cron_has() { grep -q "# server-harden:$1\$" "$CRONTAB" 2>/dev/null; }
 
-# cron_daily_at HH:MM 命令：每天按系统时区（$SYS_TZ）的 HH:MM 执行
+# cron_daily_at HH:MM 命令：每天按系统时区的 HH:MM 执行
 cron_daily_at() { echo "$((10#${1#*:})) $((10#${1%%:*})) * * * $2"; }
 # ---------- 日志（journald / syslog 通用） ----------
 syslog_files() {
@@ -1511,7 +1554,7 @@ docker_allow_menu() {
 # 提前 1 小时刷新软件源，到点安装，不加随机延迟
 UU_UPGRADE_DROPIN=/etc/systemd/system/apt-daily-upgrade.timer.d/server-harden.conf
 UU_UPDATE_DROPIN=/etc/systemd/system/apt-daily.timer.d/server-harden.conf
-# 需要重启时按设定时间重启：自建 timer（有待重启标记才重启）。时间都按系统时区（$SYS_TZ）
+# 需要重启时按设定时间重启：自建 timer（有待重启标记才重启）。时间都按系统时区
 UU_REBOOT_UNIT=server-harden-reboot
 
 # 读取 timer 文件里设定的 HH:MM（旧版后面带的时区忽略），未设置则无输出
@@ -1547,7 +1590,7 @@ setup_auto_updates() {
   pkg_install unattended-upgrades || return 1
   local at h m rb
   at=$(uu_current_at)
-  ask_hhmm "每天几点安装安全更新（HH:MM，$SYS_TZ）" "${at:-17:00}" || return 1
+  ask_hhmm "每天几点安装安全更新（HH:MM，$(tz_current)）" "${at:-17:00}" || return 1
   at=$REPLY_HHMM
   h=$((10#${at%%:*})) m=${at#*:}
   rb=$(uu_reboot_at)
@@ -1727,7 +1770,7 @@ __TPL__
 #   异常告警：systemd 定时器每 5 分钟跑一次（毫秒级，最低优先级，不写日志），状态变化才推送
 #   开机通知：oneshot 单元，关机时记标记，开机时据此判断上次是否正常关机
 #   每日摘要：定时器按系统时区的固定时间静音推送（负载、流量、SSH、封禁、更新、服务、证书）
-# 时间按系统时区（$SYS_TZ）显示。
+# 时间按系统时区显示。
 notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]]; }
 
 # AI 巡检 / 备份：authorized_keys 里按备注识别的受限公钥，没有 shell
@@ -1831,7 +1874,7 @@ umask 077
 # 消息头用的主机名：有备注名用备注名
 host() { echo "${TG_ALIAS:-$(hostname)}"; }
 
-# fmt_time [时间戳]：系统时区（v 脚本统一设为新加坡）
+# fmt_time [时间戳]：系统时区（首次运行 v 时选定）
 fmt_time() { date -d "@${1:-$(date +%s)}" '+%F %T (UTC%:z)'; }
 
 fmt_dur() {
@@ -3792,7 +3835,7 @@ notify_ask_daily() {
   SSH 失败 / 成功登录、Fail2ban 封禁、待装更新与自动更新记录、是否需要重启、服务状态、证书剩余天数
 EOF
   if ! confirm "开启每日摘要？" "$([[ $TG_DAILY == 1 ]] && echo Y || echo N)"; then TG_DAILY=0; return 0; fi
-  read -rp "每天发送时间（$SYS_TZ）[$TG_DAILY_AT]: " v
+  read -rp "每天发送时间（$(tz_current)）[$TG_DAILY_AT]: " v
   v=${v:-$TG_DAILY_AT}
   [[ $v =~ ^[0-9]:[0-5][0-9]$ ]] && v="0$v"
   [[ $v =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err "时间格式不对，如 09:00"; return 1; }
@@ -8026,9 +8069,9 @@ readonly LD_ROUTES=$STATE_DIR/landing-routes.json
 readonly LD_RULES=$LD_DIR/rules
 readonly LD_GEOSITE_URL=https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set
 readonly LD_GEOIP_URL=https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set
-readonly LD_ROUTE_WEB=https://sh.vauntlek.cc/route
+readonly LD_ROUTE_WEB=$BASE_URL/route
 # 每天日本时间 05:00 自动更新规则集（有分流规则组时才装定时任务）；systemd 定时器错过时开机补跑
-readonly LD_RULES_AT=04:00   # 系统时区（$SYS_TZ）
+readonly LD_RULES_AT=04:00   # 系统时区
 readonly LD_RULES_UNIT=landing-rules-update
 readonly LD_RULES_UPDATER=/usr/local/sbin/$LD_RULES_UNIT
 
@@ -8899,7 +8942,7 @@ ri_gw_in_subnet() {
   (( ($(ri_ip2int "$ip") & mask) == ($(ri_ip2int "$2") & mask) ))
 }
 
-HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes MIRROR="" BBR=1
+HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes MIRROR="" BBR=1 RI_TZ=UTC
 
 ri_key_count_text() { keys_count_text "$1"; }
 # 要沿用的 root 公钥（stdin → stdout）：普通公钥原样保留（from= 等限制照旧）；cloud-init 的「Please login as …」
@@ -8991,6 +9034,9 @@ ri_collect() {
 
   ri_ask MIRROR "Debian 镜像" "deb.debian.org"
   [[ $MIRROR =~ ^[A-Za-z0-9.-]+$ ]] || ri_die "镜像主机名不合法"
+  # 新系统沿用当前时区，并记为已选过，重装后运行 v 不再询问
+  RI_TZ=$(tz_current)
+  tz_valid "$RI_TZ" || RI_TZ=UTC
   confirm "开启 BBR（fq + bbr）？" Y || BBR=0
 
   title "确认"
@@ -8999,7 +9045,7 @@ ri_collect() {
     "主机名" "$HOST" \
     "网络" "$([[ $NET_MODE == static ]] && echo "静态 $ADDR4 网关 $GW4 DNS $DNS" || echo DHCP)${ADDR6:+；IPv6 $ADDR6}" \
     "SSH" "端口 $SSH_PORT，公钥 $nkeys 个，密码登录 $PW_AUTH" \
-    "时区 / 镜像" "$SYS_TZ / $MIRROR" \
+    "时区 / 镜像" "$RI_TZ / $MIRROR" \
     "BBR" "$( ((BBR)) && echo 开启 || echo 不变)"
   echo
   echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先保存好"
@@ -9082,7 +9128,7 @@ d-i passwd/make-user boolean false
 d-i passwd/root-password-crypted password $ROOT_HASH
 
 d-i clock-setup/utc boolean true
-d-i time/zone string $SYS_TZ
+d-i time/zone string $RI_TZ
 d-i clock-setup/ntp boolean true
 
 # 系统盘名称在安装器中不存在时退回第一块磁盘
@@ -9169,6 +9215,7 @@ mkdir -p \$T/etc/ssh/sshd_config.d
 cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 [ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
+mkdir -p \$T$STATE_DIR && chmod 700 \$T$STATE_DIR && echo $RI_TZ >\$T$TZ_MARK
 # 新系统直接可用快捷命令 v（pkgsel 已装 curl）
 [ -s \$S/v ] && mkdir -p \$T/usr/local/bin && cp \$S/v \$T/usr/local/bin/v && chmod 755 \$T/usr/local/bin/v
 if [ -s \$S/ipv6 ] && [ -f \$T/etc/network/interfaces ]; then
@@ -9251,22 +9298,23 @@ EOF
 )
 
 # ---------- 26. 快捷命令 v / sb ----------
-# /usr/local/bin/v 是启动器（v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
+# /usr/local/bin/v 是启动器（src/launcher.sh 构建成 v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
 # v nat 直达落地机 / 直连节点。部署节点后另装 sb（= v nat）。
 launcher_ok() { grep -Fx "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" >/dev/null 2>&1; }
-launcher_ours() { grep -E 'server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
+# 自家启动器：带版本标记行；后两个是更早版本里的说明文字
+launcher_ours() { grep -E '^# v-launcher-version: [0-9]+$|server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
 
-# sb：本地生成的小启动器，有 v 时等于 v nat，没有 v 时直接跑本地缓存
-sb_ours() { grep -F 'sh.vauntlek.cc 快捷命令 sb' "$SB_SHORTCUT" >/dev/null 2>&1; }
+# sb：本地生成的小启动器，有 v 时等于 v nat，没有 v 时直接跑本地缓存（认第 2 行的说明文字，新旧版本都有这一段）
+sb_ours() { grep -F '快捷命令 sb：直达 sing-box 节点管理' "$SB_SHORTCUT" >/dev/null 2>&1; }
 sb_script() {
   cat <<EOF
 #!/bin/sh
-# sb — sh.vauntlek.cc 快捷命令 sb：直达 sing-box 节点管理（= v nat），由 v-core.sh 安装
+# sb — v 快捷命令 sb：直达 sing-box 节点管理（= v nat），由 v-core.sh 安装
 #   sb          节点管理菜单
 #   sb --info   节点链接与客户端配置
 [ -x $SHORTCUT ] && exec $SHORTCUT nat "\$@"
 case \${1:-} in --info) set -- --landing-info ;; *) set -- --landing ;; esac
-[ -s $SCRIPT_CACHE ] || { echo "[✗] 找不到 $SHORTCUT 和 $SCRIPT_CACHE，请重新运行一键脚本" >&2; exit 1; }
+[ -s $SCRIPT_CACHE ] || { echo "[✗] 找不到 $SHORTCUT 和 $SCRIPT_CACHE，请重新运行 bash <(curl -fsSL $SCRIPT_URL)" >&2; exit 1; }
 exec bash $SCRIPT_CACHE "\$@"
 EOF
 }
@@ -9818,22 +9866,23 @@ menu() {
   done
 }
 main() {
-  require_root
-  check_os
-  tz_ensure
-  tz_migrate_timers
-  notify_sync
-  ld_routes_migrate
-  local fn
+  local fn=""
   case ${1:-} in
-    "") menu ;;
-    -h|--help) menu_help ;;
-    --*)
-      fn=$(menu_lookup "$1") || { err "未知参数：$1（v --help 查看）"; exit 1; }
-      "$fn" "${@:2}"
-      ;;
+    "") ;;
+    -h|--help) menu_help; return 0 ;;   # 只打印用法：不需要 root，不动系统
+    --*) fn=$(menu_lookup "$1") || { err "未知参数：$1（v --help 查看）"; exit 1; } ;;
     *) err "未知参数：$1（v --help 查看）"; exit 1 ;;
   esac
+  require_root
+  check_os
+  # 只读的直达命令（安全状态）不改系统；其余先问时区（只问一次）、迁移旧版配置
+  if [[ $fn != security_status ]]; then
+    tz_ensure
+    tz_migrate_timers
+    notify_sync
+    ld_routes_migrate
+  fi
+  if [[ -n $fn ]]; then "$fn" "${@:2}"; else menu; fi
 }
 
 # 测试时 source 本文件只加载函数，不进入菜单

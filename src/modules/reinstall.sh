@@ -104,7 +104,7 @@ ri_gw_in_subnet() {
   (( ($(ri_ip2int "$ip") & mask) == ($(ri_ip2int "$2") & mask) ))
 }
 
-HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes MIRROR="" BBR=1
+HOST="" NET_MODE="" DNS="" ROOT_PW="" ROOT_HASH="" KEYS="" SSH_PORT="" PW_AUTH=yes MIRROR="" BBR=1 RI_TZ=UTC
 
 ri_key_count_text() { keys_count_text "$1"; }
 # 要沿用的 root 公钥（stdin → stdout）：普通公钥原样保留（from= 等限制照旧）；cloud-init 的「Please login as …」
@@ -196,6 +196,9 @@ ri_collect() {
 
   ri_ask MIRROR "Debian 镜像" "deb.debian.org"
   [[ $MIRROR =~ ^[A-Za-z0-9.-]+$ ]] || ri_die "镜像主机名不合法"
+  # 新系统沿用当前时区，并记为已选过，重装后运行 v 不再询问
+  RI_TZ=$(tz_current)
+  tz_valid "$RI_TZ" || RI_TZ=UTC
   confirm "开启 BBR（fq + bbr）？" Y || BBR=0
 
   title "确认"
@@ -204,7 +207,7 @@ ri_collect() {
     "主机名" "$HOST" \
     "网络" "$([[ $NET_MODE == static ]] && echo "静态 $ADDR4 网关 $GW4 DNS $DNS" || echo DHCP)${ADDR6:+；IPv6 $ADDR6}" \
     "SSH" "端口 $SSH_PORT，公钥 $nkeys 个，密码登录 $PW_AUTH" \
-    "时区 / 镜像" "$SYS_TZ / $MIRROR" \
+    "时区 / 镜像" "$RI_TZ / $MIRROR" \
     "BBR" "$( ((BBR)) && echo 开启 || echo 不变)"
   echo
   echo "    root 密码：${C_W}$ROOT_PW${C_0}    ← 先保存好"
@@ -287,7 +290,7 @@ d-i passwd/make-user boolean false
 d-i passwd/root-password-crypted password $ROOT_HASH
 
 d-i clock-setup/utc boolean true
-d-i time/zone string $SYS_TZ
+d-i time/zone string $RI_TZ
 d-i clock-setup/ntp boolean true
 
 # 系统盘名称在安装器中不存在时退回第一块磁盘
@@ -374,6 +377,7 @@ mkdir -p \$T/etc/ssh/sshd_config.d
 cp \$S/sshd.conf \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 chmod 644 \$T/etc/ssh/sshd_config.d/00-server-harden.conf
 [ -s \$S/bbr.conf ] && cp \$S/bbr.conf \$T/etc/sysctl.d/91-server-harden-bbr.conf
+mkdir -p \$T$STATE_DIR && chmod 700 \$T$STATE_DIR && echo $RI_TZ >\$T$TZ_MARK
 # 新系统直接可用快捷命令 v（pkgsel 已装 curl）
 [ -s \$S/v ] && mkdir -p \$T/usr/local/bin && cp \$S/v \$T/usr/local/bin/v && chmod 755 \$T/usr/local/bin/v
 if [ -s \$S/ipv6 ] && [ -f \$T/etc/network/interfaces ]; then

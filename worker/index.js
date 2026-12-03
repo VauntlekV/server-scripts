@@ -2,7 +2,6 @@ const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1
 
 const CACHE_TTL_SECONDS = 43200; // 12 hours
 const UPSTREAM_TIMEOUT_MS = 4000;
-const ALLOWED_ORIGIN = 'https://sh.vauntlek.cc';
 
 const TYPE_LABELS = {
   isp: '家宽 / 住宅',
@@ -53,9 +52,10 @@ function buildSelfIpPayload(request) {
   };
 }
 
+// 只接受本站页面的请求：Origin 与请求自己的域名比对（不写死域名，自建 / fork 部署不用改）
 function isCrossOriginRequest(request) {
   const origin = request.headers.get('origin');
-  if (origin && origin !== ALLOWED_ORIGIN) return true;
+  if (origin && origin !== new URL(request.url).origin) return true;
   const fetchSite = (request.headers.get('sec-fetch-site') || '').toLowerCase();
   if (fetchSite === 'cross-site') return true;
   return false;
@@ -207,7 +207,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = UPSTREAM_TIMEOUT_MS) {
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'sh.vauntlek.cc-ip-worker/1.0',
+        'User-Agent': 'v-ip-worker/1.0',
       },
     });
     if (!res.ok) return null;

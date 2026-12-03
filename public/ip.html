@@ -714,7 +714,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
 </main>
 
 <footer>
-  <a href="/">sh.vauntlek.cc</a>
+  <a href="/" data-site-host>sh.vauntlek.cc</a>
   <span>所有探测均在浏览器本地发起，页面不记录你的 IP</span>
 </footer>
 </div>
@@ -722,6 +722,10 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
+  // 页脚按当前站点显示（自建 / fork 部署时不用改页面）
+  if (/^https?:$/.test(location.protocol)) {
+    document.querySelectorAll('[data-site-host]').forEach(function (e) { e.textContent = location.host; });
+  }
   var state = {
     hideIp: false,
     slots: { cn: '', v4: '', v6: '', cf: '' },

@@ -32,7 +32,7 @@ if [[ -z $SB && ${1:-} == --fetch ]]; then
 fi
 
 echo "构建"
-if ./build.sh --check; then pass "public/v-core.sh 与 src/ 一致"; else fail "public/v-core.sh 与 src/ 不一致（先运行 ./build.sh）"; fi
+if ./build.sh --check; then pass "public/v-core.sh、v.sh 与 src/ 一致"; else fail "public/v-core.sh、v.sh 与 src/ 不一致（先运行 ./build.sh）"; fi
 
 echo "shellcheck"
 SC=${SHELLCHECK:-$(command -v shellcheck || true)}

@@ -36,10 +36,11 @@ IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
 readonly SCRIPT_VERSION="1.15.0"
-# shellcheck disable=SC2034  # 留作说明：脚本发布地址（启动器里用同一个地址）
-readonly SCRIPT_URL=https://sh.vauntlek.cc/v-core.sh
+# 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
+readonly BASE_URL=@@BASE_URL@@
+readonly SCRIPT_URL=$BASE_URL/v-core.sh
 readonly SHORTCUT=/usr/local/bin/v
-readonly LAUNCHER_URL=https://sh.vauntlek.cc/v.sh
+readonly LAUNCHER_URL=$BASE_URL/v.sh
 readonly LAUNCHER_VER=6
 readonly SB_SHORTCUT=/usr/local/bin/sb   # 直达 sing-box 节点管理（= v nat），部署节点后安装
 readonly SSHD_CONFIG=/etc/ssh/sshd_config

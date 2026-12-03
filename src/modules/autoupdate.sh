@@ -3,7 +3,7 @@
 # 提前 1 小时刷新软件源，到点安装，不加随机延迟
 UU_UPGRADE_DROPIN=/etc/systemd/system/apt-daily-upgrade.timer.d/server-harden.conf
 UU_UPDATE_DROPIN=/etc/systemd/system/apt-daily.timer.d/server-harden.conf
-# 需要重启时按设定时间重启：自建 timer（有待重启标记才重启）。时间都按系统时区（$SYS_TZ）
+# 需要重启时按设定时间重启：自建 timer（有待重启标记才重启）。时间都按系统时区
 UU_REBOOT_UNIT=server-harden-reboot
 
 # 读取 timer 文件里设定的 HH:MM（旧版后面带的时区忽略），未设置则无输出
@@ -39,7 +39,7 @@ setup_auto_updates() {
   pkg_install unattended-upgrades || return 1
   local at h m rb
   at=$(uu_current_at)
-  ask_hhmm "每天几点安装安全更新（HH:MM，$SYS_TZ）" "${at:-17:00}" || return 1
+  ask_hhmm "每天几点安装安全更新（HH:MM，$(tz_current)）" "${at:-17:00}" || return 1
   at=$REPLY_HHMM
   h=$((10#${at%%:*})) m=${at#*:}
   rb=$(uu_reboot_at)

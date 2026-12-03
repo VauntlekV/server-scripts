@@ -5,7 +5,7 @@
 #   异常告警：systemd 定时器每 5 分钟跑一次（毫秒级，最低优先级，不写日志），状态变化才推送
 #   开机通知：oneshot 单元，关机时记标记，开机时据此判断上次是否正常关机
 #   每日摘要：定时器按系统时区的固定时间静音推送（负载、流量、SSH、封禁、更新、服务、证书）
-# 时间按系统时区（$SYS_TZ）显示。
+# 时间按系统时区显示。
 notify_enabled() { [[ -x $NOTIFY_SCRIPT && -s $NOTIFY_CONF ]]; }
 
 # AI 巡检 / 备份：authorized_keys 里按备注识别的受限公钥，没有 shell
@@ -377,7 +377,7 @@ notify_ask_daily() {
   SSH 失败 / 成功登录、Fail2ban 封禁、待装更新与自动更新记录、是否需要重启、服务状态、证书剩余天数
 EOF
   if ! confirm "开启每日摘要？" "$([[ $TG_DAILY == 1 ]] && echo Y || echo N)"; then TG_DAILY=0; return 0; fi
-  read -rp "每天发送时间（$SYS_TZ）[$TG_DAILY_AT]: " v
+  read -rp "每天发送时间（$(tz_current)）[$TG_DAILY_AT]: " v
   v=${v:-$TG_DAILY_AT}
   [[ $v =~ ^[0-9]:[0-5][0-9]$ ]] && v="0$v"
   [[ $v =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err "时间格式不对，如 09:00"; return 1; }

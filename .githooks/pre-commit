@@ -1,5 +1,5 @@
 #!/bin/sh
-# 提交前确认：public/v-core.sh 是 src/ 的最新构建结果，且源码和构建结果都已暂存。
+# 提交前确认：public/v-core.sh、public/v.sh 是 src/ 的最新构建结果，且源码和构建结果都已暂存。
 # 启用：git config core.hooksPath .githooks（确实要跳过时 git commit --no-verify）
 cd "$(git rev-parse --show-toplevel)" || exit 1
 # 构建只看工作区，所以要求 src/ 与 build.sh 没有未暂存的改动，否则提交进去的源码可能对不上构建结果
@@ -8,7 +8,7 @@ if ! git diff --quiet -- src build.sh; then
   exit 1
 fi
 ./build.sh --check || exit 1
-if ! git diff --quiet -- public/v-core.sh; then
-  echo "pre-commit: public/v-core.sh 有未暂存的改动（构建结果），请 git add public/v-core.sh" >&2
+if ! git diff --quiet -- public/v-core.sh public/v.sh; then
+  echo "pre-commit: public/v-core.sh 或 public/v.sh 有未暂存的改动（构建结果），请一起 git add" >&2
   exit 1
 fi

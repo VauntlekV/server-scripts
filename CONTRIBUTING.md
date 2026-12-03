@@ -5,7 +5,7 @@
 ```
 public/            Cloudflare Worker 静态资源，push 到 main 自动部署到 sh.vauntlek.cc
   v-core.sh        构建产物，不要直接修改
-  v.sh             快捷命令 v 的启动器
+  v.sh             快捷命令 v 的启动器（构建产物，源码是 src/launcher.sh）
   index.html       首页
 src/
   core/            公共库
@@ -13,7 +13,8 @@ src/
   templates/       写到服务器上的服务文件、脚本、配置
   menu.sh          菜单注册表
   main.sh
-build.sh           按顺序拼接 src/，生成 public/v-core.sh
+  launcher.sh      快捷命令 v 的启动器
+build.sh           按顺序拼接 src/，生成 public/v-core.sh 和 public/v.sh；发布地址 BASE_URL 在这里
 tests/             回归测试
 ```
 
@@ -38,3 +39,4 @@ git config core.hooksPath .githooks   # 启用 pre-commit 检查（克隆后执�
   修改服务文件模板后，确认 `tests/golden/` 的差异符合预期，再执行 `tests/render-units.sh public/v-core.sh tests/golden` 更新。
 - **新模块**：在 `src/modules/` 新建文件，常量放在文件开头，并加入 `build.sh` 的 `FILES`；函数使用模块前缀（`ld_`、`xui_` 等）。
 - 写到服务器上的文件名、服务名和注释标记中的 `server-harden` 用于识别已部署内容，不要修改。
+- **发布地址**：不要写死域名。脚本里用 `$BASE_URL`（或 `$SCRIPT_URL`、`$LAUNCHER_URL`），启动器里写 `@@BASE_URL@@`，构建时填入 `build.sh` 的 `BASE_URL`；网页和 Worker 用访问时的域名。

@@ -625,13 +625,18 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
 </div>
 
 <footer>
-  <a href="/">sh.vauntlek.cc</a>
+  <a href="/" data-site-host>sh.vauntlek.cc</a>
   <span>规则在服务器上生效，本页不收集任何数据</span>
 </footer>
 </div>
 
 <script>
 (function () {
+  // 命令里的脚本地址和页脚按当前站点显示（自建 / fork 部署时不用改页面）
+  var SITE = /^https?:$/.test(location.protocol) ? location.origin : 'https://sh.vauntlek.cc';
+  if (SITE === location.origin) {
+    document.querySelectorAll('[data-site-host]').forEach(function (e) { e.textContent = location.host; });
+  }
   var PRESETS = [
     { title: '流媒体', items: [
       ['海外娱乐合集（影视、音乐、动漫、游戏）', 'geosite:category-entertainment'],
@@ -787,7 +792,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
     if (name) parts.unshift('name:' + name);
     if (exit) parts.push('exit:' + exit);
     var rules = parts.join(' ');
-    var pre = mode === 'v' ? 'v --route' : 'bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh) --route';
+    var pre = mode === 'v' ? 'v --route' : 'bash <(curl -fsSL ' + SITE + '/v-core.sh) --route';
     text = pre + " '" + rules + "'";
     cmd.className = 'cmd';
     cmd.innerHTML = '<span class="p"># </span>' + esc(pre) + " <span class=\"q\">'</span>" +

@@ -1,5 +1,5 @@
 #!/bin/sh
-# v — sh.vauntlek.cc 快捷启动器：运行最新版 v-core.sh，网络不通时用本地缓存
+# v — 快捷启动器：运行 https://sh.vauntlek.cc 上的最新版 v-core.sh，网络不通时用本地缓存
 # v-launcher-version: 6
 #
 # 由 v-core.sh 自动安装到 /usr/local/bin/v（POSIX sh，Debian / Ubuntu / Alpine 通用，

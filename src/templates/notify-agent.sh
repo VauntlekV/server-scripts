@@ -6,7 +6,7 @@ umask 077
 # 消息头用的主机名：有备注名用备注名
 host() { echo "${TG_ALIAS:-$(hostname)}"; }
 
-# fmt_time [时间戳]：系统时区（v 脚本统一设为新加坡）
+# fmt_time [时间戳]：系统时区（首次运行 v 时选定）
 fmt_time() { date -d "@${1:-$(date +%s)}" '+%F %T (UTC%:z)'; }
 
 fmt_dur() {

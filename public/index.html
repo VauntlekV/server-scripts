@@ -928,7 +928,7 @@ dialog::backdrop {
     <a href="/v-core.sh">v-core.sh</a>
     <a href="/route">分流生成器</a>
   </div>
-  <span>sh.vauntlek.cc</span>
+  <span data-site-host>sh.vauntlek.cc</span>
 </footer>
 
 </div>
@@ -963,6 +963,14 @@ dialog::backdrop {
   var copy = document.getElementById('copy');
   var label = copy.querySelector('span');
   var tabs = document.querySelectorAll('.seg button');
+
+  // 安装命令和页脚按当前站点显示：自建 / fork 部署时不用改页面（本地直接打开文件时保持原样）
+  if (/^https?:$/.test(location.protocol)) {
+    var site = function (s) { return s.split('https://sh.vauntlek.cc').join(location.origin); };
+    tabs.forEach(function (t) { t.dataset.cmd = site(t.dataset.cmd); });
+    code.textContent = site(code.textContent);
+    document.querySelectorAll('[data-site-host]').forEach(function (e) { e.textContent = location.host; });
+  }
 
   tabs.forEach(function (t) {
     t.addEventListener('click', function () {

@@ -10,6 +10,8 @@ bash <(curl -fsSL https://sh.vauntlek.cc/v-core.sh)
 
 安装后用 `v` 打开菜单，每次运行自动使用最新版。
 
+首次运行会问一次系统时区（回车 = 新加坡，也可选北京、东京、洛杉矶等或直接输入时区名），日志、定时任务和通知里的时间都按它；之后不再询问，也不会再改。
+
 ## 功能
 
 - **SSH 加固** — 端口、公钥、禁用密码登录；变更未确认时自动回滚
@@ -71,8 +73,14 @@ Debian 12 / 13 · Ubuntu 24.04 / 26.04 · Alpine 3.18+
 ## 开发
 
 ```sh
-./build.sh       # src/ → public/v-core.sh
+./build.sh       # src/ → public/v-core.sh、public/v.sh
 ./tests/run.sh   # 测试
 ```
 
+自建：改 `build.sh` 里的 `BASE_URL` 和 `wrangler.jsonc` 的 `routes`，再部署到自己的 Cloudflare Worker；网页和 Worker 按访问的域名自适应。
+
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 许可
+
+[MIT](LICENSE)。国旗图标来自 [flag-icons](https://github.com/lipis/flag-icons)（MIT，见 [public/flags/LICENSE](public/flags/LICENSE)）。

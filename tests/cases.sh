@@ -572,6 +572,46 @@ else
   S "公钥计数（没有 ssh-keygen）"
 fi
 
+# ---------- 系统时区：首次运行问一次，回车 = 新加坡，答过不再问
+# STATE_DIR 是 readonly：另起 bash，载入改了路径的副本；读写系统时区、判断终端都换成桩
+sed -e "s|^readonly STATE_DIR=.*|readonly STATE_DIR=$TEST_TMP/tz|" "$1" >"$TEST_TMP/lib-tz.sh"
+# tz_run 当前时区 终端(0/1) 输入 → 「设成的时区（没设为 -）|记下的时区」
+tz_run() {
+  V_CORE_NO_MAIN=1 bash -c '. "$1"; CUR=$2 TTY=$3; tz_current() { echo "$CUR"; }; tz_interactive() { ((TTY)); }
+    tz_valid() { [[ ($1 == */* || $1 == UTC) && $1 != Bad/* ]]; }
+    SET=-; tz_set() { SET=$1; }
+    tz_ensure <<<"$4" >/dev/null 2>&1; echo "$SET|$(cat "$TZ_MARK" 2>/dev/null)"' _ "$TEST_TMP/lib-tz.sh" "$@"
+}
+# tz_case 当前时区 跑过旧版(0/1) 终端(0/1) 输入：从空的状态目录开始
+tz_case() {
+  mkdir -p "$TEST_TMP/tz" && find "$TEST_TMP/tz" -mindepth 1 -delete && mkdir "$TEST_TMP/tz/backups"
+  (($2)) && touch "$TEST_TMP/tz/notify.conf"
+  tz_run "$1" "$3" "$4"
+}
+eq "时区：回车 = 新加坡" "Asia/Singapore|Asia/Singapore" "$(tz_case UTC 0 1 "")"
+eq "时区：选编号" "Asia/Shanghai|Asia/Shanghai" "$(tz_case UTC 0 1 2)"
+eq "时区：答过以后不再问" "-|Asia/Shanghai" "$(tz_run UTC 1 "")"
+eq "时区：保持当前不改系统" "-|UTC" "$(tz_case UTC 0 1 9)"
+eq "时区：直接输入时区名" "Europe/Paris|Europe/Paris" "$(tz_case UTC 0 1 Europe/Paris)"
+eq "时区：没有的时区重新问" "Asia/Hong_Kong|Asia/Hong_Kong" "$(tz_case UTC 0 1 $'Bad/Zone\n3')"
+eq "时区：编号越界当时区名，重新问" "Asia/Tokyo|Asia/Tokyo" "$(tz_case UTC 0 1 $'10\n4')"
+eq "时区：非交互运行不问也不记" "-|" "$(tz_case UTC 0 0 "")"
+eq "时区：旧版设好新加坡的机器直接记下" "-|Asia/Singapore" "$(tz_case Asia/Singapore 1 1 2)"
+eq "时区：新机器本来就是新加坡也要问" "Asia/Shanghai|Asia/Shanghai" "$(tz_case Asia/Singapore 0 1 2)"
+eq "时区：旧版机器不是新加坡也要问" "Asia/Singapore|Asia/Singapore" "$(tz_case UTC 1 1 "")"
+
+# ---------- 直达参数：--help 不要 root、不动系统；未知参数在检查 root 之前报错
+out=$(bash "$1" --help 2>&1); rc=$?
+eq "--help：不要 root 直接打印用法" "0:1" "$rc:$([[ $out == 用法：* && $out == *--status* ]] && echo 1)"
+out=$(bash "$1" --no-such 2>&1); rc=$?
+eq "未知参数：先报参数错误" "1:1" "$rc:$([[ $out == *"未知参数：--no-such"* ]] && echo 1)"
+
+# ---------- 发布地址：build.sh 填入，脚本和启动器用同一个
+eq "BASE_URL 已填入，下载地址由它生成" "1" \
+  "$([[ $BASE_URL =~ ^https://[A-Za-z0-9.-]+ && $SCRIPT_URL == "$BASE_URL/v-core.sh" && $LAUNCHER_URL == "$BASE_URL/v.sh" && $LD_ROUTE_WEB == "$BASE_URL/route" ]] && echo 1)"
+eq "启动器的下载地址与脚本一致" "base=$BASE_URL" "$(grep '^base=' public/v.sh)"
+eq "构建结果里没有漏填的 @@BASE_URL@@" "0" "$(cat "$1" public/v.sh | grep -c '@@BASE_URL@@')"
+
 # ---------- 调用到的函数都有定义（防止 shortcut_wrapper 这类漏定义）
 # 行首形如 xx_yy 的词：排除 nginx 指令（行尾 ;）、jq 内置函数，以及只在模板里定义的函数（文件里有「名字()」）
 undef=$(grep -hE '^\s+[a-z][a-z0-9]*_[a-z0-9_]+( |$)' "$1" | grep -v ';[[:space:]]*$' | awk '{print $1}' | sort -u |

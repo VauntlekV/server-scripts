@@ -1,20 +1,21 @@
 # ---------- 26. 快捷命令 v / sb ----------
-# /usr/local/bin/v 是启动器（v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
+# /usr/local/bin/v 是启动器（src/launcher.sh 构建成 v.sh，POSIX sh）：每次运行拉取最新版本脚本，网络不通时用本地缓存；
 # v nat 直达落地机 / 直连节点。部署节点后另装 sb（= v nat）。
 launcher_ok() { grep -Fx "# v-launcher-version: $LAUNCHER_VER" "${1:-$SHORTCUT}" >/dev/null 2>&1; }
-launcher_ours() { grep -E 'server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
+# 自家启动器：带版本标记行；后两个是更早版本里的说明文字
+launcher_ours() { grep -E '^# v-launcher-version: [0-9]+$|server-harden.sh 安装|sh.vauntlek.cc 快捷启动器' "$SHORTCUT" >/dev/null 2>&1; }
 
-# sb：本地生成的小启动器，有 v 时等于 v nat，没有 v 时直接跑本地缓存
-sb_ours() { grep -F 'sh.vauntlek.cc 快捷命令 sb' "$SB_SHORTCUT" >/dev/null 2>&1; }
+# sb：本地生成的小启动器，有 v 时等于 v nat，没有 v 时直接跑本地缓存（认第 2 行的说明文字，新旧版本都有这一段）
+sb_ours() { grep -F '快捷命令 sb：直达 sing-box 节点管理' "$SB_SHORTCUT" >/dev/null 2>&1; }
 sb_script() {
   cat <<EOF
 #!/bin/sh
-# sb — sh.vauntlek.cc 快捷命令 sb：直达 sing-box 节点管理（= v nat），由 v-core.sh 安装
+# sb — v 快捷命令 sb：直达 sing-box 节点管理（= v nat），由 v-core.sh 安装
 #   sb          节点管理菜单
 #   sb --info   节点链接与客户端配置
 [ -x $SHORTCUT ] && exec $SHORTCUT nat "\$@"
 case \${1:-} in --info) set -- --landing-info ;; *) set -- --landing ;; esac
-[ -s $SCRIPT_CACHE ] || { echo "[✗] 找不到 $SHORTCUT 和 $SCRIPT_CACHE，请重新运行一键脚本" >&2; exit 1; }
+[ -s $SCRIPT_CACHE ] || { echo "[✗] 找不到 $SHORTCUT 和 $SCRIPT_CACHE，请重新运行 bash <(curl -fsSL $SCRIPT_URL)" >&2; exit 1; }
 exec bash $SCRIPT_CACHE "\$@"
 EOF
 }
