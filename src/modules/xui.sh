@@ -35,6 +35,9 @@ readonly XUI_GEO_UNIT=server-harden-geo-update
 readonly XUI_GEO_UPDATER=/usr/local/sbin/$XUI_GEO_UNIT
 readonly XUI_GEO_STAMP=$STATE_DIR/geo-updated
 readonly XUI_GEO_CRON="0 4 * * *"   # Geodata Auto-Update 的时间（面板默认值），Xray 热加载、不重启
+readonly XUI_WD_BIN=/usr/local/bin/xui-quota-watchdog.py
+readonly XUI_WD_UNIT=xui-quota-watchdog
+readonly XUI_WD_ALERT_UNIT=xui-watchdog-alerts
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -825,6 +828,162 @@ EOF
   esac
 }
 
+# ---- 超额断连看门狗：3x-ui 禁用超额账号后，用 ss -K 截断残留长连接 ----
+tpl_xui_quota_watchdog() {
+  cat <<'__TPL__'
+#@embed templates/xui-quota-watchdog.py
+__TPL__
+}
+
+xui_wd_active() {
+  if has_systemd; then svc_active "$XUI_WD_UNIT.timer"
+  else cron_has "$XUI_WD_UNIT"; fi
+}
+
+xui_wd_service() {
+  cat <<EOF
+# 由 vkit 生成
+[Unit]
+Description=3x-ui over-quota active-connection watchdog
+After=$XUI_UNIT.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $XUI_WD_BIN
+Nice=10
+EOF
+}
+
+xui_wd_timer() {
+  cat <<'EOF'
+# 由 vkit 生成
+[Unit]
+Description=Run 3x-ui quota watchdog every 5s
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+xui_wd_alert_service() {
+  cat <<EOF
+# 由 vkit 生成
+[Unit]
+Description=Deliver queued quota watchdog alerts
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 $XUI_WD_BIN alerts
+EOF
+}
+
+xui_wd_alert_timer() {
+  cat <<'EOF'
+# 由 vkit 生成
+[Unit]
+Description=Deliver 3x-ui quota watchdog alerts every 30s
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+xui_wd_enable() {
+  command -v python3 &>/dev/null || pkg_install python3 || return 1
+  command -v ss &>/dev/null || pkg_install iproute2 || return 1
+  ss -H -t -K state established src :1 dst 127.0.0.255 &>/dev/null || {
+    err "当前内核不支持 ss -K（需 CONFIG_INET_DIAG_DESTROY）"
+    return 1
+  }
+  tpl_write "$XUI_WD_BIN" tpl_render xui_quota_watchdog XUI_DB="$XUI_DB" NOTIFY_CONF="$NOTIFY_CONF" || return 1
+  chmod 755 "$XUI_WD_BIN"
+  if has_systemd; then
+    local sd=/etc/systemd/system
+    tpl_write "$sd/$XUI_WD_UNIT.service" xui_wd_service || return 1
+    tpl_write "$sd/$XUI_WD_UNIT.timer" xui_wd_timer || return 1
+    tpl_write "$sd/$XUI_WD_ALERT_UNIT.service" xui_wd_alert_service || return 1
+    tpl_write "$sd/$XUI_WD_ALERT_UNIT.timer" xui_wd_alert_timer || return 1
+    svc_daemon_reload
+    systemctl enable --now "$XUI_WD_UNIT.timer" "$XUI_WD_ALERT_UNIT.timer" &>/dev/null || {
+      err "启用看门狗定时器失败"
+      return 1
+    }
+    ok "已开启（每 5 秒检查，每 30 秒投递告警）"
+  else
+    cron_set "$XUI_WD_UNIT" "* * * * * /usr/bin/python3 $XUI_WD_BIN && /usr/bin/python3 $XUI_WD_BIN alerts"
+    ok "已开启（cron 每分钟检查）"
+  fi
+}
+
+xui_wd_disable() {
+  if has_systemd; then
+    local sd=/etc/systemd/system
+    systemctl disable --now "$XUI_WD_UNIT.timer" "$XUI_WD_ALERT_UNIT.timer" \
+      "$XUI_WD_UNIT.service" "$XUI_WD_ALERT_UNIT.service" &>/dev/null || true
+    rm -f "$sd/$XUI_WD_UNIT.service" "$sd/$XUI_WD_UNIT.timer" \
+      "$sd/$XUI_WD_ALERT_UNIT.service" "$sd/$XUI_WD_ALERT_UNIT.timer"
+    svc_daemon_reload
+  else
+    cron_set "$XUI_WD_UNIT" ""
+  fi
+  rm -f "$XUI_WD_BIN" /run/xui-quota-watchdog.json /run/xui-quota-watchdog.lock /run/xui-watchdog-alerts/*
+  rmdir /run/xui-watchdog-alerts 2>/dev/null || true
+  return 0
+}
+
+xui_wd_status() {
+  info "超额断连看门狗：$(xui_wd_active && echo 运行中 || echo 未开启)"
+  notify_load
+  if notify_enabled; then
+    info "Telegram 告警：已联动"
+  else
+    info "Telegram 告警：未配置（菜单 15 可开启，不影响断连）"
+  fi
+  if has_systemd && xui_wd_active; then
+    local kicks
+    kicks=$(journalctl -u "$XUI_WD_UNIT.service" -n 50 --no-pager -q 2>/dev/null | grep '\[kick\]' | tail -n 5 || true)
+    if [[ -n $kicks ]]; then
+      echo "${C_W}最近截断记录${C_0}"
+      sed 's/^/    /' <<<"$kicks"
+    fi
+  fi
+  return 0
+}
+
+xui_wd_menu() {
+  title "超额断连看门狗"
+  cat <<'EOF'
+  3x-ui 禁用超额账号后，已建立的长连接不会立刻断开。看门狗定期查表并用 ss -K 截断
+  残留 TCP 连接；若已在菜单 15 配好 Telegram 通知，会异步推送断连告警（10 分钟冷却）。
+EOF
+  xui_wd_status
+  echo
+  ui_item 1 "开启 / 重新应用"
+  ui_item 2 "立即检查一次"
+  ui_item 3 "关闭"
+  local c
+  ui_prompt c
+  case $c in
+    1) xui_wd_enable ;;
+    2)
+      [[ -x $XUI_WD_BIN ]] || { err "未开启看门狗，请先选 1"; return 1; }
+      python3 "$XUI_WD_BIN" && python3 "$XUI_WD_BIN" alerts && ok "已检查" ;;
+    3)
+      confirm "关闭超额断连看门狗？" N || return
+      xui_wd_disable && ok "已关闭" ;;
+  esac
+}
+
 # ---- 经面板 API 自动建入站与客户端 ----
 # 用 x-ui CLI 签一个临时 admin API token（Bearer 免 CSRF），建完立即删除
 readonly XUI_TOKEN_NAME=server-harden-setup
@@ -1273,6 +1432,7 @@ xui_status() {
   xui_load
   ((XUI_SITE)) && printf "  %-10s %s\n" nginx "$(svc_state nginx)"
   printf "  %-10s %s\n" 3x-ui "$(svc_state "$XUI_UNIT")（$(xui_version)）"
+  xui_wd_active && printf "  %-10s %s\n" 看门狗 active
   if ((XUI_SITE)); then
     local end
     end=$(openssl x509 -enddate -noout -in "$(xui_cert)/fullchain.pem" 2>/dev/null | cut -d= -f2)
@@ -1301,6 +1461,7 @@ xui_uninstall() {
   xui_load
   svc_disable_now "$XUI_UNIT"
   xui_geo_updater off
+  xui_wd_disable
   rm -f "$XUI_UNIT_FILE"
   svc_daemon_reload
   rm -rf "$XUI_DIR"
@@ -1354,6 +1515,7 @@ xui_menu() {
   ui_item 8 "滥用监控（Telegram）"
   ui_item 9 "拦截规则"
   ui_item 10 "Reality 目标测试"
+  ui_item 11 "超额断连看门狗"
   local c
   ui_prompt c
   case $c in
@@ -1375,5 +1537,6 @@ xui_menu() {
     9) if xui_installed; then xui_rules_menu; else err "3x-ui 未安装"; fi ;;
     # 模式 1 回落本机伪装站，没有借用的目标
     10) ld_sni_test "$(xui_installed && xui_borrow && xui_sni)" ;;
+    11) if xui_installed; then xui_wd_menu; else err "3x-ui 未安装"; fi ;;
   esac
 }

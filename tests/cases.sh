@@ -542,6 +542,43 @@ printf '#!/bin/sh\nexit 1\n' >"$gu/xray"; rm -f "$gu/restarted"; head -c 200000 
 PATH=$gu/fake:$PATH sh "$gu/upd.sh" --force >/dev/null 2>&1
 eq "3x-ui 规则库下载：校验失败不替换、不重启" "200000|" "$(wc -c <"$gu/bin/geoip.dat")|$([[ -f $gu/restarted ]] && echo 1)"
 
+# 超额断连看门狗：渲染、新旧 3x-ui schema 查询、ss -K 截断、去重与告警入队
+if command -v python3 >/dev/null && command -v sqlite3 >/dev/null; then
+  wd=$TEST_TMP/xui-wd; mkdir -p "$wd/fake" "$wd/alerts"
+  printf 'TG_TOKEN=123:abc\nTG_CHAT=456\nTG_ALIAS=TEST-NODE\n' >"$wd/notify.conf"
+  printf '#!/bin/sh\necho "ESTAB 0 0 127.0.0.1:443 1.2.3.4:55555"\necho "$*" >>"%s/ss.log"\n' "$wd" >"$wd/fake/ss"
+  chmod +x "$wd/fake/ss"
+  tpl_render xui_quota_watchdog XUI_DB="$wd/v3.db" NOTIFY_CONF="$wd/notify.conf" >"$wd/wd.py"
+  sqlite3 "$wd/v3.db" "
+    CREATE TABLE inbounds(id INT, enable INT, port INT, node_id INT);
+    CREATE TABLE clients(id INT, email TEXT, enable INT, total_gb INT);
+    CREATE TABLE client_inbounds(client_id INT, inbound_id INT);
+    CREATE TABLE client_traffics(email TEXT, up INT, down INT);
+    CREATE TABLE inbound_client_ips(client_email TEXT, ips TEXT);
+    INSERT INTO inbounds VALUES (1,1,443,0),(2,1,8443,2);
+    INSERT INTO clients VALUES (1,'over',0,1073741824),(2,'ok',1,1073741824);
+    INSERT INTO client_inbounds VALUES (1,1),(1,2),(2,1);
+    INSERT INTO client_traffics VALUES ('over',500000000,600000000);
+    INSERT INTO inbound_client_ips VALUES ('over','[\"1.2.3.4\"]');
+  "
+  out1=$(PATH=$wd/fake:$PATH XUI_WATCHDOG_STATE=$wd/state.json XUI_WATCHDOG_LOCK=$wd/lock XUI_WATCHDOG_ALERT_DIR=$wd/alerts python3 "$wd/wd.py")
+  out2=$(PATH=$wd/fake:$PATH XUI_WATCHDOG_STATE=$wd/state.json XUI_WATCHDOG_LOCK=$wd/lock XUI_WATCHDOG_ALERT_DIR=$wd/alerts python3 "$wd/wd.py")
+  eq "3x-ui 看门狗：v3 schema 截断本机端口、去重并写入告警队列" "1|0|1|1" \
+    "$(grep -c '\[kick\] email=over ports=443 ' <<<"$out1")|$(grep -c '\[kick\]' <<<"$out2")|$(find "$wd/alerts" -name '*.ready' | wc -l)|$(grep -c 'TEST-NODE' "$wd/alerts"/*.ready)"
+  # 旧版 3x-ui schema（无 clients 表、无 node_id 列）
+  tpl_render xui_quota_watchdog XUI_DB="$wd/v2.db" NOTIFY_CONF="$wd/notify.conf" >"$wd/wd2.py"
+  sqlite3 "$wd/v2.db" "
+    CREATE TABLE inbounds(id INT, enable INT, port INT);
+    CREATE TABLE client_traffics(inbound_id INT, email TEXT, enable INT, total INT, up INT, down INT);
+    CREATE TABLE inbound_client_ips(client_email TEXT, ips TEXT);
+    INSERT INTO inbounds VALUES (1,1,443);
+    INSERT INTO client_traffics VALUES (1,'legacy',0,1073741824,1048576,2097152);
+    INSERT INTO inbound_client_ips VALUES ('legacy','[{\"ip\":\"2001:db8::1\"}]');
+  "
+  out3=$(PATH=$wd/fake:$PATH XUI_WATCHDOG_STATE=$wd/state2.json XUI_WATCHDOG_LOCK=$wd/lock2 XUI_WATCHDOG_ALERT_DIR=$wd/alerts2 python3 "$wd/wd2.py")
+  eq "3x-ui 看门狗：兼容旧 schema 与 IPv6 截断" "1" "$(grep -c '\[kick\] email=legacy ports=443 ' <<<"$out3")"
+fi
+
 # ---------- 定时任务按系统时区
 eq "cron_daily_at：HH:MM → 分 时（去前导零）" "5 4 * * * /x y|0 17 * * * /z" "$(cron_daily_at 04:05 "/x y")|$(cron_daily_at 17:00 /z)"
 
@@ -715,8 +752,14 @@ else
 fi
 
 # ---------- 调用到的函数都有定义（防止 shortcut_wrapper 这类漏定义）
-# 行首形如 xx_yy 的词：排除 nginx 指令（行尾 ;）、jq 内置函数，以及只在模板里定义的函数（文件里有「名字()」）
-undef=$(grep -hE '^\s+[a-z][a-z0-9]*_[a-z0-9_]+( |$)' "$1" | grep -v ';[[:space:]]*$' | awk '{print $1}' | sort -u |
+# 行首形如 xx_yy 的词：排除 nginx 指令（行尾 ;）、jq 内置函数、Python 模板，以及只在模板里定义的函数（文件里有「名字()」）
+undef=$(awk '
+  /<<'\''__TPL__'\''/ { in_tpl = 1; is_py = 0; next }
+  in_tpl && /^__TPL__$/ { in_tpl = 0; is_py = 0; next }
+  in_tpl && /^#!.*python/ { is_py = 1; next }
+  in_tpl && is_py { next }
+  /^[[:space:]]+[a-z][a-z0-9]*_[a-z0-9_]+( |$)/ && !/;[[:space:]]*$/ { print $1 }
+' "$1" | sort -u |
   while read -r fn; do
     [[ $fn == to_entries ]] && continue
     declare -F "$fn" >/dev/null || command -v "$fn" >/dev/null || grep -q "^[[:space:]]*$fn()" "$1" || echo "$fn"
