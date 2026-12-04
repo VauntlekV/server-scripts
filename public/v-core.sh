@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.0"
+readonly SCRIPT_VERSION="1.19.1"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -390,6 +390,7 @@ in_container() {
 # ---------- 服务（systemd / OpenRC 通用） ----------
 # 服务名同 systemd 单元名（不带 .service）；OpenRC 的 ssh 服务叫 sshd
 ssh_svc() { if ((IS_ALPINE)); then echo sshd; else echo ssh; fi; }
+svc_managed_by_vkit() { grep -E '^# 由 vkit (生成|安装)|server-harden' "$1" >/dev/null; }
 svc_active() {
   if has_systemd; then systemctl is-active --quiet "$1" 2>/dev/null
   elif has_openrc; then rc-service --exists "$1" 2>/dev/null && rc-service "$1" status &>/dev/null
@@ -542,7 +543,7 @@ ensure_include() {
   fi
   if [[ ! -f $SSHD_DROPIN ]]; then
     cat >"$SSHD_DROPIN" <<'EOF'
-# 由 v（server-harden） 管理。sshd 同名选项首次出现生效，本文件优先于 50-cloud-init.conf 等。
+# 由 vkit 管理。sshd 同名选项首次出现生效，本文件优先于 50-cloud-init.conf 等。
 EOF
     chmod 644 "$SSHD_DROPIN"
   fi
@@ -733,7 +734,7 @@ firewalld_active() { has_systemd && systemctl is-active --quiet firewalld 2>/dev
 fw_allow_port() {
   local p=$1
   if ufw_active; then
-    ufw allow "$p/tcp" comment "${2:-SSH} (server-harden)" >/dev/null && ok "UFW 已放行 $p/tcp"
+    ufw allow "$p/tcp" comment "${2:-SSH} (vkit)" >/dev/null && ok "UFW 已放行 $p/tcp"
   elif firewalld_active; then
     firewall-cmd -q --permanent --add-port="$p/tcp" && firewall-cmd -q --reload && ok "firewalld 已放行 $p/tcp"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
@@ -1117,7 +1118,7 @@ setup_fail2ban() {
   [[ $bantime =~ ^[1-9][0-9]*[smhdw]?$ ]] || bantime=1h
   info "失败 $maxretry 次封禁 $bantime"
   cat >"$F2B_JAIL" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [DEFAULT]
 ignoreip = $ignore
 banaction = nftables-multiport
@@ -1208,6 +1209,8 @@ valid_port_spec() {
   return 0
 }
 
+ufw_show_status() { ufw status "$@" | sed -E 's/(#.*) \(server-harden\)$/\1 (vkit)/'; }
+
 setup_ufw() {
   title "UFW 防火墙"
   if firewalld_active; then err "firewalld 在运行，不能同时用 UFW"; return 1; fi
@@ -1220,13 +1223,13 @@ setup_ufw() {
   [[ -n $(ssh_ports) ]] || { err "读不到 SSH 端口，为防锁死不启用"; return 1; }
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
-  for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null; done
+  for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (vkit)' >/dev/null; done
   for p in "${ok_ports[@]}"; do ufw allow "$p" >/dev/null && ok "放行 $p"; done
   ufw --force enable >/dev/null && ok "UFW 已启用"
   ufw_sync
   # Alpine：ufw.conf 的 ENABLED=yes 只在 ufw 服务开机运行时生效
   ((IS_ALPINE)) && svc_enable ufw boot
-  ufw status verbose | sed 's/^/    /'
+  ufw_show_status verbose | sed 's/^/    /'
   if command -v docker >/dev/null && ! docker_ufw_enabled; then
     warn "Docker 端口默认会绕过 UFW"
     confirm "现在修复？" Y && setup_docker_ufw
@@ -1237,7 +1240,7 @@ setup_ufw() {
 ufw_manage() {
   title "UFW 规则管理"
   ufw_active || { warn "UFW 未启用"; return 1; }
-  ufw status numbered | sed 's/^/    /'
+  ufw_show_status numbered | sed 's/^/    /'
   echo
   ui_item 1 "放行端口"
   ui_item 2 "删除规则"
@@ -1254,7 +1257,7 @@ ufw_manage() {
     2)
       read -rp "规则编号: " n
       [[ $n =~ ^[0-9]+$ ]] || return 1
-      rule=$(ufw status numbered | grep -E "^\[ *$n\]") || { err "没有编号 $n"; return 1; }
+      rule=$(ufw_show_status numbered | grep -E "^\[ *$n\]") || { err "没有编号 $n"; return 1; }
       for sp in $(ssh_ports); do
         if [[ $rule =~ \]\ +$sp(/tcp)?\  && $rule == *ALLOW* ]]; then
           warn "这是 SSH 端口 $sp，删除后可能连不上！"
@@ -1413,13 +1416,17 @@ ufw_sync() {
   fi
   if grep -q '^del' <<<"$plan"; then
     echo " 删除（端口无服务）："
-    while IFS=$'\t' read -r kind a b; do [[ $kind == del ]] && printf '    - %s%s\n' "${a#allow }" "${b:+  ($b)}"; done <<<"$plan"
+    while IFS=$'\t' read -r kind a b; do
+      [[ $kind == del ]] || continue
+      b=${b/%" (server-harden)"/" (vkit)"}
+      printf '    - %s%s\n' "${a#allow }" "${b:+  ($b)}"
+    done <<<"$plan"
   fi
   confirm "应用？" Y || return 0
   while IFS=$'\t' read -r kind a b; do
     if [[ $kind == add ]]; then
       b=${b//[^A-Za-z0-9._-]/}
-      ufw allow "$a" comment "${b:-auto} (server-harden)" >/dev/null && ok "放行 $a"
+      ufw allow "$a" comment "${b:-auto} (vkit)" >/dev/null && ok "放行 $a"
     else
       read -ra args <<<"$a"
       ufw delete "${args[@]}" >/dev/null && ok "删除 ${a#allow }"
@@ -1614,7 +1621,7 @@ APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
 EOF2
   {
-    echo '// 由 v（server-harden） 生成'
+    echo '// 由 vkit 生成'
     echo 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";'
     echo 'Unattended-Upgrade::Remove-Unused-Dependencies "true";'
     echo 'Unattended-Upgrade::Automatic-Reboot "false";  // 重启由 server-harden-reboot.timer 负责'
@@ -1622,7 +1629,7 @@ EOF2
 
   mkdir -p "${UU_UPGRADE_DROPIN%/*}" "${UU_UPDATE_DROPIN%/*}"
   cat >"$UU_UPGRADE_DROPIN" <<EOF2
-# 由 v（server-harden） 生成：每天 $at 安装安全更新
+# 由 vkit 生成：每天 $at 安装安全更新
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* $at:00
@@ -1630,7 +1637,7 @@ RandomizedDelaySec=0
 Persistent=true
 EOF2
   cat >"$UU_UPDATE_DROPIN" <<EOF2
-# 由 v（server-harden） 生成：安装前 1 小时刷新软件源
+# 由 vkit 生成：安装前 1 小时刷新软件源
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* $(printf '%02d' $(((h + 23) % 24))):$m:00
@@ -1639,10 +1646,10 @@ Persistent=true
 EOF2
   if [[ -n $rb ]]; then
     cat >"/etc/systemd/system/$UU_REBOOT_UNIT.service" <<'EOF2'
-# 由 v（server-harden） 生成：有待重启标记（/run/reboot-required）时才重启
+# 由 vkit 生成：有待重启标记（/run/reboot-required）时才重启
 # 正在进行的自动更新由 unattended-upgrades.service 关机时等待完成
 [Unit]
-Description=server-harden 更新后自动重启
+Description=vkit 更新后自动重启
 ConditionPathExists=/run/reboot-required
 
 [Service]
@@ -1650,9 +1657,9 @@ Type=oneshot
 ExecStart=/bin/systemctl reboot
 EOF2
     cat >"/etc/systemd/system/$UU_REBOOT_UNIT.timer" <<EOF2
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden 更新后自动重启（$rb）
+Description=vkit 更新后自动重启（$rb）
 
 [Timer]
 OnCalendar=*-*-* $rb:00
@@ -1684,7 +1691,7 @@ au_apply_alpine() {
   local at=$1 rb=$2
   cat >"$AU_SCRIPT" <<EOF2
 #!/bin/sh
-# 由 v（server-harden） 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
+# 由 vkit 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
 #   $AU_SCRIPT          更新
 #   $AU_SCRIPT reboot   有待重启标记时重启
 LOG=$AU_LOG
@@ -1732,7 +1739,7 @@ setup_sysctl() {
   echo "  防 SYN 洪水、ICMP 重定向等，不影响代理和 Docker"
   confirm "应用？" Y || return
   cat >"$SYSCTL_FILE" <<'__TPL__'
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_rfc1337 = 1
 net.ipv4.conf.all.rp_filter = 2
@@ -1867,7 +1874,7 @@ tg_send() {
 
 notify_helper() {
   echo '#!/bin/bash'
-  echo '# 由 v（server-harden） 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
+  echo '# 由 vkit 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
   printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\nXUI_DB=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE" "$XUI_DB"
   # 与主脚本共用：日志读取、服务状态
   declare -f has_systemd syslog_files ssh_log svc_logs v6_addrs
@@ -3210,7 +3217,7 @@ dg_changes() {
   if [[ -s $snap ]]; then
     local d
     d=$(dg_diff "$snap" "$new")
-    echo "上次摘要 $(dg_t "$(stat -c %Y "$snap")")；server-harden-* 文件在 v 脚本更新设置时会变"
+    echo "上次摘要 $(dg_t "$(stat -c %Y "$snap")")；通过 vkit 更新设置时，相关文件也会变化"
     if [[ -n $d ]]; then echo "$d" | head -n 60; else echo "无变化"; fi
   else
     echo "首次运行，已记下基准，下次起列出变化"
@@ -3571,9 +3578,9 @@ __TPL__
 
 notify_units() {  # 写定时器、每日摘要与开机单元
   cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.service" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 异常告警检查
+Description=vkit Telegram 异常告警检查
 
 [Service]
 Type=oneshot
@@ -3583,9 +3590,9 @@ IOSchedulingClass=idle
 LogLevelMax=warning
 EOF
   cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.timer" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 异常告警（每 5 分钟）
+Description=vkit Telegram 异常告警（每 5 分钟）
 
 [Timer]
 OnBootSec=2min
@@ -3596,9 +3603,9 @@ AccuracySec=1min
 WantedBy=timers.target
 EOF
   cat >"/etc/systemd/system/$NOTIFY_DAILY_UNIT.service" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 每日摘要
+Description=vkit Telegram 每日摘要
 Wants=network-online.target
 After=network-online.target
 
@@ -3610,9 +3617,9 @@ IOSchedulingClass=idle
 LogLevelMax=warning
 EOF
   cat >"/etc/systemd/system/$NOTIFY_DAILY_UNIT.timer" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 每日摘要（$TG_DAILY_AT）
+Description=vkit Telegram 每日摘要（$TG_DAILY_AT）
 
 [Timer]
 OnCalendar=*-*-* $TG_DAILY_AT:00
@@ -3622,9 +3629,9 @@ Persistent=true
 WantedBy=timers.target
 EOF
   cat >"/etc/systemd/system/$NOTIFY_BOOT_UNIT.service" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 开机通知
+Description=vkit Telegram 开机通知
 Wants=network-online.target
 After=network-online.target
 
@@ -3643,8 +3650,8 @@ EOF
 notify_initd() {
   cat <<EOF
 #!/sbin/openrc-run
-# 由 v（server-harden） 生成
-description="server-harden Telegram 开机通知"
+# 由 vkit 生成
+description="vkit Telegram 开机通知"
 
 depend() {
   need net
@@ -3652,7 +3659,7 @@ depend() {
 }
 
 start() {
-  ebegin "server-harden 开机通知"
+  ebegin "vkit 开机通知"
   $NOTIFY_SCRIPT boot
   eend 0
 }
@@ -4144,7 +4151,7 @@ bbr_conf() {
     auto|landing) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
     *) return 1 ;;
   esac
-  printf '# 由 v（server-harden） 生成\n# profile: %s\n' "$tag"
+  printf '# 由 vkit 生成\n# profile: %s\n' "$tag"
   printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n'
   [[ $p == basic ]] && return 0
   cat <<EOF
@@ -4568,7 +4575,7 @@ bbr_landing() {
 tpl_initcwnd_sh() {
   cat <<'__TPL__'
 #!/bin/sh
-# 由 v（server-harden） 生成：给默认路由设置初始拥塞窗口 / 初始接收窗口（initcwnd / initrwnd）
+# 由 vkit 生成：给默认路由设置初始拥塞窗口 / 初始接收窗口（initcwnd / initrwnd）
 # 用法：server-harden-initcwnd [窗口]；窗口为 0 时去掉设置（恢复内核默认 10）。开机或 networkd 重启由服务调用。
 W=${1:-@@WIN@@}
 # 开机或 systemd-networkd 重启时等接口路由落盘，避免刚设完就被异步覆盖（手动传参调用时不等）
@@ -4613,9 +4620,9 @@ __TPL__
 }
 tpl_initcwnd_service() {
   cat <<'__TPL__'
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=Set initcwnd / initrwnd on default routes (server-harden)
+Description=Set initcwnd / initrwnd on default routes (vkit)
 After=network-online.target systemd-networkd.service
 Wants=network-online.target
 PartOf=systemd-networkd.service
@@ -4668,7 +4675,7 @@ bbr_cwnd_set() {  # 窗口
   else
     mkdir -p "${CWND_LOCALD%/*}"
     printf '#!/bin/sh
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 %s >/dev/null 2>&1 &
 ' "$CWND_SCRIPT" >"$CWND_LOCALD"
     chmod 755 "$CWND_LOCALD"
@@ -4782,7 +4789,7 @@ gai_unset_v4_first() {
 }
 
 v6_disable() {
-  printf '# 由 v（server-harden） 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
+  printf '# 由 vkit 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
   sysctl -p "$IPV6_FILE" &>/dev/null
   sysctl_persist
 }
@@ -4930,7 +4937,7 @@ et_norm_peer() {
 
 et_toml() {
   local p l
-  echo "# 由 v（server-harden） 生成，请用菜单修改（手改会被覆盖）"
+  echo "# 由 vkit 生成，请用菜单修改（手改会被覆盖）"
   printf 'hostname = "%s"\ninstance_name = "default"\n' "$(hostname -s)"
   if [[ $ET_ROLE == relay ]]; then echo 'dhcp = false'
   elif [[ $ET_IP == dhcp ]]; then echo 'dhcp = true'
@@ -4948,9 +4955,9 @@ et_toml() {
 
 tpl_easytier_service() {
   cat <<'__TPL__'
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=EasyTier (server-harden)
+Description=EasyTier (vkit)
 After=network-online.target
 Wants=network-online.target
 
@@ -4968,9 +4975,9 @@ __TPL__
 tpl_easytier_openrc() {
   cat <<'__TPL__'
 #!/sbin/openrc-run
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 name="easytier"
-description="EasyTier (server-harden)"
+description="EasyTier (vkit)"
 command="@@CORE@@"
 command_args="-c @@TOML@@ --rpc-portal @@RPC@@"
 directory="@@DIR@@"
@@ -5025,8 +5032,8 @@ et_apply() {
 et_fw_open() {
   local p=$1
   if ufw_active; then
-    ufw allow "$p/tcp" comment 'EasyTier (server-harden)' >/dev/null &&
-      ufw allow "$p/udp" comment 'EasyTier (server-harden)' >/dev/null && ok "UFW 已放行 $p/tcp、$p/udp"
+    ufw allow "$p/tcp" comment 'EasyTier (vkit)' >/dev/null &&
+      ufw allow "$p/udp" comment 'EasyTier (vkit)' >/dev/null && ok "UFW 已放行 $p/tcp、$p/udp"
   elif firewalld_active; then
     firewall-cmd -q --permanent --add-port="$p/tcp" --add-port="$p/udp" && firewall-cmd -q --reload &&
       ok "firewalld 已放行 $p/tcp、$p/udp"
@@ -5054,7 +5061,7 @@ et_fw_trusted() {
 
 et_fw_trust() {
   if ufw_active; then
-    ufw allow in on "$ET_DEV" comment 'EasyTier (server-harden)' >/dev/null && ok "UFW 已信任网卡 $ET_DEV"
+    ufw allow in on "$ET_DEV" comment 'EasyTier (vkit)' >/dev/null && ok "UFW 已信任网卡 $ET_DEV"
   elif firewalld_active; then
     firewall-cmd -q --permanent --zone=trusted --add-interface="$ET_DEV" && firewall-cmd -q --reload &&
       ok "firewalld 已信任网卡 $ET_DEV"
@@ -5125,7 +5132,7 @@ et_install() {
 et_configure() {
   title "EasyTier 配置"
   et_installed || { err "EasyTier 未安装，请先选 1"; return 1; }
-  if [[ -f $ET_UNIT_FILE ]] && ! grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
+  if [[ -f $ET_UNIT_FILE ]] && ! svc_managed_by_vkit "$ET_UNIT_FILE"; then
     err "已有别的 EasyTier 服务，请先移除"; return 1
   fi
   et_load
@@ -5265,7 +5272,7 @@ et_uninstall() {
   et_installed || [[ -f $ET_UNIT_FILE ]] || { info "未安装"; return 0; }
   confirm "删除 EasyTier 及其配置、防火墙规则？" N || return
   et_load
-  if [[ -f $ET_UNIT_FILE ]] && grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
+  if [[ -f $ET_UNIT_FILE ]] && svc_managed_by_vkit "$ET_UNIT_FILE"; then
     svc_disable_now "$ET_UNIT"
     rm -f "$ET_UNIT_FILE" "/var/log/$ET_UNIT.log"
     svc_daemon_reload
@@ -5351,7 +5358,7 @@ readonly XUI_GEO_CRON="0 4 * * *"   # Geodata Auto-Update 的时间（面板默�
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
 xui_active() { svc_active "$XUI_UNIT"; }
-xui_ours() { [[ ! -f $XUI_UNIT_FILE ]] || grep -F 'server-harden' "$XUI_UNIT_FILE" >/dev/null; }
+xui_ours() { [[ ! -f $XUI_UNIT_FILE ]] || svc_managed_by_vkit "$XUI_UNIT_FILE"; }
 xui_cert() { echo "/etc/letsencrypt/live/$XUI_DOMAIN"; }
 xui_site() { echo "/var/www/$XUI_DOMAIN"; }
 # 订阅地址前缀（不含路径）：走公网订阅端口，不经过 443
@@ -5576,7 +5583,7 @@ xui_nginx_conf() {
   cert=$(xui_cert)
   xui_split && pp=$XUI_PP_PORT
   et_ipv6_ok && v6=1
-  echo "# 由 v（server-harden） 生成，请用菜单修改（重新部署会覆盖）"
+  echo "# 由 vkit 生成，请用菜单修改（重新部署会覆盖）"
   cat <<EOF
 limit_req_zone \$server_name zone=xui_login:1m rate=10r/m;
 
@@ -5707,7 +5714,7 @@ xui_stream_conf() {
   local v6=""
   et_ipv6_ok && v6=1
   cat <<EOF
-# 由 v（server-harden） 生成：3x-ui 模式 4，443 按 SNI 分流（重新部署会覆盖）
+# 由 vkit 生成：3x-ui 模式 4，443 按 SNI 分流（重新部署会覆盖）
 stream {
     map \$ssl_preread_server_name \$xui_sni_upstream {
         $XUI_DOMAIN 127.0.0.1:$XUI_PP_PORT;
@@ -5838,7 +5845,7 @@ xui_install_bin() {
     # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
     # 上游改名 / 缺文件时别写出空 unit
     [[ -s $XUI_DIR/x-ui.service.debian ]] || { err "安装包里没有 x-ui.service.debian（上游改了？）"; return 1; }
-    { echo "# 由 v（server-harden） 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
+    { echo "# 由 vkit 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
   fi
   svc_daemon_reload
   svc_enable "$XUI_UNIT"
@@ -5851,9 +5858,9 @@ xui_install_bin() {
 tpl_xui_openrc() {
   cat <<'__TPL__'
 #!/sbin/openrc-run
-# 由 v（server-harden） 安装（3x-ui）
+# 由 vkit 安装（3x-ui）
 name="x-ui"
-description="3x-ui panel (server-harden)"
+description="3x-ui panel (vkit)"
 command="@@BIN@@"
 directory="@@DIR@@"
 supervisor=supervise-daemon
@@ -6087,7 +6094,7 @@ xui_rules_apply() {
 tpl_xui_geo_update() {
   cat <<'__TPL__'
 #!/bin/sh
-# 由 v（server-harden） 生成：下载 3x-ui 的规则库（面板「Use standard sources」同款：Loyalsoldier 的 geoip / geosite、
+# 由 vkit 生成：下载 3x-ui 的规则库（面板「Use standard sources」同款：Loyalsoldier 的 geoip / geosite、
 # chocolate4u 的 _IR 版（含恶意 / 钓鱼 / 挖矿列表）、runetfreedom 的 _RU 版）。
 # 开启拦截规则时跑一次（Xray 的 Geodata Auto-Update 只更新已存在的文件），之后由 Xray 每天自己更新；也可手动 --force。
 # 新文件先和现有规则库一起用 xray -test 校验当前配置，通过才替换并重启 x-ui；下载或校验失败保留旧文件。
@@ -7069,7 +7076,7 @@ ld_tune_desc() {
 ld_udp_buf() {
   rm -f "$LD_SYSCTL_OLD"
   if ((LD_HY)) && (($(mem_mb) >= 256)); then
-    printf '# 由 v（server-harden） 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
+    printf '# 由 vkit 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
     sysctl -p "$LD_SYSCTL" &>/dev/null
     sysctl_persist
   elif [[ -f $LD_SYSCTL ]]; then
@@ -7089,7 +7096,7 @@ ld_udp_buf() {
 ld_hop_on() { ((LD_HY)) && [[ -n $LD_HY_HOP ]]; }
 ld_hop_rules() {
   cat <<EOF
-# 由 v（server-harden） 生成：Hysteria2 端口跳跃 udp $LD_HY_HOP → $LD_HY_PORT
+# 由 vkit 生成：Hysteria2 端口跳跃 udp $LD_HY_HOP → $LD_HY_PORT
 table inet $LD_HOP_TABLE
 delete table inet $LD_HOP_TABLE
 table inet $LD_HOP_TABLE {
@@ -7119,9 +7126,9 @@ ld_valid_hop() {
 
 tpl_landing_service() {
   cat <<'__TPL__'
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=Landing / direct proxy sing-box (server-harden)
+Description=Landing / direct proxy sing-box (vkit)
 After=network-online.target
 Wants=network-online.target
 
@@ -7148,9 +7155,9 @@ __TPL__
 tpl_landing_openrc() {
   cat <<'__TPL__'
 #!/sbin/openrc-run
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 name="@@UNIT@@"
-description="Landing / direct proxy sing-box (server-harden)"
+description="Landing / direct proxy sing-box (vkit)"
 command="@@BIN@@"
 command_args="run -c @@JSON@@"
 command_user="@@USER@@:@@USER@@"
@@ -7257,12 +7264,12 @@ ld_fw() {
   if ufw_active; then
     for proto in $protos; do
       if [[ -z $3 ]]; then
-        if [[ $act == allow ]]; then ufw allow "$port/$proto" comment 'Landing proxy (server-harden)' >/dev/null
+        if [[ $act == allow ]]; then ufw allow "$port/$proto" comment 'Landing proxy (vkit)' >/dev/null
         else ufw delete allow "$port/$proto" &>/dev/null; fi
       else
         for src in $3; do
           if [[ $act == allow ]]; then
-            ufw allow from "$src" to any port "$port" proto "$proto" comment 'Landing proxy (server-harden)' >/dev/null
+            ufw allow from "$src" to any port "$port" proto "$proto" comment 'Landing proxy (vkit)' >/dev/null
           else ufw delete allow from "$src" to any port "$port" proto "$proto" &>/dev/null; fi
         done
       fi
@@ -7554,7 +7561,7 @@ ld_deploy() {
     warn "发现旧版 nat-node.sh 节点"
     confirm "迁移它（密钥不变）？" Y && { ld_import_natnode; return; }
   fi
-  if [[ -f $LD_UNIT_FILE ]] && ! grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
+  if [[ -f $LD_UNIT_FILE ]] && ! svc_managed_by_vkit "$LD_UNIT_FILE"; then
     err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
   fi
   ld_load
@@ -8076,7 +8083,7 @@ readonly LD_RULES=$LD_DIR/rules
 readonly LD_GEOSITE_URL=https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set
 readonly LD_GEOIP_URL=https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set
 readonly LD_ROUTE_WEB=$BASE_URL/route
-# 每天日本时间 05:00 自动更新规则集（有分流规则组时才装定时任务）；systemd 定时器错过时开机补跑
+# 每天 04:00（系统时区）自动更新规则集（有分流规则组时才装定时任务）；systemd 定时器错过时开机补跑
 readonly LD_RULES_AT=04:00   # 系统时区
 readonly LD_RULES_UNIT=landing-rules-update
 readonly LD_RULES_UPDATER=/usr/local/sbin/$LD_RULES_UNIT
@@ -8333,7 +8340,7 @@ ld_route_list() {
 tpl_landing_rules_update() {
   cat <<'__TPL__'
 #!/bin/sh
-# 由 v（server-harden） 生成：每天更新分流规则集（geosite / geoip），有变化才校验并重启 sing-box
+# 由 vkit 生成：每天更新分流规则集（geosite / geoip），有变化才校验并重启 sing-box
 # 只更新 @@RULES@@ 里已有的文件；下载失败的保留旧文件；新配置校验不过则全部恢复
 set -u
 rules=@@RULES@@
@@ -8389,7 +8396,7 @@ ld_rules_timer() {
     return 0
   fi
   cat >"$sd.service" <<EOF
-# 由 v（server-harden） 生成：更新分流规则集
+# 由 vkit 生成：更新分流规则集
 [Unit]
 Description=Update landing route rule-sets
 After=network-online.target
@@ -8400,7 +8407,7 @@ Type=oneshot
 ExecStart=$LD_RULES_UPDATER
 EOF
   cat >"$sd.timer" <<EOF
-# 由 v（server-harden） 生成：每天 $LD_RULES_AT 更新分流规则集
+# 由 vkit 生成：每天 $LD_RULES_AT 更新分流规则集
 [Unit]
 Description=Daily landing route rule-set update
 
@@ -8570,7 +8577,7 @@ ld_uninstall() {
   ld_load
   ld_warp_unregister
   printf '[]\n' >"$LD_ROUTES" 2>/dev/null && ld_rules_timer
-  if [[ -f $LD_UNIT_FILE ]] && grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
+  if [[ -f $LD_UNIT_FILE ]] && svc_managed_by_vkit "$LD_UNIT_FILE"; then
     svc_disable_now "$LD_UNIT"
     rm -f "$LD_UNIT_FILE" "/var/log/$LD_UNIT.log"
     svc_daemon_reload
@@ -9188,7 +9195,7 @@ ri_write_extra_files() {
   mkdir -p "$s"
   [[ -n $KEYS ]] && printf '%s\n' "$KEYS" >"$s/authorized_keys"
   {
-    echo "# 由 reinstall-debian13.sh 生成，与 v（server-harden）共用此文件"
+    echo "# 由 reinstall-debian13.sh 生成，与 vkit共用此文件"
     echo "Port $SSH_PORT"
     if [[ $PW_AUTH == no ]]; then
       echo "PermitRootLogin prohibit-password"
@@ -9199,7 +9206,7 @@ ri_write_extra_files() {
     fi
     echo "KbdInteractiveAuthentication no"
   } >"$s/sshd.conf"
-  ((BBR)) && printf '# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
+  ((BBR)) && printf '# 由 vkit 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
   if [[ -n $ADDR6 ]]; then
     {
       printf '\niface @IFACE@ inet6 static\n    address %s\n' "$ADDR6"
@@ -9517,7 +9524,7 @@ swap_create() {  # MB
 # 小内存机器更依赖 swap 兜底，但仍尽量让进程留在内存里
 swap_set_swappiness() {
   local v=$1
-  printf '# 由 v（server-harden） 生成\nvm.swappiness = %s\nvm.vfs_cache_pressure = 50\n' "$v" >"$SWAP_SYSCTL"
+  printf '# 由 vkit 生成\nvm.swappiness = %s\nvm.vfs_cache_pressure = 50\n' "$v" >"$SWAP_SYSCTL"
   sysctl -p "$SWAP_SYSCTL" &>/dev/null && ok "vm.swappiness = $v"
   sysctl_persist
 }
@@ -9616,7 +9623,7 @@ jd_show() {
 jd_apply() {
   mkdir -p "${JD_DROPIN%/*}"
   cat >"$JD_DROPIN" <<CONF
-# 由 v（server-harden） 生成：限制 journald 占用（按硬盘大小自动设定），删除本文件即恢复默认
+# 由 vkit 生成：限制 journald 占用（按硬盘大小自动设定），删除本文件即恢复默认
 [Journal]
 SystemMaxUse=${1}M
 RuntimeMaxUse=$(($1 < 100 ? $1 : 100))M
