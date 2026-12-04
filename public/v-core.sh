@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.1"
+readonly SCRIPT_VERSION="1.19.2"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -5354,6 +5354,9 @@ readonly XUI_GEO_UNIT=server-harden-geo-update
 readonly XUI_GEO_UPDATER=/usr/local/sbin/$XUI_GEO_UNIT
 readonly XUI_GEO_STAMP=$STATE_DIR/geo-updated
 readonly XUI_GEO_CRON="0 4 * * *"   # Geodata Auto-Update 的时间（面板默认值），Xray 热加载、不重启
+readonly XUI_WD_BIN=/usr/local/bin/xui-quota-watchdog.py
+readonly XUI_WD_UNIT=xui-quota-watchdog
+readonly XUI_WD_ALERT_UNIT=xui-watchdog-alerts
 
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
@@ -6228,6 +6231,455 @@ EOF
   esac
 }
 
+# ---- 超额断连看门狗：3x-ui 禁用超额账号后，用 ss -K 截断残留长连接 ----
+tpl_xui_quota_watchdog() {
+  cat <<'__TPL__'
+#!/usr/bin/env python3
+"""Lightweight 3x-ui disabled-client lingering TCP watchdog (ss -K + TG alert)."""
+
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+DB_PATH = "@@XUI_DB@@"
+NOTIFY_CONF = "@@NOTIFY_CONF@@"
+STATE_FILE = os.environ.get("XUI_WATCHDOG_STATE", "/run/xui-quota-watchdog.json")
+LOCK_FILE = os.environ.get("XUI_WATCHDOG_LOCK", "/run/xui-quota-watchdog.lock")
+ALERT_DIR = Path(os.environ.get("XUI_WATCHDOG_ALERT_DIR", "/run/xui-watchdog-alerts"))
+
+ALERT_COOLDOWN = 600  # 10 min per client alert cooldown
+
+
+def parse_shell_value(raw):
+    raw = raw.strip()
+    if not raw:
+        return ""
+    try:
+        parts = shlex.split(raw)
+        if len(parts) == 1:
+            return parts[0]
+    except ValueError:
+        pass
+    return raw.strip('"').strip("'")
+
+
+def load_notify_conf():
+    conf = {}
+    if not os.path.exists(NOTIFY_CONF):
+        return conf
+    with open(NOTIFY_CONF, "r", encoding="utf-8", errors="ignore") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            conf[k.strip()] = parse_shell_value(v)
+    return conf
+
+
+def send_tg(conf, text):
+    token = conf.get("TG_TOKEN", "")
+    chat_id = conf.get("TG_CHAT", "")
+    if not token or not chat_id:
+        return False
+    payload = json.dumps({
+        "chat_id": chat_id,
+        "text": text,
+        "disable_web_page_preview": True,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return 200 <= resp.status < 300
+    except Exception as e:
+        print(f"[warn] TG send failed: {e}", flush=True)
+        return False
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                data.setdefault("last_alert", {})
+                return data
+    except Exception:
+        pass
+    return {"handled": [], "last_alert": {}}
+
+
+def save_state(state):
+    tmp = f"{STATE_FILE}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE_FILE)
+
+
+def parse_ips(raw_json, email):
+    if not raw_json:
+        return []
+    try:
+        arr = json.loads(raw_json)
+        if not isinstance(arr, list):
+            return []
+    except Exception as e:
+        print(f"[warn] bad ips JSON for {email}: {e}", flush=True)
+        return []
+    seen = set()
+    uniq = []
+    for item in arr:
+        ip = ""
+        if isinstance(item, dict):
+            ip = str(item.get("ip", "")).strip()
+        elif isinstance(item, str):
+            ip = item.strip()
+        if not ip:
+            continue
+        try:
+            norm = str(ipaddress.ip_address(ip))
+        except ValueError:
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            uniq.append(norm)
+    return uniq
+
+
+def kill_ip_on_ports(ip, ports):
+    ip_obj = ipaddress.ip_address(ip)
+    dst_exprs = [f"[{ip}]"] if ip_obj.version == 6 else [ip, f"[::ffff:{ip}]"]
+    killed = 0
+    for port in ports:
+        for dst_expr in dst_exprs:
+            cmd = [
+                "ss", "-H", "-t", "-K",
+                "state", "established",
+                "src", f":{port}",
+                "dst", dst_expr,
+            ]
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                print(f"[error] ss port={port}: {type(e).__name__}", flush=True)
+                continue
+            if p.returncode != 0:
+                print(f"[error] ss rc={p.returncode} port={port}", flush=True)
+                continue
+            if p.stdout.strip():
+                killed += len([ln for ln in p.stdout.splitlines() if ln.strip()])
+    return killed
+
+
+def fmt_mb(b):
+    return f"{b / 1048576:.1f} MB"
+
+
+def query_disabled_clients(cur):
+    tables = {
+        r[0]
+        for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    inb_cols = {r[1] for r in cur.execute("PRAGMA table_info(inbounds)").fetchall()}
+    local_node = "AND (i.node_id IS NULL OR i.node_id = 0)" if "node_id" in inb_cols else ""
+
+    if {"clients", "client_inbounds", "inbounds"}.issubset(tables):
+        cur.execute(f"""
+            SELECT c.email, c.total_gb,
+                   GROUP_CONCAT(DISTINCT i.port) AS ports,
+                   COALESCE((SELECT SUM(t.up + t.down) FROM client_traffics t WHERE t.email = c.email), 0) AS used
+            FROM clients c
+            JOIN client_inbounds ci ON ci.client_id = c.id
+            JOIN inbounds i ON i.id = ci.inbound_id
+            WHERE c.enable = 0
+              AND c.total_gb > 0
+              AND i.enable = 1
+              {local_node}
+              AND i.port > 0
+            GROUP BY c.email
+        """)
+        return cur.fetchall()
+
+    if {"client_traffics", "inbounds"}.issubset(tables):
+        cur.execute(f"""
+            SELECT t.email, MAX(t.total) AS total_gb,
+                   GROUP_CONCAT(DISTINCT i.port) AS ports,
+                   COALESCE(SUM(t.up + t.down), 0) AS used
+            FROM client_traffics t
+            JOIN inbounds i ON i.id = t.inbound_id
+            WHERE t.enable = 0
+              AND t.total > 0
+              AND i.enable = 1
+              {local_node}
+              AND i.port > 0
+            GROUP BY t.email
+        """)
+        return cur.fetchall()
+
+    return []
+
+
+def run():
+    if not os.path.exists(DB_PATH):
+        return
+    now = int(time.time())
+    state = load_state()
+    before = json.dumps(state, sort_keys=True)
+    handled = set(state.get("handled", []))
+    state.pop("targets", None)
+    last_alert = state["last_alert"]
+
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2.0)
+    try:
+        cur = conn.cursor()
+        disabled_rows = query_disabled_clients(cur)
+        disabled_emails = {r[0] for r in disabled_rows}
+
+        handled.intersection_update(disabled_emails)
+        pending = [row for row in disabled_rows if row[0] not in handled]
+        ip_map = {}
+        if pending:
+            placeholders = ",".join("?" for _ in pending)
+            cur.execute(
+                f"SELECT client_email, ips FROM inbound_client_ips WHERE client_email IN ({placeholders})",
+                [r[0] for r in pending],
+            )
+            ip_map = {email: parse_ips(raw, email) for email, raw in cur.fetchall()}
+    finally:
+        conn.close()
+
+    for email, total_gb, ports_str, used in pending:
+        total_gb = int(total_gb or 0)
+        used = int(used or 0)
+        ports = sorted({int(p) for p in str(ports_str).split(",") if p.isdigit()})
+        ips = ip_map.get(email, [])
+
+        if not ips:
+            continue
+        total_killed = sum(kill_ip_on_ports(ip, ports) for ip in ips)
+        if total_killed > 0:
+            handled.add(email)
+            state["handled"] = sorted(handled)
+            save_state(state)
+            ports_lbl = ",".join(str(p) for p in ports)
+            print(
+                f"[kick] email={email} ports={ports_lbl} used={fmt_mb(used)}/{fmt_mb(total_gb)} killed={total_killed}",
+                flush=True,
+            )
+            if now - int(last_alert.get(email, 0)) >= ALERT_COOLDOWN:
+                conf = load_notify_conf()
+                if conf.get("TG_TOKEN") and conf.get("TG_CHAT"):
+                    host_alias = conf.get("TG_ALIAS") or socket.gethostname()
+                    lines = [
+                        f"⚠️ [{host_alias}] 禁用账号残留连接已截断",
+                        f"用户：{email}",
+                        f"入站端口：{ports_lbl}",
+                        f"本机用量：{fmt_mb(used)} / 上限 {fmt_mb(total_gb)}",
+                        f"已截断连接：{total_killed}",
+                    ]
+                    ALERT_DIR.mkdir(mode=0o700, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(dir=ALERT_DIR, delete=False, mode="w", encoding="utf-8") as msg:
+                        msg.write("\n".join(lines))
+                    os.rename(msg.name, msg.name + ".ready")
+                    last_alert[email] = now
+
+    state["handled"] = sorted(handled)
+    if json.dumps(state, sort_keys=True) != before:
+        save_state(state)
+
+
+def deliver():
+    if not ALERT_DIR.exists():
+        return
+    conf = load_notify_conf()
+    if not conf.get("TG_TOKEN") or not conf.get("TG_CHAT"):
+        return
+    for path in sorted(ALERT_DIR.glob("*.ready")):
+        if not send_tg(conf, path.read_text(encoding="utf-8")):
+            return
+        path.unlink()
+
+
+def main():
+    with open(LOCK_FILE, "w", encoding="utf-8") as lf:
+        try:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        run()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["alerts"]:
+        deliver()
+    else:
+        main()
+__TPL__
+}
+
+xui_wd_active() {
+  if has_systemd; then svc_active "$XUI_WD_UNIT.timer"
+  else cron_has "$XUI_WD_UNIT"; fi
+}
+
+xui_wd_service() {
+  cat <<EOF
+# 由 vkit 生成
+[Unit]
+Description=3x-ui over-quota active-connection watchdog
+After=$XUI_UNIT.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $XUI_WD_BIN
+Nice=10
+EOF
+}
+
+xui_wd_timer() {
+  cat <<'EOF'
+# 由 vkit 生成
+[Unit]
+Description=Run 3x-ui quota watchdog every 5s
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+xui_wd_alert_service() {
+  cat <<EOF
+# 由 vkit 生成
+[Unit]
+Description=Deliver queued quota watchdog alerts
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 $XUI_WD_BIN alerts
+EOF
+}
+
+xui_wd_alert_timer() {
+  cat <<'EOF'
+# 由 vkit 生成
+[Unit]
+Description=Deliver 3x-ui quota watchdog alerts every 30s
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+xui_wd_enable() {
+  command -v python3 &>/dev/null || pkg_install python3 || return 1
+  command -v ss &>/dev/null || pkg_install iproute2 || return 1
+  ss -H -t -K state established src :1 dst 127.0.0.255 &>/dev/null || {
+    err "当前内核不支持 ss -K（需 CONFIG_INET_DIAG_DESTROY）"
+    return 1
+  }
+  tpl_write "$XUI_WD_BIN" tpl_render xui_quota_watchdog XUI_DB="$XUI_DB" NOTIFY_CONF="$NOTIFY_CONF" || return 1
+  chmod 755 "$XUI_WD_BIN"
+  if has_systemd; then
+    local sd=/etc/systemd/system
+    tpl_write "$sd/$XUI_WD_UNIT.service" xui_wd_service || return 1
+    tpl_write "$sd/$XUI_WD_UNIT.timer" xui_wd_timer || return 1
+    tpl_write "$sd/$XUI_WD_ALERT_UNIT.service" xui_wd_alert_service || return 1
+    tpl_write "$sd/$XUI_WD_ALERT_UNIT.timer" xui_wd_alert_timer || return 1
+    svc_daemon_reload
+    systemctl enable --now "$XUI_WD_UNIT.timer" "$XUI_WD_ALERT_UNIT.timer" &>/dev/null || {
+      err "启用看门狗定时器失败"
+      return 1
+    }
+    ok "已开启（每 5 秒检查，每 30 秒投递告警）"
+  else
+    cron_set "$XUI_WD_UNIT" "* * * * * /usr/bin/python3 $XUI_WD_BIN && /usr/bin/python3 $XUI_WD_BIN alerts"
+    ok "已开启（cron 每分钟检查）"
+  fi
+}
+
+xui_wd_disable() {
+  if has_systemd; then
+    local sd=/etc/systemd/system
+    systemctl disable --now "$XUI_WD_UNIT.timer" "$XUI_WD_ALERT_UNIT.timer" \
+      "$XUI_WD_UNIT.service" "$XUI_WD_ALERT_UNIT.service" &>/dev/null || true
+    rm -f "$sd/$XUI_WD_UNIT.service" "$sd/$XUI_WD_UNIT.timer" \
+      "$sd/$XUI_WD_ALERT_UNIT.service" "$sd/$XUI_WD_ALERT_UNIT.timer"
+    svc_daemon_reload
+  else
+    cron_set "$XUI_WD_UNIT" ""
+  fi
+  rm -f "$XUI_WD_BIN" /run/xui-quota-watchdog.json /run/xui-quota-watchdog.lock /run/xui-watchdog-alerts/*
+  rmdir /run/xui-watchdog-alerts 2>/dev/null || true
+  return 0
+}
+
+xui_wd_status() {
+  info "超额断连看门狗：$(xui_wd_active && echo 运行中 || echo 未开启)"
+  notify_load
+  if notify_enabled; then
+    info "Telegram 告警：已联动"
+  else
+    info "Telegram 告警：未配置（菜单 15 可开启，不影响断连）"
+  fi
+  if has_systemd && xui_wd_active; then
+    local kicks
+    kicks=$(journalctl -u "$XUI_WD_UNIT.service" -n 50 --no-pager -q 2>/dev/null | grep '\[kick\]' | tail -n 5 || true)
+    if [[ -n $kicks ]]; then
+      echo "${C_W}最近截断记录${C_0}"
+      sed 's/^/    /' <<<"$kicks"
+    fi
+  fi
+  return 0
+}
+
+xui_wd_menu() {
+  title "超额断连看门狗"
+  cat <<'EOF'
+  3x-ui 禁用超额账号后，已建立的长连接不会立刻断开。看门狗定期查表并用 ss -K 截断
+  残留 TCP 连接；若已在菜单 15 配好 Telegram 通知，会异步推送断连告警（10 分钟冷却）。
+EOF
+  xui_wd_status
+  echo
+  ui_item 1 "开启 / 重新应用"
+  ui_item 2 "立即检查一次"
+  ui_item 3 "关闭"
+  local c
+  ui_prompt c
+  case $c in
+    1) xui_wd_enable ;;
+    2)
+      [[ -x $XUI_WD_BIN ]] || { err "未开启看门狗，请先选 1"; return 1; }
+      python3 "$XUI_WD_BIN" && python3 "$XUI_WD_BIN" alerts && ok "已检查" ;;
+    3)
+      confirm "关闭超额断连看门狗？" N || return
+      xui_wd_disable && ok "已关闭" ;;
+  esac
+}
+
 # ---- 经面板 API 自动建入站与客户端 ----
 # 用 x-ui CLI 签一个临时 admin API token（Bearer 免 CSRF），建完立即删除
 readonly XUI_TOKEN_NAME=server-harden-setup
@@ -6676,6 +7128,7 @@ xui_status() {
   xui_load
   ((XUI_SITE)) && printf "  %-10s %s\n" nginx "$(svc_state nginx)"
   printf "  %-10s %s\n" 3x-ui "$(svc_state "$XUI_UNIT")（$(xui_version)）"
+  xui_wd_active && printf "  %-10s %s\n" 看门狗 active
   if ((XUI_SITE)); then
     local end
     end=$(openssl x509 -enddate -noout -in "$(xui_cert)/fullchain.pem" 2>/dev/null | cut -d= -f2)
@@ -6704,6 +7157,7 @@ xui_uninstall() {
   xui_load
   svc_disable_now "$XUI_UNIT"
   xui_geo_updater off
+  xui_wd_disable
   rm -f "$XUI_UNIT_FILE"
   svc_daemon_reload
   rm -rf "$XUI_DIR"
@@ -6757,6 +7211,7 @@ xui_menu() {
   ui_item 8 "滥用监控（Telegram）"
   ui_item 9 "拦截规则"
   ui_item 10 "Reality 目标测试"
+  ui_item 11 "超额断连看门狗"
   local c
   ui_prompt c
   case $c in
@@ -6778,6 +7233,7 @@ xui_menu() {
     9) if xui_installed; then xui_rules_menu; else err "3x-ui 未安装"; fi ;;
     # 模式 1 回落本机伪装站，没有借用的目标
     10) ld_sni_test "$(xui_installed && xui_borrow && xui_sni)" ;;
+    11) if xui_installed; then xui_wd_menu; else err "3x-ui 未安装"; fi ;;
   esac
 }
 # ---------- 20. 落地机 / 直连节点（sing-box） ----------
