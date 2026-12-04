@@ -288,7 +288,7 @@ ld_rules_timer() {
     return 0
   fi
   cat >"$sd.service" <<EOF
-# 由 v（server-harden） 生成：更新分流规则集
+# 由 vkit 生成：更新分流规则集
 [Unit]
 Description=Update landing route rule-sets
 After=network-online.target
@@ -299,7 +299,7 @@ Type=oneshot
 ExecStart=$LD_RULES_UPDATER
 EOF
   cat >"$sd.timer" <<EOF
-# 由 v（server-harden） 生成：每天 $LD_RULES_AT 更新分流规则集
+# 由 vkit 生成：每天 $LD_RULES_AT 更新分流规则集
 [Unit]
 Description=Daily landing route rule-set update
 

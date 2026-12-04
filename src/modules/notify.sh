@@ -96,7 +96,7 @@ tg_send() {
 
 notify_helper() {
   echo '#!/bin/bash'
-  echo '# 由 v（server-harden） 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
+  echo '# 由 vkit 生成：Telegram 通知（SSH 登录 / 异常告警 / 开机），请用菜单修改'
   printf 'CONF=%q\nSTATE=%q\nIS_ALPINE=%q\nXUI_DB=%q\n' "$NOTIFY_CONF" "$NOTIFY_STATE" "$IS_ALPINE" "$XUI_DB"
   # 与主脚本共用：日志读取、服务状态
   declare -f has_systemd syslog_files ssh_log svc_logs v6_addrs
@@ -107,9 +107,9 @@ __TPL__
 
 notify_units() {  # 写定时器、每日摘要与开机单元
   cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.service" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 异常告警检查
+Description=vkit Telegram 异常告警检查
 
 [Service]
 Type=oneshot
@@ -119,9 +119,9 @@ IOSchedulingClass=idle
 LogLevelMax=warning
 EOF
   cat >"/etc/systemd/system/$NOTIFY_MON_UNIT.timer" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 异常告警（每 5 分钟）
+Description=vkit Telegram 异常告警（每 5 分钟）
 
 [Timer]
 OnBootSec=2min
@@ -132,9 +132,9 @@ AccuracySec=1min
 WantedBy=timers.target
 EOF
   cat >"/etc/systemd/system/$NOTIFY_DAILY_UNIT.service" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 每日摘要
+Description=vkit Telegram 每日摘要
 Wants=network-online.target
 After=network-online.target
 
@@ -146,9 +146,9 @@ IOSchedulingClass=idle
 LogLevelMax=warning
 EOF
   cat >"/etc/systemd/system/$NOTIFY_DAILY_UNIT.timer" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 每日摘要（$TG_DAILY_AT）
+Description=vkit Telegram 每日摘要（$TG_DAILY_AT）
 
 [Timer]
 OnCalendar=*-*-* $TG_DAILY_AT:00
@@ -158,9 +158,9 @@ Persistent=true
 WantedBy=timers.target
 EOF
   cat >"/etc/systemd/system/$NOTIFY_BOOT_UNIT.service" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden Telegram 开机通知
+Description=vkit Telegram 开机通知
 Wants=network-online.target
 After=network-online.target
 
@@ -179,8 +179,8 @@ EOF
 notify_initd() {
   cat <<EOF
 #!/sbin/openrc-run
-# 由 v（server-harden） 生成
-description="server-harden Telegram 开机通知"
+# 由 vkit 生成
+description="vkit Telegram 开机通知"
 
 depend() {
   need net
@@ -188,7 +188,7 @@ depend() {
 }
 
 start() {
-  ebegin "server-harden 开机通知"
+  ebegin "vkit 开机通知"
   $NOTIFY_SCRIPT boot
   eend 0
 }

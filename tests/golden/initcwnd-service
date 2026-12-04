@@ -1,6 +1,6 @@
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=Set initcwnd / initrwnd on default routes (server-harden)
+Description=Set initcwnd / initrwnd on default routes (vkit)
 After=network-online.target systemd-networkd.service
 Wants=network-online.target
 PartOf=systemd-networkd.service

@@ -601,7 +601,7 @@ footer a:hover { color: var(--accent-ink); border-color: var(--accent-ink); }
         <div class="after" data-for="xr">
           <ol>
             <li>面板 → <b>Xray 设置 → 高级</b>，在 <code>routing.rules</code> 数组里粘贴这些规则（不带最外层的 <code>[ ]</code>，与相邻规则用逗号隔开），保存后<b>重启 Xray</b>。</li>
-            <li>规则从上到下匹配，放在 <code>api</code> 规则之后；不想让拦截规则失效就放在 <code>server-harden-</code> 拦截规则之后。</li>
+            <li>规则从上到下匹配。把自定义规则放在 <code>api</code> 和 vkit 生成的拦截规则之后。</li>
             <li>同一条规则里的 domain 与 ip 是「同时满足」，所以域名和 IP 分成了两条。</li>
             <li id="xr-ip-note">含 geoip / ip 时，把路由的<b>域名策略</b>设为 <code>IPIfNonMatch</code>，域名请求才会按解析出的 IP 匹配。</li>
           </ol>

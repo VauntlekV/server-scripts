@@ -69,7 +69,7 @@ ld_uninstall() {
   ld_load
   ld_warp_unregister
   printf '[]\n' >"$LD_ROUTES" 2>/dev/null && ld_rules_timer
-  if [[ -f $LD_UNIT_FILE ]] && grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
+  if [[ -f $LD_UNIT_FILE ]] && svc_managed_by_vkit "$LD_UNIT_FILE"; then
     svc_disable_now "$LD_UNIT"
     rm -f "$LD_UNIT_FILE" "/var/log/$LD_UNIT.log"
     svc_daemon_reload

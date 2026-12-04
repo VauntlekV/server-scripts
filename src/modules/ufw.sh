@@ -6,6 +6,8 @@ valid_port_spec() {
   return 0
 }
 
+ufw_show_status() { ufw status "$@" | sed -E 's/(#.*) \(server-harden\)$/\1 (vkit)/'; }
+
 setup_ufw() {
   title "UFW 防火墙"
   if firewalld_active; then err "firewalld 在运行，不能同时用 UFW"; return 1; fi
@@ -18,13 +20,13 @@ setup_ufw() {
   [[ -n $(ssh_ports) ]] || { err "读不到 SSH 端口，为防锁死不启用"; return 1; }
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
-  for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (server-harden)' >/dev/null; done
+  for p in $(ssh_ports); do ufw allow "$p/tcp" comment 'SSH (vkit)' >/dev/null; done
   for p in "${ok_ports[@]}"; do ufw allow "$p" >/dev/null && ok "放行 $p"; done
   ufw --force enable >/dev/null && ok "UFW 已启用"
   ufw_sync
   # Alpine：ufw.conf 的 ENABLED=yes 只在 ufw 服务开机运行时生效
   ((IS_ALPINE)) && svc_enable ufw boot
-  ufw status verbose | sed 's/^/    /'
+  ufw_show_status verbose | sed 's/^/    /'
   if command -v docker >/dev/null && ! docker_ufw_enabled; then
     warn "Docker 端口默认会绕过 UFW"
     confirm "现在修复？" Y && setup_docker_ufw
@@ -35,7 +37,7 @@ setup_ufw() {
 ufw_manage() {
   title "UFW 规则管理"
   ufw_active || { warn "UFW 未启用"; return 1; }
-  ufw status numbered | sed 's/^/    /'
+  ufw_show_status numbered | sed 's/^/    /'
   echo
   ui_item 1 "放行端口"
   ui_item 2 "删除规则"
@@ -52,7 +54,7 @@ ufw_manage() {
     2)
       read -rp "规则编号: " n
       [[ $n =~ ^[0-9]+$ ]] || return 1
-      rule=$(ufw status numbered | grep -E "^\[ *$n\]") || { err "没有编号 $n"; return 1; }
+      rule=$(ufw_show_status numbered | grep -E "^\[ *$n\]") || { err "没有编号 $n"; return 1; }
       for sp in $(ssh_ports); do
         if [[ $rule =~ \]\ +$sp(/tcp)?\  && $rule == *ALLOW* ]]; then
           warn "这是 SSH 端口 $sp，删除后可能连不上！"
@@ -211,13 +213,17 @@ ufw_sync() {
   fi
   if grep -q '^del' <<<"$plan"; then
     echo " 删除（端口无服务）："
-    while IFS=$'\t' read -r kind a b; do [[ $kind == del ]] && printf '    - %s%s\n' "${a#allow }" "${b:+  ($b)}"; done <<<"$plan"
+    while IFS=$'\t' read -r kind a b; do
+      [[ $kind == del ]] || continue
+      b=${b/%" (server-harden)"/" (vkit)"}
+      printf '    - %s%s\n' "${a#allow }" "${b:+  ($b)}"
+    done <<<"$plan"
   fi
   confirm "应用？" Y || return 0
   while IFS=$'\t' read -r kind a b; do
     if [[ $kind == add ]]; then
       b=${b//[^A-Za-z0-9._-]/}
-      ufw allow "$a" comment "${b:-auto} (server-harden)" >/dev/null && ok "放行 $a"
+      ufw allow "$a" comment "${b:-auto} (vkit)" >/dev/null && ok "放行 $a"
     else
       read -ra args <<<"$a"
       ufw delete "${args[@]}" >/dev/null && ok "删除 ${a#allow }"

@@ -99,7 +99,7 @@ bbr_conf() {
     auto|landing) buf=$(bbr_bdp_buf "$3" "$4" "$mem"); tag="$p ${3}Mbps/${4}ms" ;;
     *) return 1 ;;
   esac
-  printf '# 由 v（server-harden） 生成\n# profile: %s\n' "$tag"
+  printf '# 由 vkit 生成\n# profile: %s\n' "$tag"
   printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n'
   [[ $p == basic ]] && return 0
   cat <<EOF
@@ -569,7 +569,7 @@ bbr_cwnd_set() {  # 窗口
   else
     mkdir -p "${CWND_LOCALD%/*}"
     printf '#!/bin/sh
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 %s >/dev/null 2>&1 &
 ' "$CWND_SCRIPT" >"$CWND_LOCALD"
     chmod 755 "$CWND_LOCALD"

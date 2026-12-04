@@ -39,7 +39,7 @@ readonly XUI_GEO_CRON="0 4 * * *"   # Geodata Auto-Update 的时间（面板默�
 xui_installed() { [[ -x $XUI_BIN ]]; }
 xui_version() { "$XUI_BIN" -v 2>/dev/null; }
 xui_active() { svc_active "$XUI_UNIT"; }
-xui_ours() { [[ ! -f $XUI_UNIT_FILE ]] || grep -F 'server-harden' "$XUI_UNIT_FILE" >/dev/null; }
+xui_ours() { [[ ! -f $XUI_UNIT_FILE ]] || svc_managed_by_vkit "$XUI_UNIT_FILE"; }
 xui_cert() { echo "/etc/letsencrypt/live/$XUI_DOMAIN"; }
 xui_site() { echo "/var/www/$XUI_DOMAIN"; }
 # 订阅地址前缀（不含路径）：走公网订阅端口，不经过 443
@@ -264,7 +264,7 @@ xui_nginx_conf() {
   cert=$(xui_cert)
   xui_split && pp=$XUI_PP_PORT
   et_ipv6_ok && v6=1
-  echo "# 由 v（server-harden） 生成，请用菜单修改（重新部署会覆盖）"
+  echo "# 由 vkit 生成，请用菜单修改（重新部署会覆盖）"
   cat <<EOF
 limit_req_zone \$server_name zone=xui_login:1m rate=10r/m;
 
@@ -395,7 +395,7 @@ xui_stream_conf() {
   local v6=""
   et_ipv6_ok && v6=1
   cat <<EOF
-# 由 v（server-harden） 生成：3x-ui 模式 4，443 按 SNI 分流（重新部署会覆盖）
+# 由 vkit 生成：3x-ui 模式 4，443 按 SNI 分流（重新部署会覆盖）
 stream {
     map \$ssl_preread_server_name \$xui_sni_upstream {
         $XUI_DOMAIN 127.0.0.1:$XUI_PP_PORT;
@@ -526,7 +526,7 @@ xui_install_bin() {
     # 沿用上游 unit（带 systemd 沙箱），加标记以便识别
     # 上游改名 / 缺文件时别写出空 unit
     [[ -s $XUI_DIR/x-ui.service.debian ]] || { err "安装包里没有 x-ui.service.debian（上游改了？）"; return 1; }
-    { echo "# 由 v（server-harden） 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
+    { echo "# 由 vkit 安装（3x-ui 上游 x-ui.service.debian）"; cat "$XUI_DIR/x-ui.service.debian"; } >"$XUI_UNIT_FILE"
   fi
   svc_daemon_reload
   svc_enable "$XUI_UNIT"

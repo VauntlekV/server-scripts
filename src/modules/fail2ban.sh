@@ -37,7 +37,7 @@ setup_fail2ban() {
   [[ $bantime =~ ^[1-9][0-9]*[smhdw]?$ ]] || bantime=1h
   info "失败 $maxretry 次封禁 $bantime"
   cat >"$F2B_JAIL" <<EOF
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [DEFAULT]
 ignoreip = $ignore
 banaction = nftables-multiport

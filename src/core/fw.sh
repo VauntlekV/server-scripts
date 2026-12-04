@@ -6,7 +6,7 @@ firewalld_active() { has_systemd && systemctl is-active --quiet firewalld 2>/dev
 fw_allow_port() {
   local p=$1
   if ufw_active; then
-    ufw allow "$p/tcp" comment "${2:-SSH} (server-harden)" >/dev/null && ok "UFW 已放行 $p/tcp"
+    ufw allow "$p/tcp" comment "${2:-SSH} (vkit)" >/dev/null && ok "UFW 已放行 $p/tcp"
   elif firewalld_active; then
     firewall-cmd -q --permanent --add-port="$p/tcp" && firewall-cmd -q --reload && ok "firewalld 已放行 $p/tcp"
   elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then

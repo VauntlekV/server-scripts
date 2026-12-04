@@ -5,12 +5,12 @@ ld_fw() {
   if ufw_active; then
     for proto in $protos; do
       if [[ -z $3 ]]; then
-        if [[ $act == allow ]]; then ufw allow "$port/$proto" comment 'Landing proxy (server-harden)' >/dev/null
+        if [[ $act == allow ]]; then ufw allow "$port/$proto" comment 'Landing proxy (vkit)' >/dev/null
         else ufw delete allow "$port/$proto" &>/dev/null; fi
       else
         for src in $3; do
           if [[ $act == allow ]]; then
-            ufw allow from "$src" to any port "$port" proto "$proto" comment 'Landing proxy (server-harden)' >/dev/null
+            ufw allow from "$src" to any port "$port" proto "$proto" comment 'Landing proxy (vkit)' >/dev/null
           else ufw delete allow from "$src" to any port "$port" proto "$proto" &>/dev/null; fi
         done
       fi

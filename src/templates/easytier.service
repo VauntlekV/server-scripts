@@ -1,6 +1,6 @@
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=EasyTier (server-harden)
+Description=EasyTier (vkit)
 After=network-online.target
 Wants=network-online.target
 

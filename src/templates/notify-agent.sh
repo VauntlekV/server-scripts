@@ -1336,7 +1336,7 @@ dg_changes() {
   if [[ -s $snap ]]; then
     local d
     d=$(dg_diff "$snap" "$new")
-    echo "上次摘要 $(dg_t "$(stat -c %Y "$snap")")；server-harden-* 文件在 v 脚本更新设置时会变"
+    echo "上次摘要 $(dg_t "$(stat -c %Y "$snap")")；通过 vkit 更新设置时，相关文件也会变化"
     if [[ -n $d ]]; then echo "$d" | head -n 60; else echo "无变化"; fi
   else
     echo "首次运行，已记下基准，下次起列出变化"

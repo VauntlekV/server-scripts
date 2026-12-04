@@ -25,7 +25,7 @@ ensure_include() {
   fi
   if [[ ! -f $SSHD_DROPIN ]]; then
     cat >"$SSHD_DROPIN" <<'EOF'
-# 由 v（server-harden） 管理。sshd 同名选项首次出现生效，本文件优先于 50-cloud-init.conf 等。
+# 由 vkit 管理。sshd 同名选项首次出现生效，本文件优先于 50-cloud-init.conf 等。
 EOF
     chmod 644 "$SSHD_DROPIN"
   fi

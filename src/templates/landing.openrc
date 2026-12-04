@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 name="@@UNIT@@"
-description="Landing / direct proxy sing-box (server-harden)"
+description="Landing / direct proxy sing-box (vkit)"
 command="@@BIN@@"
 command_args="run -c @@JSON@@"
 command_user="@@USER@@:@@USER@@"

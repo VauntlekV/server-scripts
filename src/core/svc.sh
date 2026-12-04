@@ -1,6 +1,7 @@
 # ---------- 服务（systemd / OpenRC 通用） ----------
 # 服务名同 systemd 单元名（不带 .service）；OpenRC 的 ssh 服务叫 sshd
 ssh_svc() { if ((IS_ALPINE)); then echo sshd; else echo ssh; fi; }
+svc_managed_by_vkit() { grep -E '^# 由 vkit (生成|安装)|server-harden' "$1" >/dev/null; }
 svc_active() {
   if has_systemd; then systemctl is-active --quiet "$1" 2>/dev/null
   elif has_openrc; then rc-service --exists "$1" 2>/dev/null && rc-service "$1" status &>/dev/null

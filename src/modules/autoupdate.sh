@@ -57,7 +57,7 @@ APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
 EOF2
   {
-    echo '// 由 v（server-harden） 生成'
+    echo '// 由 vkit 生成'
     echo 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";'
     echo 'Unattended-Upgrade::Remove-Unused-Dependencies "true";'
     echo 'Unattended-Upgrade::Automatic-Reboot "false";  // 重启由 server-harden-reboot.timer 负责'
@@ -65,7 +65,7 @@ EOF2
 
   mkdir -p "${UU_UPGRADE_DROPIN%/*}" "${UU_UPDATE_DROPIN%/*}"
   cat >"$UU_UPGRADE_DROPIN" <<EOF2
-# 由 v（server-harden） 生成：每天 $at 安装安全更新
+# 由 vkit 生成：每天 $at 安装安全更新
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* $at:00
@@ -73,7 +73,7 @@ RandomizedDelaySec=0
 Persistent=true
 EOF2
   cat >"$UU_UPDATE_DROPIN" <<EOF2
-# 由 v（server-harden） 生成：安装前 1 小时刷新软件源
+# 由 vkit 生成：安装前 1 小时刷新软件源
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* $(printf '%02d' $(((h + 23) % 24))):$m:00
@@ -82,10 +82,10 @@ Persistent=true
 EOF2
   if [[ -n $rb ]]; then
     cat >"/etc/systemd/system/$UU_REBOOT_UNIT.service" <<'EOF2'
-# 由 v（server-harden） 生成：有待重启标记（/run/reboot-required）时才重启
+# 由 vkit 生成：有待重启标记（/run/reboot-required）时才重启
 # 正在进行的自动更新由 unattended-upgrades.service 关机时等待完成
 [Unit]
-Description=server-harden 更新后自动重启
+Description=vkit 更新后自动重启
 ConditionPathExists=/run/reboot-required
 
 [Service]
@@ -93,9 +93,9 @@ Type=oneshot
 ExecStart=/bin/systemctl reboot
 EOF2
     cat >"/etc/systemd/system/$UU_REBOOT_UNIT.timer" <<EOF2
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 [Unit]
-Description=server-harden 更新后自动重启（$rb）
+Description=vkit 更新后自动重启（$rb）
 
 [Timer]
 OnCalendar=*-*-* $rb:00
@@ -127,7 +127,7 @@ au_apply_alpine() {
   local at=$1 rb=$2
   cat >"$AU_SCRIPT" <<EOF2
 #!/bin/sh
-# 由 v（server-harden） 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
+# 由 vkit 生成：Alpine 自动更新（apk upgrade），日志 $AU_LOG
 #   $AU_SCRIPT          更新
 #   $AU_SCRIPT reboot   有待重启标记时重启
 LOG=$AU_LOG

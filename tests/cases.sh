@@ -41,6 +41,13 @@ eq "tpl_write：渲染失败不改原文件" "old" "$(<"$f")"
 tpl_write "$f" tpl_render t1 A=1 OPT= LAST=
 eq "tpl_write：正常写入" $'a=1\nb\n.' "$(cat "$f"; echo .)"
 
+for marker in '# 由 vkit 生成' '# 由 vkit 安装（3x-ui）' '# 由 v（server-harden） 生成'; do
+  printf '%s\n' "$marker" >"$f"
+  svc_managed_by_vkit "$f" && T "识别服务所有权标记 $marker" || F "识别服务所有权标记 $marker" "应识别为 vkit 管理"
+done
+printf '%s\n' 'Description=Run vkit from a custom service' >"$f"
+svc_managed_by_vkit "$f" && F "第三方服务不归 vkit 管理" "误认所有权" || T "第三方服务不归 vkit 管理"
+
 # ---------- 校验
 for v in 1.2.3.4 10.0.0.0/8 2001:db8::1 ::1; do valid_ip "$v" && T "valid_ip $v" || F "valid_ip $v" "应为合法"; done
 for v in example.com a.b.example.co; do valid_domain "$v" && T "valid_domain $v" || F "valid_domain $v" "应为合法"; done
@@ -62,6 +69,12 @@ for bad in "vless://x@1.2.3.4:1" "ss://garbage" "ss://bWV0aG9kOnB3@1.2.3.4:99999
 done
 
 # ---------- UFW 按监听端口同步
+eq "UFW 状态：IPv4 / IPv6 旧规则备注显示为 vkit" \
+  $'status numbered\n[ 1] 22/tcp ALLOW IN Anywhere # SSH (vkit)\n[ 2] 22/tcp (v6) ALLOW IN Anywhere (v6) # SSH (vkit)\n[ 3] 443 ALLOW IN Anywhere # HTTPS' \
+  "$(ufw() { printf '%s %s\n' "$1" "$2"; printf '%s\n' \
+    '[ 1] 22/tcp ALLOW IN Anywhere # SSH (server-harden)' \
+    '[ 2] 22/tcp (v6) ALLOW IN Anywhere (v6) # SSH (server-harden)' \
+    '[ 3] 443 ALLOW IN Anywhere # HTTPS'; }; ufw_show_status numbered)"
 ss_out='tcp   LISTEN 0      4096               *:443              *:*    users:(("xray-linux-amd6",pid=11,fd=3))
 tcp   LISTEN 0      511          0.0.0.0:80         0.0.0.0:*    users:(("nginx",pid=12,fd=6))
 tcp   LISTEN 0      511             [::]:80            [::]:*    users:(("nginx",pid=12,fd=7))
@@ -88,27 +101,27 @@ eq "ufw_parse_ss：去掉回环、链路本地、跳过的地址，同端口只�
     tcp 111 rpcbind tcp 3306 mariadbd)" \
   "$(ufw_parse_ss "10.144.0.1 1.1.1.1" <<<"$ss_out")"
 added="Added user rules (see 'ufw status' for running firewall):
-ufw allow 22/tcp comment 'SSH (server-harden)'
-ufw allow 80/tcp comment 'HTTP (server-harden)'
+ufw allow 22/tcp comment 'SSH (vkit)'
+ufw allow 80/tcp comment 'HTTP (vkit)'
 ufw allow 443
 ufw allow 8443/tcp
-ufw allow 30001/tcp comment 'Landing proxy (server-harden)'
+ufw allow 30001/tcp comment 'Landing proxy (vkit)'
 ufw allow 50000:50100/udp
-ufw allow from 203.0.113.0/24 to any port 7000 proto tcp comment 'Landing proxy (server-harden)'
+ufw allow from 203.0.113.0/24 to any port 7000 proto tcp comment 'Landing proxy (vkit)'
 ufw allow from 198.51.100.1 to any port 3306 proto tcp
 ufw limit 2222/tcp
 ufw deny 9999
-ufw allow in on easytier comment 'EasyTier (server-harden)'
+ufw allow in on easytier comment 'EasyTier (vkit)'
 ufw allow OpenSSH
 ufw route allow proto tcp from any to any port 8080
 ufw allow out 53
 ufw allow from 192.0.2.9
 ufw allow 1000,2000/tcp"
 eq "ufw_parse_rules：只取目标端口入站规则" \
-  "$(printf '%s\t%s\t%s\t%s\t%s\n' allow 22 tcp 'allow 22/tcp' 'SSH (server-harden)' allow 80 tcp 'allow 80/tcp' 'HTTP (server-harden)' \
-    allow 443 any 'allow 443' '' allow 8443 tcp 'allow 8443/tcp' '' allow 30001 tcp 'allow 30001/tcp' 'Landing proxy (server-harden)' \
+  "$(printf '%s\t%s\t%s\t%s\t%s\n' allow 22 tcp 'allow 22/tcp' 'SSH (vkit)' allow 80 tcp 'allow 80/tcp' 'HTTP (vkit)' \
+    allow 443 any 'allow 443' '' allow 8443 tcp 'allow 8443/tcp' '' allow 30001 tcp 'allow 30001/tcp' 'Landing proxy (vkit)' \
     allow 50000:50100 udp 'allow 50000:50100/udp' '' \
-    allow 7000 tcp 'allow from 203.0.113.0/24 to any port 7000 proto tcp' 'Landing proxy (server-harden)' \
+    allow 7000 tcp 'allow from 203.0.113.0/24 to any port 7000 proto tcp' 'Landing proxy (vkit)' \
     allow 3306 tcp 'allow from 198.51.100.1 to any port 3306 proto tcp' '' limit 2222 tcp 'limit 2222/tcp' '' \
     deny 9999 any 'deny 9999' '' allow 1000,2000 tcp 'allow 1000,2000/tcp' '')" \
   "$(ufw_parse_rules <<<"$added")"
@@ -116,7 +129,7 @@ ufw_parse_ss "10.144.0.1" <<<"$ss_out" >"$TEST_TMP/listen"
 ufw_parse_rules <<<"$added" >"$TEST_TMP/rules"
 eq "ufw_sync_plan：放行在用端口、删除无服务的放行规则" \
   "$(printf '%s\t%s\t%s\n' del 'allow 8443/tcp' '' del 'allow 50000:50100/udp' '' \
-    del 'allow from 203.0.113.0/24 to any port 7000 proto tcp' 'Landing proxy (server-harden)' del 'allow 1000,2000/tcp' '' \
+    del 'allow from 203.0.113.0/24 to any port 7000 proto tcp' 'Landing proxy (vkit)' del 'allow 1000,2000/tcp' '' \
     add 28443/tcp nginx add 2096/tcp x-ui add 30001/udp sing-box add 40004/udp sing-box add 51820/udp '?')" \
   "$(ufw_sync_plan "$TEST_TMP/listen" "$TEST_TMP/rules" "80 443 22" "40004 51820" 32768 60999 2096)"
 : >"$TEST_TMP/empty"
@@ -419,7 +432,7 @@ eq "bbr_tcp_mem 464M / 4KB 页" "14254 19005 23756" "$(bbr_tcp_mem 464 4096)"
 eq "bbr_bdp_buf 低 BDP 取下限 8MB" $((8 << 20)) "$(bbr_bdp_buf 100 50 4096)"
 eq "bbr_bdp_buf 1G×180ms → 64MB" $((64 << 20)) "$(bbr_bdp_buf 1000 180 4096)"
 eq "bbr_bdp_buf 受内存限制" $((16 << 20)) "$(bbr_bdp_buf 1000 180 256)"
-eq "bbr_conf basic" $'# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n.' "$(bbr_conf basic 1024; echo .)"
+eq "bbr_conf basic" $'# 由 vkit 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n.' "$(bbr_conf basic 1024; echo .)"
 out=$(bbr_conf auto 2048 500 160)
 [[ $out == *"# profile: auto 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
   T "bbr_conf auto 2G" || F "bbr_conf auto 2G" "$out"

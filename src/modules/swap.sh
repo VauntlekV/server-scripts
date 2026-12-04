@@ -98,7 +98,7 @@ swap_create() {  # MB
 # 小内存机器更依赖 swap 兜底，但仍尽量让进程留在内存里
 swap_set_swappiness() {
   local v=$1
-  printf '# 由 v（server-harden） 生成\nvm.swappiness = %s\nvm.vfs_cache_pressure = 50\n' "$v" >"$SWAP_SYSCTL"
+  printf '# 由 vkit 生成\nvm.swappiness = %s\nvm.vfs_cache_pressure = 50\n' "$v" >"$SWAP_SYSCTL"
   sysctl -p "$SWAP_SYSCTL" &>/dev/null && ok "vm.swappiness = $v"
   sysctl_persist
 }

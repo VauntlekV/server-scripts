@@ -1,5 +1,5 @@
 #!/bin/sh
-# 由 v（server-harden） 生成：下载 3x-ui 的规则库（面板「Use standard sources」同款：Loyalsoldier 的 geoip / geosite、
+# 由 vkit 生成：下载 3x-ui 的规则库（面板「Use standard sources」同款：Loyalsoldier 的 geoip / geosite、
 # chocolate4u 的 _IR 版（含恶意 / 钓鱼 / 挖矿列表）、runetfreedom 的 _RU 版）。
 # 开启拦截规则时跑一次（Xray 的 Geodata Auto-Update 只更新已存在的文件），之后由 Xray 每天自己更新；也可手动 --force。
 # 新文件先和现有规则库一起用 xray -test 校验当前配置，通过才替换并重启 x-ui；下载或校验失败保留旧文件。

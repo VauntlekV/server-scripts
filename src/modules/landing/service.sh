@@ -4,7 +4,7 @@
 ld_hop_on() { ((LD_HY)) && [[ -n $LD_HY_HOP ]]; }
 ld_hop_rules() {
   cat <<EOF
-# 由 v（server-harden） 生成：Hysteria2 端口跳跃 udp $LD_HY_HOP → $LD_HY_PORT
+# 由 vkit 生成：Hysteria2 端口跳跃 udp $LD_HY_HOP → $LD_HY_PORT
 table inet $LD_HOP_TABLE
 delete table inet $LD_HOP_TABLE
 table inet $LD_HOP_TABLE {

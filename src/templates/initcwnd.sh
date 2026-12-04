@@ -1,5 +1,5 @@
 #!/bin/sh
-# 由 v（server-harden） 生成：给默认路由设置初始拥塞窗口 / 初始接收窗口（initcwnd / initrwnd）
+# 由 vkit 生成：给默认路由设置初始拥塞窗口 / 初始接收窗口（initcwnd / initrwnd）
 # 用法：server-harden-initcwnd [窗口]；窗口为 0 时去掉设置（恢复内核默认 10）。开机或 networkd 重启由服务调用。
 W=${1:-@@WIN@@}
 # 开机或 systemd-networkd 重启时等接口路由落盘，避免刚设完就被异步覆盖（手动传参调用时不等）

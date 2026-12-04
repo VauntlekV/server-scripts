@@ -59,7 +59,7 @@ et_norm_peer() {
 
 et_toml() {
   local p l
-  echo "# 由 v（server-harden） 生成，请用菜单修改（手改会被覆盖）"
+  echo "# 由 vkit 生成，请用菜单修改（手改会被覆盖）"
   printf 'hostname = "%s"\ninstance_name = "default"\n' "$(hostname -s)"
   if [[ $ET_ROLE == relay ]]; then echo 'dhcp = false'
   elif [[ $ET_IP == dhcp ]]; then echo 'dhcp = true'
@@ -116,8 +116,8 @@ et_apply() {
 et_fw_open() {
   local p=$1
   if ufw_active; then
-    ufw allow "$p/tcp" comment 'EasyTier (server-harden)' >/dev/null &&
-      ufw allow "$p/udp" comment 'EasyTier (server-harden)' >/dev/null && ok "UFW 已放行 $p/tcp、$p/udp"
+    ufw allow "$p/tcp" comment 'EasyTier (vkit)' >/dev/null &&
+      ufw allow "$p/udp" comment 'EasyTier (vkit)' >/dev/null && ok "UFW 已放行 $p/tcp、$p/udp"
   elif firewalld_active; then
     firewall-cmd -q --permanent --add-port="$p/tcp" --add-port="$p/udp" && firewall-cmd -q --reload &&
       ok "firewalld 已放行 $p/tcp、$p/udp"
@@ -145,7 +145,7 @@ et_fw_trusted() {
 
 et_fw_trust() {
   if ufw_active; then
-    ufw allow in on "$ET_DEV" comment 'EasyTier (server-harden)' >/dev/null && ok "UFW 已信任网卡 $ET_DEV"
+    ufw allow in on "$ET_DEV" comment 'EasyTier (vkit)' >/dev/null && ok "UFW 已信任网卡 $ET_DEV"
   elif firewalld_active; then
     firewall-cmd -q --permanent --zone=trusted --add-interface="$ET_DEV" && firewall-cmd -q --reload &&
       ok "firewalld 已信任网卡 $ET_DEV"
@@ -216,7 +216,7 @@ et_install() {
 et_configure() {
   title "EasyTier 配置"
   et_installed || { err "EasyTier 未安装，请先选 1"; return 1; }
-  if [[ -f $ET_UNIT_FILE ]] && ! grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
+  if [[ -f $ET_UNIT_FILE ]] && ! svc_managed_by_vkit "$ET_UNIT_FILE"; then
     err "已有别的 EasyTier 服务，请先移除"; return 1
   fi
   et_load
@@ -356,7 +356,7 @@ et_uninstall() {
   et_installed || [[ -f $ET_UNIT_FILE ]] || { info "未安装"; return 0; }
   confirm "删除 EasyTier 及其配置、防火墙规则？" N || return
   et_load
-  if [[ -f $ET_UNIT_FILE ]] && grep -F 'server-harden' "$ET_UNIT_FILE" >/dev/null; then
+  if [[ -f $ET_UNIT_FILE ]] && svc_managed_by_vkit "$ET_UNIT_FILE"; then
     svc_disable_now "$ET_UNIT"
     rm -f "$ET_UNIT_FILE" "/var/log/$ET_UNIT.log"
     svc_daemon_reload

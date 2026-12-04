@@ -33,7 +33,7 @@ jd_show() {
 jd_apply() {
   mkdir -p "${JD_DROPIN%/*}"
   cat >"$JD_DROPIN" <<CONF
-# 由 v（server-harden） 生成：限制 journald 占用（按硬盘大小自动设定），删除本文件即恢复默认
+# 由 vkit 生成：限制 journald 占用（按硬盘大小自动设定），删除本文件即恢复默认
 [Journal]
 SystemMaxUse=${1}M
 RuntimeMaxUse=$(($1 < 100 ? $1 : 100))M

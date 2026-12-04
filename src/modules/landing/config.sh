@@ -95,7 +95,7 @@ ld_tune_desc() {
 ld_udp_buf() {
   rm -f "$LD_SYSCTL_OLD"
   if ((LD_HY)) && (($(mem_mb) >= 256)); then
-    printf '# 由 v（server-harden） 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
+    printf '# 由 vkit 生成：Hysteria2（QUIC）UDP 缓冲\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n' >"$LD_SYSCTL"
     sysctl -p "$LD_SYSCTL" &>/dev/null
     sysctl_persist
   elif [[ -f $LD_SYSCTL ]]; then

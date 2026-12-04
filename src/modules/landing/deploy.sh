@@ -215,7 +215,7 @@ ld_deploy() {
     warn "发现旧版 nat-node.sh 节点"
     confirm "迁移它（密钥不变）？" Y && { ld_import_natnode; return; }
   fi
-  if [[ -f $LD_UNIT_FILE ]] && ! grep -F 'server-harden' "$LD_UNIT_FILE" >/dev/null; then
+  if [[ -f $LD_UNIT_FILE ]] && ! svc_managed_by_vkit "$LD_UNIT_FILE"; then
     err "$LD_UNIT_FILE 不是本脚本创建的"; return 1
   fi
   ld_load

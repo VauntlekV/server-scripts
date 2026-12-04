@@ -344,7 +344,7 @@ ri_write_extra_files() {
   mkdir -p "$s"
   [[ -n $KEYS ]] && printf '%s\n' "$KEYS" >"$s/authorized_keys"
   {
-    echo "# 由 reinstall-debian13.sh 生成，与 v（server-harden）共用此文件"
+    echo "# 由 reinstall-debian13.sh 生成，与 vkit共用此文件"
     echo "Port $SSH_PORT"
     if [[ $PW_AUTH == no ]]; then
       echo "PermitRootLogin prohibit-password"
@@ -355,7 +355,7 @@ ri_write_extra_files() {
     fi
     echo "KbdInteractiveAuthentication no"
   } >"$s/sshd.conf"
-  ((BBR)) && printf '# 由 v（server-harden） 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
+  ((BBR)) && printf '# 由 vkit 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >"$s/bbr.conf"
   if [[ -n $ADDR6 ]]; then
     {
       printf '\niface @IFACE@ inet6 static\n    address %s\n' "$ADDR6"

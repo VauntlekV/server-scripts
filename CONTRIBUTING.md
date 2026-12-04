@@ -55,7 +55,7 @@ PR 要通过 GitHub Actions 的 `test` 才能合并；main 不能强推、不能
 - **模板**：`src/templates/` 中的文件原样嵌入脚本，占位符写作 `@@NAME@@`，由 `tpl_render` 填充。
   修改服务文件模板后，确认 `tests/golden/` 的差异符合预期，再执行 `tests/render-units.sh dist/v-core.sh tests/golden` 更新。
 - **新模块**：在 `src/modules/` 新建文件，常量放在文件开头，并加入 `build.sh` 的 `FILES`；函数使用模块前缀（`ld_`、`xui_` 等）。
-- 写到服务器上的文件名、服务名和注释标记中的 `server-harden` 用于识别已部署内容，不要修改。
+- 界面和说明性注释统一使用 vkit。已有文件名、服务名和用于识别配置的标记沿用原名，以兼容已部署的内容。
 - **启动器**：改了 `src/launcher.sh` 的行为就把 `LAUNCHER_VER`（`src/core/header.sh`）和启动器里的版本标记一起 +1，已装的启动器才会被换掉。
   换发布密钥不用改版本号：内置公钥变了，启动器也会被换掉。
 - **文档**：新功能往服务器上写文件 / 服务，或要连接新的外部地址，同步更新 `docs/footprint.md`、`docs/network.md`。

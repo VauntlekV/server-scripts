@@ -45,7 +45,7 @@ gai_unset_v4_first() {
 }
 
 v6_disable() {
-  printf '# 由 v（server-harden） 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
+  printf '# 由 vkit 生成\nnet.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\nnet.ipv6.conf.lo.disable_ipv6 = 0\n' >"$IPV6_FILE"
   sysctl -p "$IPV6_FILE" &>/dev/null
   sysctl_persist
 }

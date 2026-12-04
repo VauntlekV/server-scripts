@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 name="easytier"
-description="EasyTier (server-harden)"
+description="EasyTier (vkit)"
 command="/usr/local/bin/easytier-core"
 command_args="-c /etc/easytier/config.toml --rpc-portal 127.0.0.1:15888"
 directory="/etc/easytier"

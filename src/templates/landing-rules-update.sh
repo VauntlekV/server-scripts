@@ -1,5 +1,5 @@
 #!/bin/sh
-# 由 v（server-harden） 生成：每天更新分流规则集（geosite / geoip），有变化才校验并重启 sing-box
+# 由 vkit 生成：每天更新分流规则集（geosite / geoip），有变化才校验并重启 sing-box
 # 只更新 @@RULES@@ 里已有的文件；下载失败的保留旧文件；新配置校验不过则全部恢复
 set -u
 rules=@@RULES@@

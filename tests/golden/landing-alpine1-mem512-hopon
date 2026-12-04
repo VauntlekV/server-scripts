@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
-# 由 v（server-harden） 生成
+# 由 vkit 生成
 name="landing"
-description="Landing / direct proxy sing-box (server-harden)"
+description="Landing / direct proxy sing-box (vkit)"
 command="/usr/local/bin/sing-box-landing"
 command_args="run -c /etc/landing/config.json"
 command_user="landing:landing"

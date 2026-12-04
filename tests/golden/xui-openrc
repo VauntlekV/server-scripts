@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
-# 由 v（server-harden） 安装（3x-ui）
+# 由 vkit 安装（3x-ui）
 name="x-ui"
-description="3x-ui panel (server-harden)"
+description="3x-ui panel (vkit)"
 command="/usr/local/x-ui/x-ui"
 directory="/usr/local/x-ui"
 supervisor=supervise-daemon
