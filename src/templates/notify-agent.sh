@@ -1491,7 +1491,10 @@ al_list() {
 # 用户名只当 awk 字符串比较，不进 shell；仍拒绝空白、引号、反斜杠等
 al_user_ok() { [[ $1 =~ ^[^[:space:][:cntrl:]\\\"\'\`\$\;\|\&\<\>]{1,64}$ ]]; }
 
-xr_inspect() { xr_inspect_raw "$@" 2>/dev/null | dg_clean; }
+xr_inspect() {
+  xr_inspect_raw "$@" 2>/dev/null | dg_clean
+  return "${PIPESTATUS[0]}"
+}
 xr_inspect_raw() {
   local u=$1 a=$2 b=$3 log=${TG_XR_LOG:-} f sa sb data
   [[ -n $log ]] || log=/var/log/x-ui/access.log
@@ -1509,7 +1512,7 @@ xr_inspect_raw() {
         $2 / 1e9, $3 / 1e9, ($4 > 0 ? sprintf("，限额 %.0f GB", $4 / 1e9) : ""), ($6 > 0 ? sprintf("，%d 分钟前在线", (now - $6 / 1000) / 60) : "") }'
   fi
   echo "滥用监控阈值（每 5 分钟）：单目标端口 ${TG_XR_VPORTS:-20}，单端口主机 ${TG_XR_SWEEP:-50}，单目标连接 ${TG_XR_BRUTE:-200}，目标 IP ${TG_XR_DST:-300}，端口 ${TG_XR_PORTS:-100}，拦截 ${TG_XR_BLOCK:-20}，来源网段 ${TG_XR_SRC:-4}；不监控的目标：${TG_XR_TRUST:-无}"
-  [[ -r $log ]] || { echo "访问日志不存在"; return 0; }
+  [[ -r $log ]] || { echo "访问日志不存在"; return 1; }
   data=$({ for f in "$log.1" "$log"; do [[ -r $f ]] && tail -n "$DG_LINES" "$f"; done
            systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null && xr_sb_src "$a"; } |
     awk -v s="$sa" -v t="$sb" -v u="$u" "$XR_AWK"'
