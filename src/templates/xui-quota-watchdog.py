@@ -127,6 +127,7 @@ def parse_ips(raw_json, email):
 def kill_ip_on_ports(ip, ports):
     ip_obj = ipaddress.ip_address(ip)
     dst_exprs = [f"[{ip}]"] if ip_obj.version == 6 else [ip, f"[::ffff:{ip}]"]
+    complete = True
     killed = 0
     for port in ports:
         for dst_expr in dst_exprs:
@@ -140,13 +141,15 @@ def kill_ip_on_ports(ip, ports):
                 p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             except (OSError, subprocess.TimeoutExpired) as e:
                 print(f"[error] ss port={port}: {type(e).__name__}", flush=True)
+                complete = False
                 continue
             if p.returncode != 0:
                 print(f"[error] ss rc={p.returncode} port={port}", flush=True)
+                complete = False
                 continue
             if p.stdout.strip():
                 killed += len([ln for ln in p.stdout.splitlines() if ln.strip()])
-    return killed
+    return killed, complete
 
 
 def fmt_mb(b):
@@ -161,40 +164,32 @@ def query_disabled_clients(cur):
     inb_cols = {r[1] for r in cur.execute("PRAGMA table_info(inbounds)").fetchall()}
     local_node = "AND (i.node_id IS NULL OR i.node_id = 0)" if "node_id" in inb_cols else ""
 
+    global_check = ""
+    params = ()
+    if "client_global_traffics" in tables:
+        global_check = """OR EXISTS (SELECT 1 FROM client_global_traffics g
+            WHERE g.email = t.email AND g.updated_at >= ? AND g.up + g.down >= t.total)"""
+        params = (int(time.time() * 1000) - 86400000,)
+
     if {"clients", "client_inbounds", "inbounds"}.issubset(tables):
-        cur.execute(f"""
-            SELECT c.email, c.total_gb,
-                   GROUP_CONCAT(DISTINCT i.port) AS ports,
-                   COALESCE((SELECT SUM(t.up + t.down) FROM client_traffics t WHERE t.email = c.email), 0) AS used
-            FROM clients c
-            JOIN client_inbounds ci ON ci.client_id = c.id
-            JOIN inbounds i ON i.id = ci.inbound_id
-            WHERE c.enable = 0
-              AND c.total_gb > 0
-              AND i.enable = 1
-              {local_node}
-              AND i.port > 0
-            GROUP BY c.email
-        """)
-        return cur.fetchall()
+        joins = """JOIN clients c ON c.email = t.email
+                   JOIN client_inbounds ci ON ci.client_id = c.id
+                   JOIN inbounds i ON i.id = ci.inbound_id"""
+        disabled = "c.enable = 0"
+    elif {"client_traffics", "inbounds"}.issubset(tables):
+        joins = "JOIN inbounds i ON i.id = t.inbound_id"
+        disabled = "t.enable = 0"
+    else:
+        return []
 
-    if {"client_traffics", "inbounds"}.issubset(tables):
-        cur.execute(f"""
-            SELECT t.email, MAX(t.total) AS total_gb,
-                   GROUP_CONCAT(DISTINCT i.port) AS ports,
-                   COALESCE(SUM(t.up + t.down), 0) AS used
-            FROM client_traffics t
-            JOIN inbounds i ON i.id = t.inbound_id
-            WHERE t.enable = 0
-              AND t.total > 0
-              AND i.enable = 1
-              {local_node}
-              AND i.port > 0
-            GROUP BY t.email
-        """)
-        return cur.fetchall()
-
-    return []
+    cur.execute(f"""
+        SELECT t.email, t.total, GROUP_CONCAT(DISTINCT i.port), t.up + t.down
+        FROM client_traffics t {joins}
+        WHERE {disabled} AND t.total > 0 AND (t.up + t.down >= t.total {global_check})
+          AND i.enable = 1 AND i.port > 0 {local_node}
+        GROUP BY t.email
+    """, params)
+    return cur.fetchall()
 
 
 def run():
@@ -234,11 +229,13 @@ def run():
 
         if not ips:
             continue
-        total_killed = sum(kill_ip_on_ports(ip, ports) for ip in ips)
-        if total_killed > 0:
+        results = [kill_ip_on_ports(ip, ports) for ip in ips]
+        total_killed = sum(count for count, _ in results)
+        if total_killed > 0 and all(complete for _, complete in results):
             handled.add(email)
             state["handled"] = sorted(handled)
             save_state(state)
+        if total_killed > 0:
             ports_lbl = ",".join(str(p) for p in ports)
             print(
                 f"[kick] email={email} ports={ports_lbl} used={fmt_mb(used)}/{fmt_mb(total_gb)} killed={total_killed}",

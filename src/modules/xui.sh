@@ -901,10 +901,30 @@ EOF
 xui_wd_enable() {
   command -v python3 &>/dev/null || pkg_install python3 || return 1
   command -v ss &>/dev/null || pkg_install iproute2 || return 1
-  ss -H -t -K state established src :1 dst 127.0.0.255 &>/dev/null || {
-    err "当前内核不支持 ss -K（需 CONFIG_INET_DIAG_DESTROY）"
+  if ! python3 - <<'PYPROBE'
+import socket
+import subprocess
+
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    with socket.create_connection(listener.getsockname()) as client, listener.accept()[0] as peer:
+        subprocess.run(["ss", "-H", "-4", "-t", "-K", "state", "established",
+                        "src", "127.0.0.1", "sport", "=", str(peer.getsockname()[1]),
+                        "dst", "127.0.0.1", "dport", "=", str(client.getsockname()[1])],
+                       check=True, stdout=subprocess.DEVNULL, timeout=5)
+        client.settimeout(1)
+        try:
+            client.recv(1)
+        except ConnectionResetError:
+            pass
+        else:
+            raise SystemExit(1)
+PYPROBE
+  then
+    err "ss -K 未能截断临时回环连接，请检查内核支持和权限"
     return 1
-  }
+  fi
   tpl_write "$XUI_WD_BIN" tpl_render xui_quota_watchdog XUI_DB="$XUI_DB" NOTIFY_CONF="$NOTIFY_CONF" || return 1
   chmod 755 "$XUI_WD_BIN"
   if has_systemd; then

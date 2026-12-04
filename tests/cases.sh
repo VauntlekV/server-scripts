@@ -553,12 +553,12 @@ if command -v python3 >/dev/null && command -v sqlite3 >/dev/null; then
     CREATE TABLE inbounds(id INT, enable INT, port INT, node_id INT);
     CREATE TABLE clients(id INT, email TEXT, enable INT, total_gb INT);
     CREATE TABLE client_inbounds(client_id INT, inbound_id INT);
-    CREATE TABLE client_traffics(email TEXT, up INT, down INT);
+    CREATE TABLE client_traffics(email TEXT, up INT, down INT, total INT);
     CREATE TABLE inbound_client_ips(client_email TEXT, ips TEXT);
     INSERT INTO inbounds VALUES (1,1,443,0),(2,1,8443,2);
     INSERT INTO clients VALUES (1,'over',0,1073741824),(2,'ok',1,1073741824);
     INSERT INTO client_inbounds VALUES (1,1),(1,2),(2,1);
-    INSERT INTO client_traffics VALUES ('over',500000000,600000000);
+    INSERT INTO client_traffics VALUES ('over',500000000,600000000,1073741824);
     INSERT INTO inbound_client_ips VALUES ('over','[\"1.2.3.4\"]');
   "
   out1=$(PATH=$wd/fake:$PATH XUI_WATCHDOG_STATE=$wd/state.json XUI_WATCHDOG_LOCK=$wd/lock XUI_WATCHDOG_ALERT_DIR=$wd/alerts python3 "$wd/wd.py")
@@ -572,11 +572,30 @@ if command -v python3 >/dev/null && command -v sqlite3 >/dev/null; then
     CREATE TABLE client_traffics(inbound_id INT, email TEXT, enable INT, total INT, up INT, down INT);
     CREATE TABLE inbound_client_ips(client_email TEXT, ips TEXT);
     INSERT INTO inbounds VALUES (1,1,443);
-    INSERT INTO client_traffics VALUES (1,'legacy',0,1073741824,1048576,2097152);
+    INSERT INTO client_traffics VALUES (1,'legacy',0,3145728,1048576,2097152);
     INSERT INTO inbound_client_ips VALUES ('legacy','[{\"ip\":\"2001:db8::1\"}]');
   "
   out3=$(PATH=$wd/fake:$PATH XUI_WATCHDOG_STATE=$wd/state2.json XUI_WATCHDOG_LOCK=$wd/lock2 XUI_WATCHDOG_ALERT_DIR=$wd/alerts2 python3 "$wd/wd2.py")
   eq "3x-ui 看门狗：兼容旧 schema 与 IPv6 截断" "1" "$(grep -c '\[kick\] email=legacy ports=443 ' <<<"$out3")"
+  sqlite3 "$wd/v3.db" "
+    UPDATE client_traffics SET up=0;
+    CREATE TABLE client_global_traffics(email TEXT, up INT, down INT, updated_at INT);
+    INSERT INTO client_global_traffics VALUES ('over',1073741824,0,0);
+  "
+  wd_check() {
+    PATH=$wd/fake:$PATH XUI_WATCHDOG_STATE=$wd/state.json XUI_WATCHDOG_LOCK=$wd/lock XUI_WATCHDOG_ALERT_DIR=$wd/alerts python3 "$wd/wd.py"
+  }
+  : >"$wd/ss.log"
+  wd_check
+  eq "未超额且跨面板计数已过期：不截断" "0" "$(wc -l <"$wd/ss.log")"
+  sqlite3 "$wd/v3.db" "UPDATE client_global_traffics SET updated_at=strftime('%s','now')*1000;"
+  sed -i '2i case "$*" in *::ffff:*) exit 1;; esac' "$wd/fake/ss"
+  wd_check >/dev/null
+  eq "跨面板超额、部分截断失败：保留下轮重试" "1|[]" "$(wc -l <"$wd/ss.log")|$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["handled"])' "$wd/state.json")"
+  sed -i '2d' "$wd/fake/ss"
+  out4=$(wd_check)
+  eq "下一轮重试成功" "1" "$(grep -c '\[kick\] email=over' <<<"$out4")"
+
 fi
 
 # ---------- 定时任务按系统时区
