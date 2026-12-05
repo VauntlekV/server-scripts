@@ -73,6 +73,11 @@ echo "函数用例"
 # （值用 printf %q 转义，仓库路径带空格也没问题；改写是否生效由 tests/cases.sh 开头再检查一遍）
 sed -e "s#^readonly STATE_DIR=.*#readonly STATE_DIR=$(printf %q "$TMP/state")#" \
     -e "s#^readonly LD_DIR=.*#readonly LD_DIR=$(printf %q "$TMP/landing")#" \
+    -e "s#^readonly BBR_FILE=.*#readonly BBR_FILE=$(printf %q "$TMP/bbr.conf")#" \
+    -e "s#^readonly CWND_SCRIPT=.*#readonly CWND_SCRIPT=$(printf %q "$TMP/initcwnd")#" \
+    -e "s#^readonly CWND_UNIT_FILE=.*#readonly CWND_UNIT_FILE=$(printf %q "$TMP/initcwnd.service")#" \
+    -e "s#^readonly CWND_LOCALD=.*#readonly CWND_LOCALD=$(printf %q "$TMP/local.d/initcwnd.start")#" \
+    -e "s#^readonly CWND_NETWORKD_DIR=.*#readonly CWND_NETWORKD_DIR=$(printf %q "$TMP/networkd")#" \
     -e "s#^readonly SSHD_CONFIG=.*#readonly SSHD_CONFIG=$(printf %q "$TMP/ssh/sshd_config")#" \
     -e "s#^readonly SSHD_DIR=.*#readonly SSHD_DIR=$(printf %q "$TMP/ssh/sshd_config.d")#" \
     -e "s#^readonly LD_BIN=.*#readonly LD_BIN=$(printf %q "${SB:-/nonexistent/sing-box}")#" dist/v-core.sh >"$TMP/lib.sh"

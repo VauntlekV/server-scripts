@@ -37,7 +37,7 @@ vkit 沿用已有的文件名、服务名和配置标记，以兼容旧版部署
 
 | 功能 | 写入 | 撤销 |
 |---|---|---|
-| 16 BBR | `/etc/sysctl.d/91-server-harden-bbr.conf`；initcwnd 调优 `/usr/local/sbin/server-harden-initcwnd` + `server-harden-initcwnd.service`（Alpine：`/etc/local.d/server-harden-initcwnd.start`）；原值备份在 `/root/.server-harden/bbr.orig`。BBRv3 另装 XanMod 内核和 `/etc/apt/sources.list.d/xanmod-server-harden.list`、`/etc/apt/keyrings/xanmod-server-harden.asc` | 菜单 16 →「恢复默认」「卸载 BBRv3 内核」 |
+| 16 BBR | `/etc/sysctl.d/91-server-harden-bbr.conf`；initcwnd 调优 `/usr/local/sbin/server-harden-initcwnd` + `server-harden-initcwnd.service`（Alpine：`/etc/local.d/server-harden-initcwnd.start`）。systemd-networkd 255+ 管理的 DHCPv4 默认路由另写 `/etc/systemd/network/<名称>.network.d/50-server-harden-initcwnd.conf`，由 networkd 下次启动时读取。原值备份在 `/root/.server-harden/bbr.orig`。BBRv3 另装 XanMod 内核和 `/etc/apt/sources.list.d/xanmod-server-harden.list`、`/etc/apt/keyrings/xanmod-server-harden.asc` | 菜单 16 →「恢复默认」「卸载 BBRv3 内核」 |
 | 17 IPv4 / IPv6 | IPv4 优先：`/etc/gai.conf` 里一段 `BEGIN server-harden IPv4-first`；禁用 IPv6：`/etc/sysctl.d/92-server-harden-ipv6.conf` | 菜单 17 →「恢复默认优先级」「启用 IPv6」 |
 | 18 EasyTier | `/usr/local/bin/easytier-core`、`easytier-cli`；`/etc/easytier/`；`easytier.service`（Alpine：`/etc/init.d/easytier`） | 菜单 18 →「卸载」 |
 | 19 3x-ui | `/usr/local/x-ui/`、`/etc/x-ui/`、`x-ui.service`；伪装站 / 订阅用的 nginx 配置 `server-harden-xui.conf`、`99-server-harden-xui-stream.conf` 和 `/etc/nginx/server-harden.d/`，停用 nginx 默认站点；Let's Encrypt 证书；访问日志 `/var/log/x-ui/` | 菜单 19 →「卸载」，数据库、证书、伪装站、防火墙端口逐项确认 |

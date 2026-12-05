@@ -11,6 +11,12 @@ if [[ -z ${TEST_TMP:-} || $LD_DIR != "$TEST_TMP"/* || $STATE_DIR != "$TEST_TMP"/
   printf 'FAIL\t测试路径没有改写到临时目录（LD_DIR=%s STATE_DIR=%s），已中止\t\n' "$LD_DIR" "$STATE_DIR"
   exit 1
 fi
+for path in "$BBR_FILE" "$CWND_SCRIPT" "$CWND_UNIT_FILE" "$CWND_LOCALD" "$CWND_NETWORKD_DIR"; do
+  if [[ $path != "$TEST_TMP"/* ]]; then
+    printf 'FAIL\tBBR 测试路径没有改写到临时目录（%s），已中止\t\n' "$path"
+    exit 1
+  fi
+done
 
 T() { printf 'PASS\t%s\t\n' "$1"; }
 F() { printf 'FAIL\t%s\t%s\n' "$1" "${2//$'\n'/\\n}"; }
@@ -423,18 +429,44 @@ printf 'newer\n' >"$upd/src/geosite-netflix.srs"; touch "$upd/fail"
 sh "$upd/run.sh" &>/dev/null
 eq "规则更新：校验失败恢复旧文件、不重启" "new|" "$(cat "$upd/rules/geosite-netflix.srs")|$([[ -f $upd/restarted ]] && echo 1)"
 
-# ---------- BBR 方案
+# ---------- sysctl / BBR 方案
+(
+  sysctl() { printf '%s\n' "$*" >>"$TEST_TMP/sysctl.calls"; [[ $2 != kernel.hostname=* ]]; }
+  out=$(sysctl_write "$BBR_FILE" 2>&1 <<'EOF'
+# 由 vkit 生成
+# profile: basic
+  # kernel.hostname = 注释保留
+kernel.ostype = Linux  test
+  kernel.hostname  =  vkit-test
+net.vkit_missing.fake = 1
+EOF
+  )
+  eq "sysctl 只试写存在的活动键，且值去除外部空白" $'-qw kernel.ostype=Linux  test\n-qw kernel.hostname=vkit-test' "$(<"$TEST_TMP/sysctl.calls")"
+  eq "sysctl 保留原注释并注释拒绝项" \
+    $'# 由 vkit 生成\n# profile: basic\n  # kernel.hostname = 注释保留\nkernel.ostype = Linux  test\n# vkit 跳过（内核拒绝）:   kernel.hostname  =  vkit-test\n# vkit 跳过（内核拒绝）: net.vkit_missing.fake = 1' "$(<"$BBR_FILE")"
+  [[ $out == *"内核拒绝 kernel.hostname = vkit-test"* && $out == *"内核拒绝 net.vkit_missing.fake = 1"* ]] &&
+    T "sysctl 逐项提示内核拒绝" || F "sysctl 逐项提示内核拒绝" "$out"
+  eq "sysctl 过滤后保留 BBR 方案标记" basic "$(bbr_profile)"
+  mv() { return 1; }
+  before=$(<"$BBR_FILE")
+  if sysctl_write "$BBR_FILE" <<<'# new'; then F "sysctl 落盘失败保留原文件" "应失败"
+  else eq "sysctl 落盘失败保留原文件" "$before" "$(<"$BBR_FILE")"; fi
+  compgen -G "$BBR_FILE.*" >/dev/null && F "sysctl 落盘失败清理临时文件" "临时文件残留" || T "sysctl 落盘失败清理临时文件"
+  rm -f "$BBR_FILE"
+)
 eq "bbr_buf_cap 小内存" $((16 << 20)) "$(bbr_buf_cap 256)"
 eq "bbr_buf_cap 512M 套餐（实测 464M）" $((32 << 20)) "$(bbr_buf_cap 464)"
 eq "bbr_buf_cap 2G 套餐（实测 1950M）" $((64 << 20)) "$(bbr_buf_cap 1950)"
-eq "bbr_buf_cap 4G" $((64 << 20)) "$(bbr_buf_cap 4096)"
+eq "bbr_buf_cap 4G" $((128 << 20)) "$(bbr_buf_cap 4096)"
 eq "bbr_tcp_mem 464M / 4KB 页" "14254 19005 23756" "$(bbr_tcp_mem 464 4096)"
 eq "bbr_bdp_buf 低 BDP 取下限 8MB" $((8 << 20)) "$(bbr_bdp_buf 100 50 4096)"
 eq "bbr_bdp_buf 1G×180ms → 64MB" $((64 << 20)) "$(bbr_bdp_buf 1000 180 4096)"
+eq "bbr_bdp_buf 2MiB 余量跨过 8MiB 边界" $((16 << 20)) "$(bbr_bdp_buf 300 100 4096)"
+eq "bbr_bdp_buf 2G×150ms 在 4G 机上可到 128MiB" $((128 << 20)) "$(bbr_bdp_buf 2000 150 4096)"
 eq "bbr_bdp_buf 受内存限制" $((16 << 20)) "$(bbr_bdp_buf 1000 180 256)"
 eq "bbr_conf basic" $'# 由 vkit 生成\n# profile: basic\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n.' "$(bbr_conf basic 1024; echo .)"
 out=$(bbr_conf auto 2048 500 160)
-[[ $out == *"# profile: auto 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out == *"tcp_notsent_lowat = 131072"* ]] &&
+[[ $out == *"# profile: auto 500Mbps/160ms"* && $out == *"tcp_rmem = 4096 131072 $((32 << 20))"* && $out == *"tcp_mem = "* && $out != *tcp_notsent_lowat* ]] &&
   T "bbr_conf auto 2G" || F "bbr_conf auto 2G" "$out"
 bbr_conf nope 1024 >/dev/null && F "bbr_conf 未知方案" "应失败" || T "bbr_conf 未知方案"
 for p in basic auto landing; do
@@ -443,6 +475,53 @@ for p in basic auto landing; do
   [[ -z $bad ]] && T "bbr_conf $p 的参数都在 BBR_KEYS（可还原）" || F "bbr_conf $p 的参数都在 BBR_KEYS" "$bad"
 done
 eq "bbr_profile_name 兼容旧方案" "定制 500Mbps/160ms" "$(bbr_profile_name "custom 500Mbps/160ms")"
+(
+  mq=$'qdisc ingress ffff: parent ffff:fff1\nqdisc mq 0: root\nqdisc fq_codel 0: parent :a\nqdisc pfifo_fast 0: parent 0:b'
+  tc_tree=$mq
+  bbr_default_devs() { printf 'eth0\n'; }
+  sysctl() { case "$*" in '-n net.core.default_qdisc') echo fq_codel ;; *) return 1 ;; esac; }
+  tc() {
+    case "$*" in
+      'qdisc show dev eth0') printf '%s\n' "$tc_tree" ;;
+      'qdisc replace dev eth0 root handle 1: mq')
+        printf '%s\n' "$*"
+        tc_tree=${tc_tree/0: root/1: root}; tc_tree=${tc_tree/parent :a/parent 1:a}; tc_tree=${tc_tree/parent 0:b/parent 1:b} ;;
+      'qdisc del dev eth0 root') printf '%s\n' "$*"; tc_tree=$mq ;;
+      *) printf '%s\n' "$*" ;;
+    esac
+  }
+  eq "BBR 识别 mq 混合叶子，忽略 ingress" mq/mixed "$(bbr_qdisc_now)"
+  expected=$'qdisc replace dev eth0 root handle 1: mq\nqdisc replace dev eth0 parent 1:a fq\nqdisc replace dev eth0 parent 1:b fq'
+  eq "BBR 为默认 mq 赋句柄并替换叶子" "$expected" "$(bbr_qdisc_apply fq)"
+  bbr_save_orig
+  eq "BBR 原值记录不同叶子类型" $'# qdisc: eth0 a fq_codel\n# qdisc: eth0 b pfifo_fast\nnet.core.default_qdisc = fq_codel' "$(<"$BBR_ORIG")"
+  tc_tree=$'qdisc mq a1: root\nqdisc fq 0: parent a1:a\nqdisc fq 0: parent a1:b\nqdisc ingress ffff: parent ffff:fff1'
+  eq "BBR 识别已有句柄的 mq/fq" mq/fq "$(bbr_qdisc_now)"
+  eq "BBR 恢复 mq 各叶子原类型" $'qdisc replace dev eth0 parent a1:a fq_codel\nqdisc replace dev eth0 parent a1:b pfifo_fast' "$(bbr_restore_orig)"
+  printf 'net.core.default_qdisc = fq_codel\n' >"$BBR_ORIG"
+  eq "BBR 兼容没有叶子记录的旧原值" $'qdisc replace dev eth0 parent a1:a fq_codel\nqdisc replace dev eth0 parent a1:b fq_codel' "$(bbr_restore_orig)"
+  tc_tree='qdisc fq 8001: root'
+  eq "BBR 删除旧根后保留内核补回的 mq" $'qdisc del dev eth0 root\n'"$expected" "$(bbr_qdisc_apply fq)"
+  tc_tree='qdisc fq_codel 0: root'
+  eq "BBR 普通单队列替换根" 'qdisc replace dev eth0 root fq' "$(bbr_qdisc_apply fq)"
+  rm -f "$BBR_ORIG"
+)
+(
+  printf 'net.ipv4.tcp_notsent_lowat = 131072\n' >"$BBR_FILE"
+  sysctl() {
+    case "$*" in
+      '-n net.ipv4.tcp_notsent_lowat') echo 131072 ;;
+      '-qw net.ipv4.tcp_notsent_lowat=4294967295') touch "$TEST_TMP/lowat-reset" ;;
+      *) return 1 ;;
+    esac
+  }
+  bbr_qdisc_apply() { :; }
+  bbr_restore_orig
+  [[ -e $TEST_TMP/lowat-reset ]] && T "BBR 无旧备份时还原发送队列阈值" || F "BBR 无旧备份时还原发送队列阈值" "未还原"
+  bbr_save_orig
+  eq "BBR 升级旧方案时保留待还原的发送队列阈值" 'net.ipv4.tcp_notsent_lowat = 4294967295' "$(<"$BBR_ORIG")"
+  rm -f "$BBR_ORIG" "$BBR_FILE"
+)
 eq "bbr_psabi v1" 1 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm")"
 eq "bbr_psabi v3（EPYC 常见 flags）" 3 "$(bbr_psabi "fpu cx8 cmov mmx fxsr sse2 syscall lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave")"
 eq "bbr_psabi 缺 sse2" 0 "$(bbr_psabi "fpu cx8 cmov lm")"
@@ -789,7 +868,7 @@ eq "被调用的 xx_yy 形式函数都有定义" "" "$undef"
 eq "bbr_rtt_summary 取最远点、算丢包" "109 11 9" "$(printf '%s\n' '北京 电信 94 1' '北京 联通 88 0' '北京 移动 61 1' '上海 电信 47 0' '上海 联通 63 1' '上海 移动 40 0' '广东 电信 100 0' '广东 联通 89 0' '广东 移动 109 0' | bbr_rtt_summary)"
 eq "bbr_rtt_summary 全不通" "0 100 0" "$(printf '%s\n' '北京 电信 - 3' '北京 联通 - 3' | bbr_rtt_summary)"
 out=$(bbr_conf auto 464 560 109)
-[[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((16 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
+[[ $out == *"# profile: auto 560Mbps/109ms"* && $out == *"rmem_max = $((32 << 20))"* ]] && T "bbr_conf auto" || F "bbr_conf auto" "$out"
 eq "bbr_profile_name auto" "自动 560Mbps/109ms" "$(bbr_profile_name "auto 560Mbps/109ms")"
 out=$(bbr_conf landing 1024 448 2)
 [[ $out == *"# profile: landing 448Mbps/2ms"* && $out == *"rmem_max = $((8 << 20))"* ]] && T "bbr_conf landing 短延迟取 8MB 下限" || F "bbr_conf landing" "$out"
@@ -799,6 +878,67 @@ eq "bbr_landing_targets 地址解析" "relay.example.com 443|relay.example.com 8
 eq "bbr_landing_targets 不填中转机只测网站" "3 0" "$(bbr_landing_targets "" | grep -c ' 443$') $(bbr_landing_targets "" | grep -c '^中转机')"
 eq "bbr_cwnd_pick 低丢包" 32 "$(bbr_cwnd_pick 11)"
 eq "bbr_cwnd_pick 高丢包" 16 "$(bbr_cwnd_pick 29)"
+(
+  fx=$TEST_TMP/cwnd-fixture
+  mkdir -p "$fx"
+  export PATH="$fx:$PATH" VKIT_TEST_ROUTES="$fx/routes"
+  cat >"$fx/ip" <<'EOF'
+#!/bin/sh
+case "$*" in
+  'route show default'|'-4 route show default') cat "$VKIT_TEST_ROUTES" ;;
+  '-6 route show default') : ;;
+  '-4 route change '*) shift 3; printf '%s\n' "$*" >"$VKIT_TEST_ROUTES" ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$fx/ip"
+  has_systemd() { return 0; }
+  systemctl() {
+    printf '%s\n' "$*" >>"$fx/systemctl.calls"
+    if [[ $1 == --version ]]; then printf 'systemd %s\n' "$version"; fi
+  }
+  networkctl() {
+    printf '%s\n' "$3" >>"$fx/networkctl.calls"
+    case $3 in
+      eth0) printf ' State: routable (configuring)\n Network File: %s/wan.network\n' "$fx" ;;
+      eth1) printf ' State: routable (unmanaged)\n Network File: %s/wan.network\n' "$fx" ;;
+      eth2) printf ' State: routable (configured)\n Network File: %s/missing.network\n' "$fx" ;;
+    esac
+    awk 'BEGIN {for (i = 0; i < 12000; i++) print "networkctl log line after link state"}'
+  }
+  touch "$fx/wan.network"
+  route='default via 192.0.2.1 dev eth0 proto dhcp metric 100'
+  printf '%s\n' "$route" >"$VKIT_TEST_ROUTES"
+  dropin=$CWND_NETWORKD_DIR/wan.network.d/$CWND_DROPIN
+  version=254
+  bbr_cwnd_dropins 32
+  [[ ! -e $dropin && ! -e $fx/networkctl.calls ]] && T "旧 systemd 跳过 DHCP drop-in" || F "旧 systemd 跳过 DHCP drop-in" "探测了 networkctl 或创建了配置"
+  version=255
+  printf '%s\n' 'default via 192.0.2.1 dev eth0 proto static' 'default via 192.0.2.1 dev eth1 proto dhcp' \
+    'default via 192.0.2.1 dev eth2 proto dhcp' >"$VKIT_TEST_ROUTES"
+  bbr_cwnd_dropins 32
+  eq "DHCP drop-in 只探测 DHCP 路由网卡" $'eth1\neth2' "$(<"$fx/networkctl.calls")"
+  [[ ! -d $CWND_NETWORKD_DIR ]] && T "非 networkd 管理或找不到 .network 时跳过" || F "非 networkd 管理或找不到 .network 时跳过" "创建了配置目录"
+  printf '%s\n' "$route" >"$VKIT_TEST_ROUTES"
+  bbr_cwnd_set 32 >/dev/null
+  eq "初始窗口立即写入路由" "$route initcwnd 32 initrwnd 32" "$(<"$VKIT_TEST_ROUTES")"
+  eq "新建 networkd DHCPv4 drop-in" $'# 由 vkit 生成\n[DHCPv4]\nInitialCongestionWindow=32\nInitialAdvertisedReceiveWindow=32' "$(cat "$dropin" 2>/dev/null)"
+  [[ -f $CWND_UNIT_FILE ]] && T "写 drop-in 时保留开机服务" || F "写 drop-in 时保留开机服务" "单元文件缺失"
+  old=$CWND_NETWORKD_DIR/old.network.d
+  empty=$CWND_NETWORKD_DIR/empty.network.d
+  mkdir -p "$old" "$empty"
+  touch "$old/40-user.conf" "$old/$CWND_DROPIN" "$empty/$CWND_DROPIN"
+  bbr_cwnd_set 16 >/dev/null
+  eq "重新设置窗口更新 drop-in" $'# 由 vkit 生成\n[DHCPv4]\nInitialCongestionWindow=16\nInitialAdvertisedReceiveWindow=16' "$(cat "$dropin" 2>/dev/null)"
+  [[ -e $old/40-user.conf && ! -e $old/$CWND_DROPIN && ! -d $empty ]] &&
+    T "重新设置窗口清理旧 drop-in 和空目录" || F "重新设置窗口清理旧 drop-in 和空目录" "旧配置清理不完整"
+  bbr_cwnd_off >/dev/null
+  eq "撤销窗口恢复运行时路由" "$route" "$(<"$VKIT_TEST_ROUTES")"
+  [[ ! -d ${dropin%/*} && ! -e $CWND_UNIT_FILE && ! -e $CWND_SCRIPT && -e $old/40-user.conf ]] &&
+    T "撤销窗口清理 drop-in 和开机服务" || F "撤销窗口清理 drop-in 和开机服务" "撤销清理不完整"
+  grep -Eq '^(reload|restart|reload-or-restart) .*systemd-networkd' "$fx/systemctl.calls" &&
+    F "设置和撤销窗口时不重载 networkd" "执行了重载" || T "设置和撤销窗口时不重载 networkd"
+)
 eq "bbr_rtt_summary 无有效样本的点不参与延迟和丢包" "94 0 1" "$(printf '%s\n' '北京 电信 94 0' '北京 移动 - 3' | bbr_rtt_summary)"
 eq "bbr_upload_calc 扣除握手耗时" "800" "$(bbr_upload_calc 0.25 0.75 50000000)"
 eq "bbr_upload_calc 极短总时间回退 total" "800" "$(bbr_upload_calc 0.50 0.50 50000000)"
