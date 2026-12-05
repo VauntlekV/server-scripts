@@ -3,6 +3,11 @@
 每个版本由 `./release.sh` 发布：线上的 `v-core.sh`、`v.sh` 都带签名（`.sig`），对应 git tag。
 条目取自上次发布以来改到脚本的提交。
 
+## v1.19.4（2026-12-05）
+
+- BBR / sysctl 调优：保留多队列 mq、逐项校验注释拒绝项、缓冲放宽并移除 tcp_notsent_lowat、支持 networkd DHCPv4 窗口 drop-in
+- 修复 notify-agent 访问日志缺失时 inspect 仍返回 0
+
 ## v1.19.3（2026-12-04）
 
 - 修复超额看门狗配额判定、断连重试和内核探测

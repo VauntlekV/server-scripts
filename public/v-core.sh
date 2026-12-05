@@ -37,7 +37,7 @@ set -uo pipefail
 IS_ALPINE=0
 [[ -f /etc/alpine-release ]] && IS_ALPINE=1
 
-readonly SCRIPT_VERSION="1.19.3"
+readonly SCRIPT_VERSION="1.19.4"
 # 发布地址：构建时由 build.sh 的 BASE_URL 填入（自建只改 build.sh）
 readonly BASE_URL=https://sh.vauntlek.cc
 readonly SCRIPT_URL=$BASE_URL/v-core.sh
@@ -1734,11 +1734,31 @@ sysctl_persist() {
   return 0
 }
 
+# 逐项试写 stdin 的配置，只把完整且已过滤的文件交给开机加载。
+sysctl_write() (
+  local file=$1 tmp line key value
+  local assignment='^[[:space:]]*([[:alnum:]_.-]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])?[[:space:]]*$'
+  mkdir -p "${file%/*}" || return 1
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  trap 'rm -f "$tmp"' EXIT
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ $assignment ]]; then
+      key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+      if [[ ! -e /proc/sys/${key//./\/} ]] || ! sysctl -qw "$key=$value" 2>/dev/null; then
+        warn "内核拒绝 $key = $value，已注释" >&2
+        line="# vkit 跳过（内核拒绝）: $line"
+      fi
+    fi
+    printf '%s\n' "$line" || return 1
+  done >"$tmp" || return 1
+  chmod 644 "$tmp" && mv -f "$tmp" "$file"
+)
+
 setup_sysctl() {
   title "内核网络参数加固"
   echo "  防 SYN 洪水、ICMP 重定向等，不影响代理和 Docker"
   confirm "应用？" Y || return
-  cat >"$SYSCTL_FILE" <<'__TPL__'
+  sysctl_write "$SYSCTL_FILE" <<'__TPL__' || { err "写入 $SYSCTL_FILE 失败"; return 1; }
 # 由 vkit 生成
 net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_rfc1337 = 1
@@ -1766,12 +1786,6 @@ fs.protected_hardlinks = 1
 fs.protected_symlinks = 1
 fs.suid_dumpable = 0
 __TPL__
-  local out
-  out=$(sysctl -p "$SYSCTL_FILE" 2>&1 >/dev/null)
-  if [[ -n $out ]]; then
-    warn "部分参数未生效（容器常见，可忽略）："
-    sed 's/^/    /' <<<"$out"
-  fi
   sysctl_persist
   ok "已写入 $SYSCTL_FILE"
 }
@@ -3372,7 +3386,10 @@ al_list() {
 # 用户名只当 awk 字符串比较，不进 shell；仍拒绝空白、引号、反斜杠等
 al_user_ok() { [[ $1 =~ ^[^[:space:][:cntrl:]\\\"\'\`\$\;\|\&\<\>]{1,64}$ ]]; }
 
-xr_inspect() { xr_inspect_raw "$@" 2>/dev/null | dg_clean; }
+xr_inspect() {
+  xr_inspect_raw "$@" 2>/dev/null | dg_clean
+  return "${PIPESTATUS[0]}"
+}
 xr_inspect_raw() {
   local u=$1 a=$2 b=$3 log=${TG_XR_LOG:-} f sa sb data
   [[ -n $log ]] || log=/var/log/x-ui/access.log
@@ -3390,7 +3407,7 @@ xr_inspect_raw() {
         $2 / 1e9, $3 / 1e9, ($4 > 0 ? sprintf("，限额 %.0f GB", $4 / 1e9) : ""), ($6 > 0 ? sprintf("，%d 分钟前在线", (now - $6 / 1000) / 60) : "") }'
   fi
   echo "滥用监控阈值（每 5 分钟）：单目标端口 ${TG_XR_VPORTS:-20}，单端口主机 ${TG_XR_SWEEP:-50}，单目标连接 ${TG_XR_BRUTE:-200}，目标 IP ${TG_XR_DST:-300}，端口 ${TG_XR_PORTS:-100}，拦截 ${TG_XR_BLOCK:-20}，来源网段 ${TG_XR_SRC:-4}；不监控的目标：${TG_XR_TRUST:-无}"
-  [[ -r $log ]] || { echo "访问日志不存在"; return 0; }
+  [[ -r $log ]] || { echo "访问日志不存在"; return 1; }
   data=$({ for f in "$log.1" "$log"; do [[ -r $f ]] && tail -n "$DG_LINES" "$f"; done
            systemctl is-active -q "$XR_SB_UNIT" 2>/dev/null && xr_sb_src "$a"; } |
     awk -v s="$sa" -v t="$sb" -v u="$u" "$XR_AWK"'
@@ -4054,7 +4071,7 @@ notify_menu() {
 # 方案写在 $BBR_FILE 里，第二行「# profile: 名称」标记当前方案。
 # 首次应用前把要改的参数原值存到 $BBR_ORIG，「恢复默认」和切换方案时先还原，避免旧方案的参数残留。
 # 缓冲区上限按内存定（留出内核保留内存余量：512M 机实测约 464M、2G 机约 1950M）：
-#   <400M 16MB，<1800M 32MB，≥1800M 64MB
+#   <400M 16MB，<1800M 32MB，<3800M 64MB，≥3800M 128MB
 #   同时按总内存 12%/16%/20% 设置 tcp_mem，避免小内存机默认 tcp_mem 过小在多并发高 BDP 下压扁发送缓冲。
 # rmem_max ≥ 8MB 同时满足 Hysteria2（quic-go 需要约 7MB 的 UDP 接收缓冲）。
 readonly BBR_ORIG=$STATE_DIR/bbr.orig
@@ -4066,7 +4083,7 @@ readonly XM_LIST=/etc/apt/sources.list.d/xanmod-server-harden.list
 readonly XM_KEY=/etc/apt/keyrings/xanmod-server-harden.asc
 readonly XM_REPO=http://deb.xanmod.org
 # 自动调优：到国内的延迟用 TcpQuality 作者维护的三网节点（getNodes），拉不到时用北京三网兜底；
-# 本机带宽用 Cloudflare 测速上传（最多 6 秒 / 50MB，扣除握手耗时）。缓冲区 = 2 × 带宽 × 最远节点延迟。
+# 本机带宽用 Cloudflare 测速上传（最多 6 秒 / 50MB，扣除握手耗时）。
 readonly BBR_NODES_URL='https://tcpquality.ibsgss.uk/getNodes?format=tsv&scope=v4'
 readonly BBR_PROBE_PROV="北京 上海 广东"
 readonly BBR_PROBE_FALLBACK="北京 电信 106.37.68.13 80
@@ -4082,6 +4099,8 @@ readonly CWND_SCRIPT=/usr/local/sbin/server-harden-initcwnd
 readonly CWND_UNIT=server-harden-initcwnd
 readonly CWND_UNIT_FILE=/etc/systemd/system/server-harden-initcwnd.service
 readonly CWND_LOCALD=/etc/local.d/server-harden-initcwnd.start
+readonly CWND_NETWORKD_DIR=/etc/systemd/network
+readonly CWND_DROPIN=50-server-harden-initcwnd.conf
 readonly DV6_CONF=/etc/dynamicv6-next/guest.json  # 商家 DynamicV6 程序管理 IPv6 路由时不碰 IPv6 默认路由
 
 cc_now() { sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null; }
@@ -4092,14 +4111,65 @@ bbr_default_devs() {
     awk '{for (i = 1; i < NF; i++) if ($i == "dev") { if (!seen[$(i+1)]++) print $(i+1); break }}'
 }
 
+# 首行「根类型 句柄」，随后是 mq 的直接叶子「类型 parent」。
+bbr_qdisc_tree() {
+  tc qdisc show dev "$1" 2>/dev/null | awk '
+    $1 == "qdisc" && $4 == "root" {root = $2; major = $3}
+    $1 == "qdisc" && $4 == "parent" {parent[++n] = $5; leaf[n] = $2}
+    END {
+      if (root == "") exit
+      print root, major
+      if (root == "mq") for (i = 1; i <= n; i++) {
+        p = parent[i]
+        if (index(p, major) == 1 || (major == "0:" && p ~ /^:/)) print leaf[i], p
+      }
+    }'
+}
+
 # 默认网卡实际生效的队列（拿不到时回退到 default_qdisc）
 bbr_qdisc_now() {
-  local dev q=""
+  local dev tree q=""
   if command -v tc >/dev/null; then
-    dev=$(bbr_default_devs | head -n1)
-    [[ -n $dev ]] && q=$(tc qdisc show dev "$dev" 2>/dev/null | awk 'NR == 1 {print $2}')
+    dev=$(bbr_default_devs | awk 'NR == 1 {print}')
+    if [[ -n $dev ]] && tree=$(bbr_qdisc_tree "$dev"); then
+      q=$(awk 'NR == 1 {root = $1} NR == 2 {leaf = $1} NR > 2 && $1 != leaf {mixed = 1}
+        END {if (root != "") print root (leaf == "" ? "" : "/" (mixed ? "mixed" : leaf))}' <<<"$tree")
+    fi
   fi
   [[ -n $q ]] && echo "$q" || sysctl -n net.core.default_qdisc 2>/dev/null
+}
+
+bbr_qdisc_dev() {  # 网卡 目标类型 [restore]
+  local dev=$1 q=$2 tree root handle kind parent queue desired rc=0
+  local -A orig_leaf=()
+  tree=$(bbr_qdisc_tree "$dev") || return 1
+  read -r root handle <<<"$tree"
+  if [[ -n $root && $root != mq && $handle != 0: ]]; then
+    # 旧版曾覆盖多队列根。删掉显式根后，内核可能会自动补回 mq。
+    tc qdisc del dev "$dev" root 2>/dev/null || return 1
+    tree=$(bbr_qdisc_tree "$dev") || return 1
+    read -r root handle <<<"$tree"
+  fi
+  if [[ $root != mq ]]; then
+    tc qdisc replace dev "$dev" root "$q" 2>/dev/null
+    return
+  fi
+  if [[ $handle == 0: ]]; then
+    tc qdisc replace dev "$dev" root handle 1: mq 2>/dev/null || return 1
+    tree=$(bbr_qdisc_tree "$dev") || return 1
+  fi
+  if [[ ${3:-} == restore && -s $BBR_ORIG ]]; then
+    while read -r queue kind; do
+      orig_leaf[$queue]=$kind
+    done < <(awk -v dev="$dev" '$1 == "#" && $2 == "qdisc:" && $3 == dev && NF == 5 {print $4, $5}' "$BBR_ORIG")
+  fi
+  while read -r kind parent; do
+    [[ $parent == *:?* ]] || continue
+    queue=${parent#*:}
+    desired=${orig_leaf[$queue]:-$q}
+    [[ $kind == "$desired" ]] || tc qdisc replace dev "$dev" parent "$parent" "$desired" 2>/dev/null || rc=1
+  done <<<"$tree"
+  return "$rc"
 }
 
 # 立即切换默认网卡的实时队列（无需重启；容器或无 tc 时跳过）
@@ -4107,7 +4177,7 @@ bbr_qdisc_apply() {
   local q=${1:-} dev
   [[ -n $q ]] && command -v tc >/dev/null || return 0
   while read -r dev; do
-    [[ -n $dev ]] && tc qdisc replace dev "$dev" root "$q" 2>/dev/null || true
+    bbr_qdisc_dev "$dev" "$q" "${2:-}" || true
   done < <(bbr_default_devs)
 }
 
@@ -4123,7 +4193,7 @@ bbr_profile_name() {
 # 单连接缓冲区上限（字节）：bbr_buf_cap 内存MB
 bbr_buf_cap() {
   local mem=$1 mb
-  if ((mem < 400)); then mb=16; elif ((mem < 1800)); then mb=32; else mb=64; fi
+  if ((mem < 400)); then mb=16; elif ((mem < 1800)); then mb=32; elif ((mem < 3800)); then mb=64; else mb=128; fi
   echo $((mb << 20))
 }
 
@@ -4135,11 +4205,11 @@ bbr_tcp_mem() {
   echo "$((total * 12 / 100)) $((total * 16 / 100)) $((total * 20 / 100))"
 }
 
-# 按 BDP 算缓冲区：bbr_bdp_buf 带宽Mbps 延迟ms 内存MB → 2×BDP 向上取 2 的幂（MB），限制在 8MB 到上限之间
-bbr_bdp_buf() {
+# 2×BDP 加 2MiB 余量（接收窗口会预留空间），向上取 2 的幂，限制在 8MiB 到上限之间。
+bbr_bdp_buf() {  # 带宽Mbps 延迟ms 内存MB
   local bdp=$(($1 * $2 * 125)) cap buf=$((8 << 20))
   cap=$(bbr_buf_cap "$3")
-  while ((buf < bdp * 2 && buf < cap)); do buf=$((buf * 2)); done
+  while ((buf < bdp * 2 + (2 << 20) && buf < cap)); do buf=$((buf * 2)); done
   echo "$buf"
 }
 
@@ -4160,7 +4230,6 @@ net.core.wmem_max = $buf
 net.ipv4.tcp_rmem = 4096 131072 $buf
 net.ipv4.tcp_wmem = 4096 16384 $buf
 net.ipv4.tcp_mem = $(bbr_tcp_mem "$mem")
-net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_fastopen = 3
@@ -4172,7 +4241,13 @@ EOF
 
 bbr_save_orig() {
   mkdir -p "$STATE_DIR"
-  local k v
+  local k v dev
+  if [[ ! -s $BBR_ORIG && ! -f $BBR_FILE ]] && command -v tc >/dev/null; then
+    # 记录每个硬件队列的原类型，句柄的主编号在赋值后可能变化。
+    while read -r dev; do
+      bbr_qdisc_tree "$dev" | awk -v dev="$dev" 'NR > 1 {split($2, p, ":"); print "# qdisc:", dev, p[2], $1}'
+    done < <(bbr_default_devs) >>"$BBR_ORIG"
+  fi
   for k in $BBR_KEYS; do
     [[ -s $BBR_ORIG ]] && grep -q "^${k} =" "$BBR_ORIG" && continue
     v=$(sysctl -n "$k" 2>/dev/null) || continue
@@ -4181,6 +4256,7 @@ bbr_save_orig() {
       case $k in
         net.ipv4.tcp_congestion_control) v=cubic ;;
         net.core.default_qdisc) v=fq_codel ;;
+        net.ipv4.tcp_notsent_lowat) v=4294967295 ;;
       esac
     fi
     printf '%s = %s\n' "$k" "${v//$'\t'/ }" >>"$BBR_ORIG"
@@ -4195,7 +4271,11 @@ bbr_restore_orig() {
   else  # 旧版本开启的 BBR 没有存原值
     sysctl -qw net.ipv4.tcp_congestion_control=cubic net.core.default_qdisc=fq_codel &>/dev/null
   fi
-  bbr_qdisc_apply "${orig_q:-fq_codel}"
+  if grep -qE '^[[:space:]]*net\.ipv4\.tcp_notsent_lowat[[:space:]]*=' "$BBR_FILE" 2>/dev/null &&
+      ! grep -q '^net\.ipv4\.tcp_notsent_lowat =' "$BBR_ORIG" 2>/dev/null; then
+    sysctl -qw net.ipv4.tcp_notsent_lowat=4294967295 &>/dev/null
+  fi
+  bbr_qdisc_apply "${orig_q:-fq_codel}" restore
   # 原值里的缓冲可能比 Hysteria2 需要的小：重新套用节点的 UDP 缓冲设置
   [[ -f $LD_SYSCTL ]] && sysctl -p "$LD_SYSCTL" &>/dev/null
   return 0
@@ -4214,21 +4294,15 @@ bbr_conflicts() {
 }
 
 bbr_apply() {
-  local conf out
+  local conf out keys
   conf=$(bbr_conf "$@") || return 1
   bbr_save_orig
   bbr_restore_orig
-  printf '%s\n' "$conf" >"$BBR_FILE"
-  # 注释掉 sysctl.conf 里的同名设置，避免覆盖
-  local keys
-  keys=$(sed -n 's/^\([a-z0-9._]*\) = .*/\1/p' "$BBR_FILE" | paste -sd'|' | sed 's/\./\\./g')
-  sed -i -E "/^[[:space:]]*($keys)[[:space:]]*=/s/^/# server-harden: /" /etc/sysctl.conf 2>/dev/null
   modprobe tcp_bbr &>/dev/null
-  out=$(sysctl -p "$BBR_FILE" 2>&1 >/dev/null)
-  if [[ -n $out ]]; then
-    warn "部分参数未生效（容器常见）："
-    sed 's/^/    /' <<<"$out"
-  fi
+  sysctl_write "$BBR_FILE" <<<"$conf" || { err "写入 $BBR_FILE 失败"; return 1; }
+  # 注释掉 sysctl.conf 里仍由本方案设置的键，解开旧版发送队列阈值的注释。
+  keys=$(sed -n 's/^\([a-z0-9._]*\) = .*/\1/p' "$BBR_FILE" | paste -sd'|' | sed 's/\./\\./g')
+  sed -i -E "${keys:+/^[[:space:]]*($keys)[[:space:]]*=/s/^/# server-harden: /;}s/^# server-harden: ([[:space:]]*net\.ipv4\.tcp_notsent_lowat[[:space:]]*=)/\1/" /etc/sysctl.conf 2>/dev/null
   bbr_qdisc_apply fq
   sysctl_persist
   out=$(bbr_conflicts)
@@ -4448,8 +4522,6 @@ bbr_snapshot() {
   v=$(sysctl -n net.ipv4.tcp_mem 2>/dev/null | awk '{print $3}')
   ps=$(getconf PAGESIZE 2>/dev/null || echo 4096)
   echo "TCP 全局内存上限|$([[ $v =~ ^[0-9]+$ ]] && bbr_hbytes $((v * ps)) || echo "?")"
-  v=$(sysctl -n net.ipv4.tcp_notsent_lowat 2>/dev/null)
-  echo "发送队列阈值|$([[ $v == 4294967295 ]] && echo 不限 || bbr_hbytes "$v")"
   v=$(sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null)
   echo "空闲后重新慢启动|$(case $v in 0) echo 关 ;; 1) echo 开 ;; *) echo "${v:-?}" ;; esac)"
   v=$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null)
@@ -4644,6 +4716,54 @@ bbr_cwnd_now() { { ip -4 route show default; ip -6 route show default; } 2>/dev/
 # 自动调优用的窗口：握手丢包严重时取小一点，免得新连接一开始的突发加重丢包
 bbr_cwnd_pick() { if (($1 >= 20)); then echo 16; else echo 32; fi; }
 
+# DHCP 续租时由 networkd 设置 IPv4 窗口，其它路由仍由开机脚本处理。
+bbr_cwnd_dropins() {  # 窗口（0 清理）
+  local n=$1 ver dev status nf f tmp changed=0
+  local -A keep=()
+  if ((n > 0)) && svc_active systemd-networkd; then
+    ver=$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2+0}')
+    if ((${ver:-0} >= 255)); then
+      while read -r dev; do
+        # status 先完整读取，避免提前退出的 grep 在 pipefail 下触发 SIGPIPE。
+        status=$(LC_ALL=C networkctl --no-pager status "$dev" 2>/dev/null) || continue
+        grep -Eq 'State: [a-z-]+ \((configured|configuring)\)' <<<"$status" || continue
+        nf=$(awk '/^[[:space:]]*Network File:/ {sub(/^[[:space:]]*Network File:[[:space:]]*/, ""); print; exit}' <<<"$status")
+        [[ $nf == /*.network && -f $nf ]] || continue
+        f=$CWND_NETWORKD_DIR/${nf##*/}.d/$CWND_DROPIN
+        [[ ${keep[$f]:-} ]] && continue
+        keep[$f]=1
+        if mkdir -p "${f%/*}" && tmp=$(mktemp "$f.XXXXXX"); then
+          if printf '# 由 vkit 生成\n[DHCPv4]\nInitialCongestionWindow=%s\nInitialAdvertisedReceiveWindow=%s\n' "$n" "$n" >"$tmp" &&
+              chmod 644 "$tmp" && mv -f "$tmp" "$f"; then
+            changed=1; continue
+          fi
+          rm -f "$tmp"
+        fi
+        warn "写入 $f 失败"
+      done < <(ip -4 route show default 2>/dev/null | awk '
+        $1 == "default" {
+          dev = ""; dhcp = 0
+          for (i = 1; i < NF; i++) {
+            if ($i == "dev") dev = $(i+1)
+            if ($i == "proto" && $(i+1) == "dhcp") dhcp = 1
+          }
+          if (dhcp && dev != "" && !seen[dev]++) print dev
+        }')
+    fi
+  fi
+  for f in "$CWND_NETWORKD_DIR"/*.network.d/"$CWND_DROPIN"; do
+    [[ -e $f || -L $f ]] || continue
+    [[ ${keep[$f]:-} ]] && continue
+    if rm -f "$f"; then
+      rmdir "${f%/*}" 2>/dev/null || true  # 保留含有其它 drop-in 的目录
+      changed=1
+    else
+      warn "删除 $f 失败"
+    fi
+  done
+  ((changed == 0)) || info "networkd 将在下次启动时读取窗口配置"
+}
+
 bbr_cwnd_set() {  # 窗口
   local n=$1 before after
   before=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -c .)
@@ -4681,6 +4801,7 @@ bbr_cwnd_set() {  # 窗口
     chmod 755 "$CWND_LOCALD"
     svc_enable local default
   fi
+  bbr_cwnd_dropins "$n"
   ok "初始窗口已设为 $n"
 }
 
@@ -4690,6 +4811,7 @@ bbr_cwnd_off() {  # [quiet]
     svc_disable_now "$CWND_UNIT"; rm -f "$CWND_UNIT_FILE"; svc_daemon_reload
   fi
   rm -f "$CWND_LOCALD" "$CWND_SCRIPT"
+  bbr_cwnd_dropins 0
   [[ ${1:-} == quiet ]] || ok "初始窗口已恢复默认（10）"
 }
 
